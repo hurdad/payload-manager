@@ -159,15 +159,10 @@ struct ImportFixtureNoObjectStore {
 // ---------------------------------------------------------------------------
 
 void WriteObjectBytes(const TempDir& tmp, const PayloadID& id, uint64_t size_bytes) {
-  // Derive uuid hex from 16-byte binary id.
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string           hex;
-  hex.reserve(32);
-  for (unsigned char c : id.value()) {
-    hex.push_back(kHex[c >> 4]);
-    hex.push_back(kHex[c & 0x0fu]);
-  }
-  const auto    path = tmp.path / (hex + ".bin");
+  // Where ObjectArrowStore keeps it: the canonical (dashed) UUID. This used
+  // to write undashed hex, a file the store never looked at, which went
+  // unnoticed while Import did not check that anything had been uploaded.
+  const auto    path = tmp.path / (payload::util::ToString(payload::util::FromProto(id)) + ".bin");
   std::ofstream out(path, std::ios::binary);
   std::string   data(size_bytes, '\xBE');
   out.write(data.data(), static_cast<std::streamsize>(data.size()));
@@ -321,6 +316,58 @@ TEST(PayloadManagerImport, ImportUpdatesStoredSizeWhenDifferent) {
 
   ASSERT_TRUE(record.has_value());
   EXPECT_EQ(record->size_bytes, 64u);
+}
+
+// ---------------------------------------------------------------------------
+// 8b. Import checks the upload instead of trusting the request
+// ---------------------------------------------------------------------------
+
+payload::manager::v1::PayloadState StateOf(ImportFixture& f, const PayloadID& id) {
+  auto       tx     = f.repo->Begin();
+  const auto record = f.repo->GetPayload(*tx, payload::util::FromProto(id));
+  tx->Commit();
+  return record->state;
+}
+
+TEST(PayloadManagerImport, ImportWithNothingUploadedIsRefused) {
+  ImportFixture f;
+  const auto    id = f.manager->Allocate(64, TIER_OBJECT).payload_id();
+
+  EXPECT_THROW(f.manager->Import(id, 64), payload::util::InvalidState);
+  EXPECT_EQ(StateOf(f, id), PAYLOAD_STATE_ALLOCATED) << "a refused import must leave the payload importable";
+
+  // Uploading afterwards and importing again works.
+  WriteObjectBytes(f.tmp, id, 64);
+  f.manager->Import(id, 64);
+  EXPECT_EQ(StateOf(f, id), PAYLOAD_STATE_DURABLE);
+}
+
+TEST(PayloadManagerImport, ImportWithTheWrongSizeIsRefused) {
+  ImportFixture f;
+  const auto    id = f.manager->Allocate(64, TIER_OBJECT).payload_id();
+  WriteObjectBytes(f.tmp, id, 48);
+
+  try {
+    f.manager->Import(id, 64);
+    ADD_FAILURE() << "a size that does not match the upload was accepted";
+  } catch (const payload::util::InvalidArgument& e) {
+    EXPECT_NE(std::string(e.what()).find("48"), std::string::npos) << e.what();
+  }
+  EXPECT_EQ(StateOf(f, id), PAYLOAD_STATE_ALLOCATED);
+}
+
+TEST(PayloadManagerImport, ImportWithSizeZeroRecordsTheUploadedSize) {
+  ImportFixture f;
+  const auto    id = f.manager->Allocate(128, TIER_OBJECT).payload_id();
+  WriteObjectBytes(f.tmp, id, 40);
+
+  f.manager->Import(id, 0);
+
+  auto       tx     = f.repo->Begin();
+  const auto record = f.repo->GetPayload(*tx, payload::util::FromProto(id));
+  tx->Commit();
+  EXPECT_EQ(record->state, PAYLOAD_STATE_DURABLE);
+  EXPECT_EQ(record->size_bytes, 40u);
 }
 
 // ---------------------------------------------------------------------------

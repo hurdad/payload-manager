@@ -122,6 +122,14 @@ uint64_t ObjectArrowStore::Size(const PayloadID& id) {
   return static_cast<uint64_t>(info.size());
 }
 
+// A missing object is not an error from GetFileInfo, just a kNotFound type
+// with size -1, so Size() alone cannot tell "absent" from "huge".
+std::optional<uint64_t> ObjectArrowStore::StoredSize(const PayloadID& id) {
+  auto info = Unwrap(fs_->GetFileInfo(ObjectPath(id)));
+  if (info.type() != arrow::fs::FileType::File || info.size() < 0) return std::nullopt;
+  return static_cast<uint64_t>(info.size());
+}
+
 /*
   Upload buffer as object.
 

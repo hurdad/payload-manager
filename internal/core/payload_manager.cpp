@@ -698,9 +698,26 @@ void PayloadManager::Import(const PayloadID& id, uint64_t size_bytes) {
     throw payload::util::InvalidState("import payload: only TIER_OBJECT payloads can be imported via ImportPayload");
   }
 
+  // The client says it uploaded; check. Without this a payload became
+  // DURABLE with no bytes behind it, at whatever size the request named, and
+  // the tier's byte accounting moved by that amount.
+  const auto object_store = storage_.find(TIER_OBJECT);
+  if (object_store == storage_.end() || !object_store->second) {
+    throw payload::util::InvalidState("import payload: no object store is configured");
+  }
+  const auto stored = object_store->second->StoredSize(id);
+  if (!stored) {
+    throw payload::util::InvalidState("import payload: nothing has been uploaded to the payload's object path; upload first, then import");
+  }
+  if (size_bytes > 0 && size_bytes != *stored) {
+    throw payload::util::InvalidArgument("import payload: size_bytes is " + std::to_string(size_bytes) + " but the uploaded object is " +
+                                         std::to_string(*stored) + " bytes");
+  }
+  size_bytes = *stored; // 0 means "whatever was uploaded"
+
   // Reconcile size: adjust accounting if actual upload size differs from allocated.
   const int64_t size_delta = static_cast<int64_t>(size_bytes) - static_cast<int64_t>(record->size_bytes);
-  if (size_bytes > 0 && size_delta != 0) {
+  if (size_delta != 0) {
     record->size_bytes = size_bytes;
   }
 
@@ -745,7 +762,7 @@ void PayloadManager::Import(const PayloadID& id, uint64_t size_bytes) {
     metadata_cache_->Put(id, minimal);
   }
 
-  if (size_bytes > 0 && size_delta != 0) {
+  if (size_delta != 0) {
     UpdateTierBytes(TIER_OBJECT, size_delta);
   }
 }

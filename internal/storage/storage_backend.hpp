@@ -64,6 +64,18 @@ class StorageBackend {
     return static_cast<uint64_t>(Read(id)->size());
   }
 
+  /*
+    Size of what is stored for the payload, or nullopt when nothing is.
+    For checking bytes somebody else wrote, such as a client upload.
+  */
+  virtual std::optional<uint64_t> StoredSize(const payload::manager::v1::PayloadID& id) {
+    try {
+      return Size(id);
+    } catch (const std::exception&) {
+      return std::nullopt;
+    }
+  }
+
   // ------------------------------------------------------------------
   // Write
   // ------------------------------------------------------------------

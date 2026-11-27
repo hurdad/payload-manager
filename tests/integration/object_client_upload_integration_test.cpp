@@ -105,25 +105,29 @@ std::pair<std::shared_ptr<arrow::fs::S3FileSystem>, std::string> MakeS3Fs(const 
 }
 
 // ---------------------------------------------------------------------------
-// Helper: extract UUID hex string from a binary PayloadID
+// Helper: the canonical (dashed) UUID string of a binary PayloadID, which
+// is how ObjectArrowStore names objects. This used to build undashed hex, so
+// steps 6-8 looked up keys that never existed.
 // ---------------------------------------------------------------------------
 
-std::string IdToHex(const PayloadID& id) {
+std::string IdToUuid(const PayloadID& id) {
   static constexpr char kHex[] = "0123456789abcdef";
-  std::string           hex;
-  hex.reserve(32);
-  for (unsigned char c : id.value()) {
-    hex.push_back(kHex[c >> 4]);
-    hex.push_back(kHex[c & 0x0fu]);
+  std::string           out;
+  out.reserve(36);
+  for (size_t i = 0; i < static_cast<size_t>(id.value().size()); ++i) {
+    if (i == 4 || i == 6 || i == 8 || i == 10) out.push_back('-');
+    const auto c = static_cast<unsigned char>(id.value()[i]);
+    out.push_back(kHex[c >> 4]);
+    out.push_back(kHex[c & 0x0fu]);
   }
-  return hex;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
 // Main test
 // ---------------------------------------------------------------------------
 
-int main() {
+int Run() {
   const std::string pm_endpoint = RequireEnv("PAYLOAD_MANAGER_ENDPOINT");
   const std::string s3_endpoint = RequireEnv("S3_ENDPOINT");
   const std::string s3_bucket   = RequireEnv("S3_BUCKET");
@@ -159,7 +163,7 @@ int main() {
 
   const auto& writable   = *alloc_result;
   const auto  payload_id = writable.descriptor.payload_id();
-  const auto  uuid_hex   = IdToHex(payload_id);
+  const auto  uuid_hex   = IdToUuid(payload_id);
 
   ASSERT_TRUE(!payload_id.value().empty());
   ASSERT_TRUE(writable.buffer != nullptr);
@@ -286,4 +290,16 @@ int main() {
 
   std::cout << "\nAll checks passed.\n";
   return 0;
+}
+
+// Run() owns every S3 filesystem, so they are gone before S3 is finalized.
+// Exiting without FinalizeS3 crashed at exit with SIGSEGV after all checks
+// had passed, which a caller sees as a failure.
+int main() {
+  const int rc = Run();
+  if (const auto st = arrow::fs::FinalizeS3(); !st.ok()) {
+    std::cerr << "FinalizeS3: " << st.ToString() << '\n';
+    return rc == 0 ? 1 : rc;
+  }
+  return rc;
 }
