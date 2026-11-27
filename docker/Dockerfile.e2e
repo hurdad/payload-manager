@@ -10,4 +10,4 @@ RUN npm ci
 COPY ui/playwright.config.ts ./
 COPY ui/tests ./tests/
 
-CMD ["npx", "playwright", "test", "--reporter=list"]
+CMD ["npx", "playwright", "test", "--reporter=list,junit"]

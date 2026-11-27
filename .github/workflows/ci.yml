@@ -44,6 +44,17 @@ defaults:
 
 env:
   ARROW_VERSION: "25.0.1"
+  # Dependabot-triggered pull_request runs get a read-only GITHUB_TOKEN and no
+  # access to Actions secrets — those live in a separate Dependabot secret
+  # store — so secrets.CODECOV_TOKEN expands to "". Codecov then falls back to
+  # a tokenless upload, which a protected branch rejects with "Token required
+  # because branch is protected", and fail_ci_if_error turned that into a red
+  # build on every Dependabot PR. Fork PRs have the same problem. An upload
+  # should not be able to fail a build whose tests passed, so every Codecov
+  # step skips when no token exists. `secrets` cannot be read from a
+  # step-level `if`, hence the env indirection. Workflow-level rather than
+  # per-job because coverage and test results upload from several jobs.
+  HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -185,7 +196,20 @@ jobs:
             gofmt -d $unformatted
             exit 1
           fi
-          go test ./middleware/...
+          # gotestsum wraps `go test` and writes JUnit for the Codecov
+          # test-results upload below; the pass/fail verdict is go test's own.
+          go run gotest.tools/gotestsum@v1.13.0 \
+            --junitfile ../go-test-results.xml --format testname \
+            -- ./middleware/...
+
+      - name: Upload Go test results to Codecov
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
+        uses: codecov/codecov-action@v6
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: go-test-results.xml
+          flags: gateway
 
   # ---------------------------------------------------------------------------
   # Build, unit tests, coverage, repository parity
@@ -199,18 +223,6 @@ jobs:
       # The RAM and ring tiers allocate POSIX shm; the default 64 MB is too
       # small for the tier-accounting and ring suites.
       options: --shm-size=1g
-    env:
-      # Dependabot-triggered pull_request runs get a read-only GITHUB_TOKEN and
-      # no access to Actions secrets — those live in a separate Dependabot
-      # secret store — so secrets.CODECOV_TOKEN expands to "". Codecov then
-      # falls back to a tokenless upload, which a protected branch rejects with
-      # "Token required because branch is protected", and fail_ci_if_error
-      # turned that into a red build on every Dependabot PR. Fork PRs have the
-      # same problem. A coverage upload should not be able to fail a build
-      # whose tests passed, so the upload steps below skip when no token
-      # exists. `secrets` cannot be read from a step-level `if`, hence the
-      # job-level env indirection.
-      HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
     services:
       # Only the repository parity suite uses this. Everything else is
       # in-process against the in-memory repository.
@@ -276,7 +288,8 @@ jobs:
       - name: Repository parity against Postgres
         env:
           PAYLOAD_TEST_POSTGRES_URI: "postgresql://payload:payload@postgres:5432/payload_manager"
-        run: ctest --test-dir build --output-on-failure -L parity
+        # --output-junit is relative to --test-dir, so this lands in build/.
+        run: ctest --test-dir build --output-on-failure -L parity --output-junit parity-test-results.xml
 
       # The committed Python stubs are generated from these protos. Same
       # reasoning as the Go check above.
@@ -304,12 +317,17 @@ jobs:
 
       # Runs even when the suite failed — a red run is exactly when the
       # per-test breakdown is worth having.
+      #
+      # codecov-action with report_type rather than codecov/test-results-action,
+      # which Codecov has deprecated in its favour.
       - name: Upload test results to Codecov
         if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
-        uses: codecov/test-results-action@v1
+        uses: codecov/codecov-action@v6
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: build/test-results.xml
+          report_type: test_results
+          files: build/test-results.xml,build/parity-test-results.xml
+          flags: cpp
 
       # `build` is passed explicitly rather than relying on gcovr searching
       # from the working directory: with no search path a build tree it cannot
@@ -390,8 +408,22 @@ jobs:
       - name: Install the client
         run: pip install ./client/python
 
+      # pytest runs the same unittest.TestCase suites (its default python_files
+      # already matches *_test.py, and tests/unit/python/conftest.py is written
+      # for it) and, unlike `unittest discover`, can write JUnit.
       - name: Run tests
-        run: python -m unittest discover -s tests/unit/python -p '*_test.py' -v
+        run: |
+          pip install 'pytest==9.2.0'
+          python -m pytest tests/unit/python -v --junitxml=python-test-results.xml
+
+      - name: Upload Python test results to Codecov
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
+        uses: codecov/codecov-action@v6
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: python-test-results.xml
+          flags: python
 
   # ---------------------------------------------------------------------------
   # Live stacks
@@ -615,6 +647,15 @@ jobs:
       # The report carries the screenshot, video and DOM snapshot for each
       # failure, which is the whole reason a browser suite is worth running in
       # CI rather than only locally.
+      - name: Upload e2e test results to Codecov
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
+        uses: codecov/codecov-action@v6
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: ui/test-results/junit.xml
+          flags: e2e
+
       - name: Upload the Playwright report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -700,11 +741,13 @@ jobs:
                   --output-junit /out/gpu-test-results.xml
 
       - name: Upload GPU test results to Codecov
-        if: ${{ !cancelled() }}
-        uses: codecov/test-results-action@v1
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
+        uses: codecov/codecov-action@v6
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
           files: gpu-test-results.xml
+          flags: gpu
 
       # Every run retags pm:cuda-builder, which leaves the previous image
       # dangling, and nothing here uses a registry cache that would bound the

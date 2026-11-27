@@ -59,6 +59,9 @@ services:
       - payload-gateway
     environment:
       BASE_URL: http://payload-gateway:8080
+      # JUnit for the Codecov test-results upload. Lands in the mounted
+      # ui/test-results directory, so CI finds it on the host.
+      PLAYWRIGHT_JUNIT_OUTPUT_NAME: /app/test-results/junit.xml
     command: >
       sh -c "
         echo 'Waiting for gateway...';
@@ -66,7 +69,7 @@ services:
           sleep 2;
         done;
         echo 'Gateway ready, running tests...';
-        npx playwright test --reporter=list
+        npx playwright test --reporter=list,junit
       "
     volumes:
       - ../ui/test-results:/app/test-results
