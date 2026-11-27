@@ -153,7 +153,7 @@ Focus files:
 Scenarios:
 
 - Disk adapter writes/reads with temp directories and cleanup checks.
-- Object adapter against MinIO in CI service container.
+- Object adapter against SeaweedFS in CI service container.
 - RAM adapter pressure and eviction behavior in-process.
 - GPU adapter smoke tests gated by environment capability.
 
@@ -187,7 +187,7 @@ Initial CMake setup:
 
 ### Nightly (extended)
 
-- Full integration matrix including Postgres and MinIO.
+- Full integration matrix including Postgres and SeaweedFS.
 - GPU-labeled tests when CUDA runners are available.
 - Coverage report generation and trend publishing.
 

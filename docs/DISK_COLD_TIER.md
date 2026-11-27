@@ -211,7 +211,7 @@ All green: 53 of 54 ctest targets pass, plus `go build`/`go vet` clean on the
 regenerated gateway packages and an import check on the regenerated Python
 stubs. The one ctest failure,
 `payload_manager_integration_object_client_upload`, is pre-existing and
-environmental — it needs a live MinIO and skips on an unset
+environmental — it needs a live SeaweedFS and skips on an unset
 `PAYLOAD_MANAGER_ENDPOINT`. It fails identically on a clean tree.
 
 - `tests/unit/disk_cold_tier_test.cpp` (new, 19 cases). The load-bearing ones

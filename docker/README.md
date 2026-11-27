@@ -29,7 +29,7 @@ This directory contains all Docker build and Docker Compose assets for Payload M
   page in an operator's browser reach every payload-manager that browser can
   route to. See `SECURITY.md`.
 - `Dockerfile.test` — integration test image (`payload_manager_integration_api`), used by Compose overlays.
-- `Dockerfile.test.minio` — object-tier spill test image (`payload_manager_integration_object_spill`), used by `docker-compose.minio.test.yml`.
+- `Dockerfile.test.s3` — object-tier spill test image (`payload_manager_integration_object_spill`), used by `docker-compose.seaweedfs.test.yml`.
 - `Dockerfile.e2e` — Playwright image for the UI end-to-end suite, used by `docker-compose.e2e.yml` and `docker-compose.e2e.cuda.yml`.
 - `Dockerfile.examples.cpp` — C++ examples image.
 - `Dockerfile.examples.python` — Python examples image.
@@ -174,7 +174,7 @@ chosen stack does not include fails the whole project.
 | --- | --- |
 | `docker-compose.tls.yml` | `payload-manager` (always needed) |
 | `docker-compose.tls.test.yml` | `integration-test` |
-| `docker-compose.tls.minio.yml` | `object-spill-test` |
+| `docker-compose.tls.seaweedfs.yml` | `object-spill-test` |
 | `docker-compose.tls.examples.yml` | `cpp-examples` |
 | `docker-compose.tls.examples.python.yml` | `python-examples` |
 | `docker-compose.tls.gateway.yml` | `payload-gateway` (also serves HTTPS) |
@@ -237,9 +237,9 @@ Layered onto a base stack with repeated `-f`, left to right.
 |---|---|
 | `docker-compose.otel.yml` | Swaps in a config with metrics and tracing enabled |
 | `docker-compose.observability.yml` | Adds Alloy (OTLP on 4317), Prometheus, Grafana (`:3000`) and Tempo to receive it |
-| `docker-compose.minio.yml` | Adds MinIO (S3-compatible, `:9000`) and points the object tier at it |
-| `docker-compose.minio.init.yml` | One-shot container that pre-creates the `payloads` bucket; layered on `minio.yml` |
-| `docker-compose.minio.gpu.yml` | Swaps `minio.yml`'s config for the combined GPU + OTEL + MinIO one |
+| `docker-compose.seaweedfs.yml` | Adds SeaweedFS (S3-compatible, `:8333`) and points the object tier at it |
+| `docker-compose.seaweedfs.init.yml` | One-shot container that pre-creates the `payloads` bucket; layered on `seaweedfs.yml` |
+| `docker-compose.seaweedfs.gpu.yml` | Swaps `seaweedfs.yml`'s config for the combined GPU + OTEL + SeaweedFS one |
 | `docker-compose.test.yml` | Runs the integration suite against the stack and exits with its result |
 | `docker-compose.stress.yml` | Runs the tier-spill stress example |
 | `docker-compose.examples.yml` | Runs the C++ examples |
@@ -247,9 +247,9 @@ Layered onto a base stack with repeated `-f`, left to right.
 | `docker-compose.examples.python.yml` | Runs the Python examples |
 | `docker-compose.examples.python.cuda.yml` | Runs the CUDA Python examples |
 
-`minio.yml` relies on the service creating the bucket itself through
+`seaweedfs.yml` relies on the service creating the bucket itself through
 `allow_bucket_creation`, which is what the integration tests use. Add
-`minio.init.yml` when you would rather the bucket existed first.
+`seaweedfs.init.yml` when you would rather the bucket existed first.
 
 Run from the repository root:
 
@@ -268,10 +268,10 @@ docker compose -f docker/docker-compose.postgres.yml \
                -f docker/docker-compose.otel.yml \
                -f docker/docker-compose.observability.yml up --build
 
-# Object tier on MinIO, bucket pre-created
+# Object tier on SeaweedFS, bucket pre-created
 docker compose -f docker/docker-compose.postgres.yml \
-               -f docker/docker-compose.minio.yml \
-               -f docker/docker-compose.minio.init.yml up --build
+               -f docker/docker-compose.seaweedfs.yml \
+               -f docker/docker-compose.seaweedfs.init.yml up --build
 ```
 
 > Note: Compose files set `build.context: ..` and `dockerfile: docker/...` so they can be executed via `-f docker/<file>.yml` while still building from the repository root context.

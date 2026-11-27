@@ -447,7 +447,7 @@ jobs:
             down -v --remove-orphans
 
   # ---------------------------------------------------------------------------
-  # Object tier (MinIO)
+  # Object tier (SeaweedFS)
   #
   # Was disabled while TIER_OBJECT spill failed outright: nothing created the
   # bucket, so every upload died with NO_SUCH_BUCKET. Re-enabled now that
@@ -526,7 +526,7 @@ jobs:
             down -v --remove-orphans
 
   integration-object:
-    name: Integration (object tier / MinIO)
+    name: Integration (object tier / SeaweedFS)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -537,8 +537,8 @@ jobs:
           set -euo pipefail
           COMPOSE=(docker compose
             -f docker/docker-compose.postgres.yml
-            -f docker/docker-compose.minio.yml
-            -f docker/docker-compose.minio.test.yml)
+            -f docker/docker-compose.seaweedfs.yml
+            -f docker/docker-compose.seaweedfs.test.yml)
 
           "${COMPOSE[@]}" up --build --abort-on-container-exit --exit-code-from object-spill-test || true
 
@@ -559,8 +559,8 @@ jobs:
         run: |
           docker compose \
             -f docker/docker-compose.postgres.yml \
-            -f docker/docker-compose.minio.yml \
-            -f docker/docker-compose.minio.test.yml \
+            -f docker/docker-compose.seaweedfs.yml \
+            -f docker/docker-compose.seaweedfs.test.yml \
             logs --no-color
 
       - name: Tear down
@@ -568,8 +568,8 @@ jobs:
         run: |
           docker compose \
             -f docker/docker-compose.postgres.yml \
-            -f docker/docker-compose.minio.yml \
-            -f docker/docker-compose.minio.test.yml \
+            -f docker/docker-compose.seaweedfs.yml \
+            -f docker/docker-compose.seaweedfs.test.yml \
             down -v --remove-orphans
 
 

@@ -207,7 +207,7 @@ docker compose -f docker/docker-compose.postgres.yml -f docker/docker-compose.ot
 
 # GPU + Postgres. Its config does not enable observability, so the overlay
 # below has nothing to receive — use docker-compose.gateway.gpu.yml or the
-# minio.gpu stack for a GPU deployment that does.
+# seaweedfs.gpu stack for a GPU deployment that does.
 docker compose -f docker/docker-compose.gpu.postgres.yml up --build
 ```
 

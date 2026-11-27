@@ -11,8 +11,8 @@
 
   Required environment variables (same as object_spill_integration_test):
     PAYLOAD_MANAGER_ENDPOINT  gRPC address, e.g. "payload-manager:50051"
-    MINIO_ENDPOINT            S3 endpoint, e.g. "minio:9000"
-    MINIO_BUCKET              Bucket name, e.g. "payloads"
+    S3_ENDPOINT               S3 endpoint, e.g. "seaweedfs:8333"
+    S3_BUCKET                 Bucket name, e.g. "payloads"
 
   S3 credentials:
     AWS_ACCESS_KEY_ID
@@ -88,10 +88,10 @@ static const char* RequireEnv(const char* name) {
 }
 
 // ---------------------------------------------------------------------------
-// Build an Arrow S3FileSystem pointed at MinIO for result verification.
+// Build an Arrow S3FileSystem pointed at SeaweedFS for result verification.
 // ---------------------------------------------------------------------------
 
-std::pair<std::shared_ptr<arrow::fs::S3FileSystem>, std::string> MakeMinioS3Fs(const std::string& endpoint, const std::string& bucket) {
+std::pair<std::shared_ptr<arrow::fs::S3FileSystem>, std::string> MakeS3Fs(const std::string& endpoint, const std::string& bucket) {
   ASSERT_OK(arrow::fs::EnsureS3Initialized());
 
   arrow::fs::S3Options opts;
@@ -125,8 +125,8 @@ std::string IdToHex(const PayloadID& id) {
 
 int main() {
   const std::string pm_endpoint    = RequireEnv("PAYLOAD_MANAGER_ENDPOINT");
-  const std::string minio_endpoint = RequireEnv("MINIO_ENDPOINT");
-  const std::string minio_bucket   = RequireEnv("MINIO_BUCKET");
+  const std::string s3_endpoint = RequireEnv("S3_ENDPOINT");
+  const std::string s3_bucket   = RequireEnv("S3_BUCKET");
 
   // Build the Arrow S3FileSystem the client will use for direct uploads.
   // This mirrors what a real caller would do by constructing S3Options from
@@ -134,7 +134,7 @@ int main() {
   ASSERT_OK(arrow::fs::EnsureS3Initialized());
   arrow::fs::S3Options client_opts;
   client_opts.ConfigureDefaultCredentials();
-  client_opts.endpoint_override = minio_endpoint;
+  client_opts.endpoint_override = s3_endpoint;
   client_opts.scheme            = "http";
   auto make_result              = arrow::fs::S3FileSystem::Make(client_opts);
   ASSERT_OK(make_result.status());
@@ -214,8 +214,8 @@ int main() {
   // Step 6 — Arrow S3: verify .bin exists and has the correct size.
   // -------------------------------------------------------------------------
   std::cout << "[6] Verifying .bin via Arrow S3...\n";
-  auto [verify_fs, bucket_root] = MakeMinioS3Fs(minio_endpoint, minio_bucket);
-  const std::string bin_key     = minio_bucket + "/" + uuid_hex + ".bin";
+  auto [verify_fs, bucket_root] = MakeS3Fs(s3_endpoint, s3_bucket);
+  const std::string bin_key     = s3_bucket + "/" + uuid_hex + ".bin";
   auto              info_result = verify_fs->GetFileInfo(bin_key);
   ASSERT_OK(info_result.status());
   ASSERT_EQ(static_cast<uint64_t>(info_result->size()), kPayloadSize);
@@ -244,7 +244,7 @@ int main() {
   // Step 8 — Arrow S3: verify .meta.json exists and parses correctly.
   // -------------------------------------------------------------------------
   std::cout << "[8] Verifying .meta.json sidecar...\n";
-  const std::string meta_key  = minio_bucket + "/" + uuid_hex + ".meta.json";
+  const std::string meta_key  = s3_bucket + "/" + uuid_hex + ".meta.json";
   auto              meta_info = verify_fs->GetFileInfo(meta_key);
   ASSERT_OK(meta_info.status());
   ASSERT_TRUE(meta_info->size() > 0);

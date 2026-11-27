@@ -159,7 +159,7 @@ Bumped by Dependabot's `docker` ecosystem.
 |---|---|---|
 | `Dockerfile` | `ubuntu:26.04` | server |
 | `Dockerfile.payloadctl` | `ubuntu:26.04` | CLI |
-| `Dockerfile.test`, `Dockerfile.test.minio` | `ubuntu:26.04` | test stacks |
+| `Dockerfile.test`, `Dockerfile.test.s3` | `ubuntu:26.04` | test stacks |
 | `Dockerfile.examples.cpp` | `ubuntu:26.04` | C++ examples |
 | `Dockerfile.cuda`, `Dockerfile.examples.cuda`, `Dockerfile.examples.python.cuda` | `nvidia/cuda:13.3.1-{devel,runtime}-ubuntu26.04` | GPU builds |
 | `Dockerfile.examples.python` | `python:3.14-slim` | Python examples |

@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "payload-dev",
+      "credentials": [
+        {
+          "accessKey": "payload-dev",
+          "secretKey": "payload-dev-secret"
+        }
+      ],
+      "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+    }
+  ]
+}

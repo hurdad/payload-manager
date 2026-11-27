@@ -1,0 +1,46 @@
+# SeaweedFS object storage overlay.
+#
+# Adds a SeaweedFS S3-compatible service.  Layer this on top of any base
+# compose file.  To also create the 'payloads' bucket via a one-shot init
+# container, add docker-compose.seaweedfs.init.yml.  For integration tests
+# (where payload-manager creates the bucket itself via allow_bucket_creation),
+# add docker-compose.seaweedfs.test.yml instead.
+#
+# Usage (interactive / development stack with bucket pre-creation):
+#   docker compose \
+#     -f docker/docker-compose.postgres.yml \
+#     -f docker/docker-compose.seaweedfs.yml \
+#     -f docker/docker-compose.seaweedfs.init.yml \
+#     up --build
+#
+# S3 endpoint: http://localhost:8333  (credentials in seaweedfs/s3.json)
+#
+# SeaweedFS rather than MinIO: MinIO stopped publishing community images, and
+# both Docker Hub's minio/minio and quay.io/minio/* now refuse anonymous
+# pulls, which took the object-tier CI job down with "the stack failed to
+# come up" on every run.
+
+services:
+  seaweedfs:
+    # Pinned rather than :latest so a SeaweedFS release cannot turn an
+    # unrelated commit red.
+    image: chrislusf/seaweedfs:4.55
+    # All-in-one: master, volume, filer and the S3 gateway in one process.
+    # -s3.config turns on signature checking; without it SeaweedFS accepts any
+    # request, and a client sending wrong credentials would still pass.
+    command: >
+      server -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    ports:
+      - "8333:8333"
+    volumes:
+      - seaweedfs-data:/data
+      - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8333/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  seaweedfs-data:

@@ -2,14 +2,14 @@
   Object-storage spill integration test.
 
   Exercises the full spill-to-object-storage path against a live
-  payload-manager connected to MinIO, then verifies both the payload binary
+  payload-manager connected to SeaweedFS, then verifies both the payload binary
   (.bin) and its sidecar metadata (.meta.json) land correctly in the bucket
   using the Arrow S3 filesystem directly.
 
   Required environment variables:
     PAYLOAD_MANAGER_ENDPOINT  gRPC address, e.g. "payload-manager:50051"
-    MINIO_ENDPOINT            S3 endpoint, e.g. "minio:9000"
-    MINIO_BUCKET              Bucket payload-manager writes to, e.g. "payloads"
+    S3_ENDPOINT               S3 endpoint, e.g. "seaweedfs:8333"
+    S3_BUCKET                 Bucket payload-manager writes to, e.g. "payloads"
 
   Credentials are read from the standard AWS environment variables:
     AWS_ACCESS_KEY_ID
@@ -108,15 +108,15 @@ T DieOnErr(arrow::Result<T> result, const char* what) {
 
 namespace {
 
-// Build an Arrow S3FileSystem pointing at the MinIO endpoint.
+// Build an Arrow S3FileSystem pointing at the SeaweedFS endpoint.
 // Credentials are picked up from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
-std::shared_ptr<arrow::fs::S3FileSystem> MakeMinioFs(const std::string& minio_endpoint) {
+std::shared_ptr<arrow::fs::S3FileSystem> MakeS3Fs(const std::string& s3_endpoint) {
   ASSERT_OK(arrow::fs::EnsureS3Initialized());
 
   arrow::fs::S3Options opts     = arrow::fs::S3Options::Defaults();
-  opts.endpoint_override        = minio_endpoint;
+  opts.endpoint_override        = s3_endpoint;
   opts.scheme                   = "http";
-  opts.force_virtual_addressing = false; // use path-style URLs for MinIO
+  opts.force_virtual_addressing = false; // use path-style URLs for SeaweedFS
 
   return DieOnErr(arrow::fs::S3FileSystem::Make(opts), "S3FileSystem::Make");
 }
@@ -214,7 +214,7 @@ PayloadDescriptor AllocateAndFillAndCommit(PayloadCatalogService::Stub& catalog,
 // Test
 // ---------------------------------------------------------------------------
 
-void TestSpillToObject(const std::string& endpoint, const std::string& minio_endpoint, const std::string& bucket) {
+void TestSpillToObject(const std::string& endpoint, const std::string& s3_endpoint, const std::string& bucket) {
   std::cout << "  TestSpillToObject: RAM → TIER_OBJECT spill, verify .bin + .meta.json\n";
 
   constexpr uint64_t kSize = 512;
@@ -265,8 +265,8 @@ void TestSpillToObject(const std::string& endpoint, const std::string& minio_end
   }
   ASSERT_TRUE(found_in_object_list);
 
-  // --- 6 & 7. Verify .bin and .meta.json in MinIO via Arrow S3 ---
-  auto s3fs = MakeMinioFs(minio_endpoint);
+  // --- 6 & 7. Verify .bin and .meta.json in SeaweedFS via Arrow S3 ---
+  auto s3fs = MakeS3Fs(s3_endpoint);
 
   const std::string bin_path  = BinPath(bucket, id);
   const std::string meta_path = SidecarPath(bucket, id);
@@ -338,21 +338,21 @@ void TestSpillToObject(const std::string& endpoint, const std::string& minio_end
 
 int main(int argc, char** argv) {
   const char*       env_ep     = std::getenv("PAYLOAD_MANAGER_ENDPOINT");
-  const char*       env_minio  = std::getenv("MINIO_ENDPOINT");
-  const char*       env_bucket = std::getenv("MINIO_BUCKET");
+  const char*       env_s3     = std::getenv("S3_ENDPOINT");
+  const char*       env_bucket = std::getenv("S3_BUCKET");
   const std::string endpoint   = (argc > 1) ? argv[1] : (env_ep ? env_ep : "");
 
-  if (endpoint.empty() || !env_minio || !env_bucket) {
+  if (endpoint.empty() || !env_s3    || !env_bucket) {
     std::cout << "object_spill_integration_test: skip\n"
-              << "  Set PAYLOAD_MANAGER_ENDPOINT, MINIO_ENDPOINT, and MINIO_BUCKET to run.\n";
+              << "  Set PAYLOAD_MANAGER_ENDPOINT, S3_ENDPOINT, and S3_BUCKET to run.\n";
     return 0;
   }
 
-  const std::string minio_endpoint = env_minio;
+  const std::string s3_endpoint = env_s3;
   const std::string bucket         = env_bucket;
 
   std::cout << "object_spill_integration_test: connecting to " << endpoint << '\n';
-  std::cout << "  MinIO: " << minio_endpoint << "  bucket: " << bucket << '\n';
+  std::cout << "  S3: " << s3_endpoint << "  bucket: " << bucket << '\n';
 
   // Pre-create the bucket so payload-manager does not need allow_bucket_creation.
   // Arrow's S3FileSystem::CreateDir at the bucket level (top-level path) maps
@@ -361,14 +361,14 @@ int main(int argc, char** argv) {
   {
     ASSERT_OK(arrow::fs::EnsureS3Initialized());
     arrow::fs::S3Options opts     = arrow::fs::S3Options::Defaults();
-    opts.endpoint_override        = minio_endpoint;
+    opts.endpoint_override        = s3_endpoint;
     opts.scheme                   = "http";
     opts.force_virtual_addressing = false;
     auto s3fs                     = DieOnErr(arrow::fs::S3FileSystem::Make(opts), "pre-create bucket: S3FileSystem::Make");
     (void)s3fs->CreateDir(bucket, /*recursive=*/false);
   }
 
-  TestSpillToObject(endpoint, minio_endpoint, bucket);
+  TestSpillToObject(endpoint, s3_endpoint, bucket);
 
   std::cout << "object_spill_integration_test: pass\n";
 

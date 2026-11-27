@@ -1,0 +1,41 @@
+# SeaweedFS bucket-init overlay.
+#
+# Adds a one-shot seaweedfs-init container that creates the 'payloads' bucket
+# and configures payload-manager to depend on it before starting.  Layer this
+# on top of docker-compose.seaweedfs.yml for development / manual stacks where
+# you want the bucket pre-created rather than relying on allow_bucket_creation.
+#
+# Usage:
+#   docker compose \
+#     -f docker/docker-compose.postgres.yml \
+#     -f docker/docker-compose.seaweedfs.yml \
+#     -f docker/docker-compose.seaweedfs.init.yml \
+#     up --build
+
+services:
+  seaweedfs-init:
+    # The server image's own `weed shell`, so the init step adds no second
+    # image to pull and cannot drift from the server's version.
+    image: chrislusf/seaweedfs:4.55
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        echo 's3.bucket.create -name payloads' |
+          weed shell -master=seaweedfs:9333 -filer=seaweedfs:8888
+      "
+    restart: "no"
+
+  payload-manager:
+    depends_on:
+      seaweedfs-init:
+        condition: service_completed_successfully
+    command:
+      ["./payload-manager", "--config", "/app/conf/runtime-docker-postgres-seaweedfs.yaml"]
+    environment:
+      AWS_ACCESS_KEY_ID: payload-dev
+      AWS_SECRET_ACCESS_KEY: payload-dev-secret
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
+      - ../config/runtime-docker-postgres-seaweedfs.yaml:/app/conf/runtime-docker-postgres-seaweedfs.yaml:ro

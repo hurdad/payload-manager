@@ -37,14 +37,14 @@ the first restart, so it is worth saying which one you meant.
   `docker-compose.memory.yml`, which needs no database container.
 
 - `runtime-docker-postgres.yaml` - no GPU.
-- `runtime-docker-postgres-minio.yaml` - no GPU + MinIO object store.
+- `runtime-docker-postgres-seaweedfs.yaml` - no GPU + SeaweedFS object store.
 - `runtime-docker-gpu-postgres.yaml` - GPU-enabled.
 
 ### Observability configured (OTLP to `alloy:4317`)
 
 - `runtime-docker-otel-postgres.yaml` - no GPU.
 - `runtime-docker-gpu-otel-postgres.yaml` - GPU-enabled.
-- `runtime-docker-gpu-otel-postgres-minio.yaml` - GPU-enabled + MinIO object store.
+- `runtime-docker-gpu-otel-postgres-seaweedfs.yaml` - GPU-enabled + SeaweedFS object store.
 - `runtime-docker-gpu-otel-postgres-stress.yaml` - GPU-enabled, high-load / stress-test settings.
 
 - `runtime-docker-tls.yaml` - the PostgreSQL stack with `server.tls` and

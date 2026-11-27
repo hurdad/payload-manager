@@ -1,0 +1,52 @@
+# Object-spill integration test overlay.
+#
+# Layers on top of docker-compose.postgres.yml + docker-compose.seaweedfs.yml.
+# Runs the object_spill_integration_test against a live payload-manager that
+# has SeaweedFS object storage configured.
+#
+# payload-manager uses allow_bucket_creation: true so it creates the 'payloads'
+# bucket on first use — no seaweedfs-init one-shot container is needed.  This
+# avoids the --abort-on-container-exit race that fired when seaweedfs-init exited
+# with 0 while the Spill RPC was in flight.
+#
+# Usage:
+#   docker compose \
+#     -f docker/docker-compose.postgres.yml \
+#     -f docker/docker-compose.seaweedfs.yml \
+#     -f docker/docker-compose.seaweedfs.test.yml \
+#     up --build --exit-code-from object-spill-test
+
+services:
+  payload-manager:
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    command:
+      ["./payload-manager", "--config", "/app/conf/runtime-docker-postgres-seaweedfs.yaml"]
+    environment:
+      AWS_ACCESS_KEY_ID: payload-dev
+      AWS_SECRET_ACCESS_KEY: payload-dev-secret
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
+      - ../config/runtime-docker-postgres-seaweedfs.yaml:/app/conf/runtime-docker-postgres-seaweedfs.yaml:ro
+
+  object-spill-test:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.test.s3
+      shm_size: '256m'
+    depends_on:
+      payload-manager:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+    ipc: host
+    environment:
+      PAYLOAD_MANAGER_ENDPOINT: "payload-manager:50051"
+      OTLP_ENDPOINT: ""
+      S3_ENDPOINT: "seaweedfs:8333"
+      S3_BUCKET: "payloads"
+      AWS_ACCESS_KEY_ID: payload-dev
+      AWS_SECRET_ACCESS_KEY: payload-dev-secret
+      AWS_DEFAULT_REGION: us-east-1
+    restart: "no"

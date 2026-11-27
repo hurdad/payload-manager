@@ -1,0 +1,20 @@
+# SeaweedFS overlay for GPU+OTel builds.
+#
+# Replaces the seaweedfs.yml command/volumes so payload-manager uses the combined
+# GPU + OTel + SeaweedFS runtime config instead of the no-otel variant.
+#
+# Usage:
+#   docker compose \
+#     -f docker/docker-compose.gpu.postgres.yml \
+#     -f docker/docker-compose.observability.yml \
+#     -f docker/docker-compose.seaweedfs.yml \
+#     -f docker/docker-compose.seaweedfs.init.yml \
+#     -f docker/docker-compose.seaweedfs.gpu.yml \
+#     up --build
+
+services:
+  payload-manager:
+    command:
+      ["./payload-manager", "--config", "/app/conf/runtime-docker-gpu-otel-postgres-seaweedfs.yaml"]
+    volumes:
+      - ../config/runtime-docker-gpu-otel-postgres-seaweedfs.yaml:/app/conf/runtime-docker-gpu-otel-postgres-seaweedfs.yaml:ro

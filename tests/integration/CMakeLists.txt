@@ -59,8 +59,8 @@ if(TARGET payload_manager::client)
 
   # ---------------------------------------------------------------------------
   # Object-storage spill integration test — requires a live payload-manager
-  # with MinIO configured.  Set PAYLOAD_MANAGER_ENDPOINT, MINIO_ENDPOINT, and
-  # MINIO_BUCKET to run.  Verifies .bin and .meta.json land in the S3 bucket.
+  # with SeaweedFS configured.  Set PAYLOAD_MANAGER_ENDPOINT, S3_ENDPOINT, and
+  # S3_BUCKET to run.  Verifies .bin and .meta.json land in the S3 bucket.
   # ---------------------------------------------------------------------------
 
   add_executable(payload_manager_integration_object_spill
@@ -79,12 +79,12 @@ if(TARGET payload_manager::client)
     payload_manager::client
   )
 
-  payload_manager_register_test(payload_manager_integration_object_spill "integration;api;live;minio")
+  payload_manager_register_test(payload_manager_integration_object_spill "integration;api;live;s3")
 
   # ---------------------------------------------------------------------------
   # Object-tier client-upload integration test — exercises the full
   # AllocateWritableBuffer(TIER_OBJECT) → write bytes → CommitPayload path.
-  # Requires a live payload-manager with MinIO and the same environment
+  # Requires a live payload-manager with SeaweedFS and the same environment
   # variables as the spill test.
   # ---------------------------------------------------------------------------
 
@@ -104,5 +104,5 @@ if(TARGET payload_manager::client)
     payload_manager::client
   )
 
-  payload_manager_register_test(payload_manager_integration_object_client_upload "integration;api;live;minio;import")
+  payload_manager_register_test(payload_manager_integration_object_client_upload "integration;api;live;s3;import")
 endif()
