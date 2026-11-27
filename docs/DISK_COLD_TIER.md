@@ -190,12 +190,10 @@ backend exists. Remove `disk_cold` from a config after payloads have aged onto
 it and the mask comes off, which is what
 `ColdPayloadIsDescribedAsDiskEvenWithoutAColdBackend` pins.
 
-The gateway's download handler pre-spills anything not already on
-`TIER_DISK_HOT`/`TIER_OBJECT`. For a cold payload that meant a *demotion* toward
-object storage — the wrong direction — before the lease could promote it. The
-handler now excludes `TIER_DISK_COLD` and lets the existing
-`minTier=TIER_DISK_HOT` blocking promotion pull it onto the hot level, which is also
-what makes the relative path resolve correctly against `diskRoot`.
+The gateway's download handler no longer spills anything (a GET must not
+demote a payload). For a cold payload the `minTier=TIER_DISK_HOT` blocking
+promotion on its read lease pulls it onto the hot level, which is also what makes
+the relative path resolve correctly against `diskRoot`.
 
 Both clients need no change: `client/cpp/client.cc` and
 `client/python/payload_manager_client.py` dispatch on `has_disk()` /

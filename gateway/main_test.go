@@ -16,8 +16,7 @@ import (
 )
 
 // withPayloadDownload is the one handler that does not proxy: it re-enters the
-// gateway's own mux with four synthesized sub-requests (snapshot, spill, lease,
-// release). Those requests used to be built from scratch, carrying none of the
+// gateway's own mux with synthesized sub-requests (lease, release). Those requests used to be built from scratch, carrying none of the
 // caller's headers, which is invisible while the API is unauthenticated and
 // breaks every download the moment it is not.
 //
@@ -26,13 +25,15 @@ import (
 // to call any API method unauthenticated, since the client controls the URL that
 // reaches it.
 
-// recordingMux stands in for the gRPC-gateway mux, answering the four
+// recordingMux stands in for the gRPC-gateway mux, answering the
 // sub-requests plausibly while recording the headers each one arrived with.
+// The lease's placement follows tier: ram (shmName), gpu, or disk (diskPath).
 type recordingMux struct {
 	mu       sync.Mutex
 	seen     map[string]http.Header
 	tier     string
 	diskPath string
+	shmName  string
 	length   int
 }
 
@@ -82,15 +83,22 @@ func (m *recordingMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/v1/payloads/spill":
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
 	case strings.HasSuffix(r.URL.Path, "/lease"):
+		desc := map[string]any{"tier": m.tier}
+		switch m.tier {
+		case "TIER_RAM":
+			desc["ram"] = map[string]any{"shmName": m.shmName, "lengthBytes": strconv.Itoa(m.length)}
+		case "TIER_GPU":
+			desc["gpu"] = map[string]any{"deviceId": 0, "lengthBytes": strconv.Itoa(m.length)}
+		default:
+			desc["disk"] = map[string]any{
+				"path":        m.diskPath,
+				"offsetBytes": "0",
+				"lengthBytes": strconv.Itoa(m.length),
+			}
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"leaseId": map[string]any{"value": "lease-abc"},
-			"payloadDescriptor": map[string]any{
-				"disk": map[string]any{
-					"path":        m.diskPath,
-					"offsetBytes": "0",
-					"lengthBytes": strconv.Itoa(m.length),
-				},
-			},
+			"leaseId":           map[string]any{"value": "lease-abc"},
+			"payloadDescriptor": desc,
 		})
 	case strings.HasPrefix(r.URL.Path, "/v1/leases/"):
 		w.WriteHeader(http.StatusOK)
@@ -103,16 +111,36 @@ func (m *recordingMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the recorder plus the mux that observed the sub-requests.
 func downloadOnce(t *testing.T, tier, authHeader string) (*httptest.ResponseRecorder, *recordingMux) {
 	t.Helper()
+	return downloadWith(t, &recordingMux{tier: tier}, authHeader)
+}
+
+// downloadWith fills in a payload file on "disk" and a segment in a stand-in
+// shm root (unless the mux names its own), then runs one download.
+func downloadWith(t *testing.T, m *recordingMux, authHeader string) (*httptest.ResponseRecorder, *recordingMux) {
+	t.Helper()
 
 	dir := t.TempDir()
-	diskPath := filepath.Join(dir, "payload.bin")
+	shm := t.TempDir()
 	content := []byte("payload-bytes")
+	diskPath := filepath.Join(dir, "payload.bin")
 	if err := os.WriteFile(diskPath, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	m := &recordingMux{tier: tier, diskPath: diskPath, length: len(content)}
-	h := withPayloadDownload(m, dir)
+	// A segment is page-rounded, so it is longer than the payload: only
+	// lengthBytes of it may be served.
+	if err := os.WriteFile(filepath.Join(shm, "pm-seg"), append([]byte("payload-bytes"), make([]byte, 64)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if m.diskPath == "" {
+		m.diskPath = diskPath
+	}
+	if m.shmName == "" {
+		m.shmName = "/pm-seg"
+	}
+	if m.length == 0 {
+		m.length = len(content)
+	}
+	h := withPayloadDownload(m, dir, shm)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/payloads/ABEiM0RVZneImaq7zN3u_w/download", nil)
 	if authHeader != "" {
@@ -125,7 +153,6 @@ func downloadOnce(t *testing.T, tier, authHeader string) (*httptest.ResponseReco
 }
 
 func TestDownloadPropagatesCredentialsToEverySubRequest(t *testing.T) {
-	// TIER_RAM forces the spill branch, so all four sub-requests run.
 	rec, m := downloadOnce(t, "TIER_RAM", "Bearer token-xyz")
 
 	if rec.Code != http.StatusOK {
@@ -137,9 +164,7 @@ func TestDownloadPropagatesCredentialsToEverySubRequest(t *testing.T) {
 
 	want := []string{
 		"DELETE /v1/leases/lease-abc",
-		"GET /v1/payloads/ABEiM0RVZneImaq7zN3u_w/snapshot",
 		"POST /v1/payloads/ABEiM0RVZneImaq7zN3u_w/lease",
-		"POST /v1/payloads/spill",
 	}
 	got := m.paths()
 	if len(got) != len(want) {
@@ -183,23 +208,89 @@ func TestDownloadWithoutCredentialsSendsNone(t *testing.T) {
 	}
 }
 
-func TestDownloadSkipsSpillForDiskTier(t *testing.T) {
-	// A payload already on disk needs no spill; this pins that the credential
-	// plumbing did not change the tier logic.
-	rec, m := downloadOnce(t, "TIER_DISK_HOT", "Bearer t")
+// A GET must never move a payload down a tier: it used to spill RAM and GPU
+// payloads to disk before serving them, so a link preview could evict hot data.
+func TestDownloadNeverSpills(t *testing.T) {
+	for _, tier := range []string{"TIER_RAM", "TIER_GPU", "TIER_DISK_HOT", "TIER_DISK_COLD", "TIER_OBJECT"} {
+		_, m := downloadOnce(t, tier, "Bearer t")
+		for _, p := range m.paths() {
+			if strings.Contains(p, "/spill") || strings.HasSuffix(p, "/promote") {
+				t.Errorf("%s: download sent %q; a GET must not change placement downward", tier, p)
+			}
+		}
+	}
+}
+
+func TestDownloadServesRamFromSharedMemory(t *testing.T) {
+	rec, _ := downloadOnce(t, "TIER_RAM", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("download failed: %d %q", rec.Code, rec.Body.String())
 	}
-	for _, p := range m.paths() {
-		if p == "POST /v1/payloads/spill" {
-			t.Error("spilled a payload that was already on disk")
+	if got := rec.Body.String(); got != "payload-bytes" {
+		t.Errorf("body = %q, want the payload's bytes and none of the segment's padding", got)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "13" {
+		t.Errorf("Content-Length = %q, want 13", got)
+	}
+}
+
+func TestDownloadServesDisk(t *testing.T) {
+	rec, _ := downloadOnce(t, "TIER_DISK_HOT", "")
+	if rec.Code != http.StatusOK || rec.Body.String() != "payload-bytes" {
+		t.Fatalf("download = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDownloadRamWithoutTheServersSharedMemoryIs503(t *testing.T) {
+	// The segment is not under this gateway's shm root: it is not in the
+	// server's IPC namespace. Say so, without the path.
+	rec, _ := downloadWith(t, &recordingMux{tier: "TIER_RAM", shmName: "/pm-elsewhere"}, "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d %q, want 503", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "ipc: host") {
+		t.Errorf("body %q does not say how to fix it", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "pm-elsewhere") || strings.Contains(rec.Body.String(), os.TempDir()) {
+		t.Errorf("body %q leaks a path", rec.Body.String())
+	}
+}
+
+func TestDownloadGpuIsRefusedNotSpilled(t *testing.T) {
+	rec, m := downloadOnce(t, "TIER_GPU", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d %q, want 409", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "POST /v1/payloads/spill") {
+		t.Errorf("body %q does not point at the explicit spill", rec.Body.String())
+	}
+	if !m.saw("DELETE /v1/leases/lease-abc") {
+		t.Error("the lease taken for a refused GPU download was not released")
+	}
+}
+
+func TestDownloadRefusesAnShmNameThatLeavesTheRoot(t *testing.T) {
+	for _, name := range []string{"/../etc/passwd", "a/b", "..", "/"} {
+		rec, _ := downloadWith(t, &recordingMux{tier: "TIER_RAM", shmName: name}, "")
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("shm name %q: status = %d %q, want 500", name, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestDownloadOfAMissingDiskFileHidesThePath(t *testing.T) {
+	rec, _ := downloadWith(t, &recordingMux{tier: "TIER_DISK_HOT", diskPath: "/nonexistent/secret/dir/p.bin"}, "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "secret") {
+		t.Errorf("body %q leaks the server's filesystem path", rec.Body.String())
 	}
 }
 
 func TestNonDownloadPathsPassStraightThrough(t *testing.T) {
 	m := &recordingMux{}
-	h := withPayloadDownload(m, t.TempDir())
+	h := withPayloadDownload(m, t.TempDir(), t.TempDir())
 
 	// Wrong method on the download path, and an unrelated path.
 	for _, tc := range []struct{ method, path string }{

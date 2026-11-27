@@ -43,6 +43,7 @@ func main() {
 	grpcAddr := flag.String("grpc-addr", envOr("GRPC_ADDR", "localhost:50051"), "gRPC server address")
 	httpAddr := flag.String("http-addr", envOr("HTTP_ADDR", ":8080"), "HTTP listen address")
 	diskRootPath := flag.String("disk-root", envOr("DISK_ROOT_PATH", "/var/lib/payload-manager/payloads"), "Payload disk storage root path")
+	shmRootPath := flag.String("shm-root", envOr("SHM_ROOT_PATH", "/dev/shm"), "Where the server's RAM payload segments are visible (needs the server's IPC namespace)")
 	corsOrigins := flag.String("cors-origins", envOr("CORS_ORIGINS", ""), "Comma-separated origins allowed to make cross-origin requests; empty disables CORS, '*' allows any")
 	healthcheck := flag.Bool("healthcheck", false, "Probe /healthz on -http-addr and exit; for container HEALTHCHECK")
 	grpcCA := flag.String("grpc-ca", envOr("GRPC_CA", ""), "PEM CA bundle for the payload-manager connection; empty means plaintext")
@@ -90,7 +91,7 @@ func main() {
 	}
 
 	rootMux := http.NewServeMux()
-	rootMux.Handle("/v1/", withPayloadDownload(mux, *diskRootPath))
+	rootMux.Handle("/v1/", withPayloadDownload(mux, *diskRootPath, *shmRootPath))
 
 	// Liveness only: it reports that the HTTP server is up, not that the gRPC
 	// backend is reachable. Deliberate — a gateway that still serves the UI and
@@ -251,6 +252,12 @@ func envOr(key, fallback string) string {
 
 type acquireLeaseResponse struct {
 	PayloadDescriptor struct {
+		Tier string `json:"tier"`
+		Ram  *struct {
+			ShmName     string `json:"shmName"`
+			LengthBytes string `json:"lengthBytes"`
+		} `json:"ram"`
+		Gpu  *struct{} `json:"gpu"`
 		Disk *struct {
 			Path        string `json:"path"`
 			OffsetBytes string `json:"offsetBytes"`
@@ -262,7 +269,25 @@ type acquireLeaseResponse struct {
 	} `json:"leaseId"`
 }
 
-func withPayloadDownload(next http.Handler, diskRoot string) http.Handler {
+// withPayloadDownload serves GET /v1/payloads/{id}/download.
+//
+// A GET must not change where a payload lives. This used to spill RAM and GPU
+// payloads to disk before serving them, a demotion that outlived the request,
+// so browser prefetch, link unfurlers, crawlers or an <img> tag on any page an
+// operator opened could push hot payloads out of RAM. Now it takes a read
+// lease and serves the bytes from wherever they already are:
+//
+//   - RAM: straight from the shm segment. The gateway has to share the
+//     server's IPC namespace (`ipc: host` in compose) to see it.
+//   - Disk: from the file under diskRoot, as before.
+//   - Cold disk and object: the lease asks for TIER_DISK_HOT with a blocking
+//     promotion, so these are copied up onto the hot level to be served. That
+//     moves a payload up, never down, and is the only way to reach its bytes.
+//   - GPU: refused with 409. Copying device memory out needs CUDA; move the
+//     payload with an explicit POST /v1/payloads/spill first.
+//
+// Error responses carry no filesystem paths; the detail goes to the log.
+func withPayloadDownload(next http.Handler, diskRoot, shmRoot string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		match := payloadDownloadPathRe.FindStringSubmatch(r.URL.EscapedPath())
 		if len(match) != 2 || r.Method != http.MethodGet {
@@ -281,29 +306,6 @@ func withPayloadDownload(next http.Handler, diskRoot string) http.Handler {
 		// Every sub-request below runs as the original caller.
 		c := callerFrom(r)
 
-		// For RAM/GPU payloads: spill to disk first so they can be served.
-		//
-		// TIER_DISK_COLD is excluded deliberately. Spilling is a demotion, so
-		// asking a cold payload to spill would push it toward object storage —
-		// the wrong direction. The lease acquired below requests
-		// minTier=TIER_DISK_HOT with a blocking promotion policy, and TIER_DISK_HOT
-		// ranks above TIER_DISK_COLD, so the server promotes it onto the hot
-		// level instead. That also keeps the path resolution below correct:
-		// the relative path in the descriptor is only meaningful against
-		// diskRoot once the payload is actually on the hot tier.
-		if snap, _, snapErr := resolveSnapshot(next, c, payloadID); snapErr == nil {
-			t := snap.PayloadDescriptor.Tier
-			if t != "" && t != "TIER_DISK_HOT" && t != "TIER_DISK_COLD" && t != "TIER_OBJECT" {
-				spillCaller, spillCancel := c.withTimeout(5 * time.Minute)
-				spillErr := spillPayload(next, spillCaller, payloadID)
-				spillCancel()
-				if spillErr != nil {
-					http.Error(w, "failed to spill payload to disk: "+spillErr.Error(), http.StatusInternalServerError)
-					return
-				}
-			}
-		}
-
 		lease, statusCode, err := acquireReadLease(next, c, payloadID)
 		if err != nil {
 			http.Error(w, err.Error(), statusCode)
@@ -321,28 +323,65 @@ func withPayloadDownload(next http.Handler, diskRoot string) http.Handler {
 				}
 			}()
 		}
-		if lease.PayloadDescriptor.Disk == nil {
-			http.Error(w, "download is only supported for payloads that have disk placement", http.StatusConflict)
+
+		desc := lease.PayloadDescriptor
+		var (
+			filePath       string
+			offset, length uint64
+		)
+		switch {
+		case desc.Ram != nil:
+			name := strings.TrimPrefix(desc.Ram.ShmName, "/")
+			if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." {
+				log.Printf("download %s: unusable shm name %q in lease response", payloadID, desc.Ram.ShmName)
+				http.Error(w, "invalid RAM placement in lease response", http.StatusInternalServerError)
+				return
+			}
+			if length, err = decodeJSONUint64(desc.Ram.LengthBytes); err != nil {
+				http.Error(w, "invalid RAM length in lease response", http.StatusInternalServerError)
+				return
+			}
+			filePath = shmRoot + "/" + name
+		case desc.Disk != nil:
+			if offset, err = decodeJSONUint64(desc.Disk.OffsetBytes); err != nil {
+				http.Error(w, "invalid disk offset in lease response", http.StatusInternalServerError)
+				return
+			}
+			if length, err = decodeJSONUint64(desc.Disk.LengthBytes); err != nil {
+				http.Error(w, "invalid disk length in lease response", http.StatusInternalServerError)
+				return
+			}
+			filePath = desc.Disk.Path
+			if !strings.HasPrefix(filePath, "/") {
+				filePath = diskRoot + "/" + filePath
+			}
+		case desc.Gpu != nil:
+			http.Error(w, "payload is in GPU memory, which this endpoint cannot read; "+
+				"move it to RAM or disk with POST /v1/payloads/spill first", http.StatusConflict)
+			return
+		default:
+			http.Error(w, "payload has no placement this endpoint can serve", http.StatusConflict)
 			return
 		}
 
-		offset, err := decodeJSONUint64(lease.PayloadDescriptor.Disk.OffsetBytes)
+		f, err := os.Open(filePath)
 		if err != nil {
-			http.Error(w, "invalid disk offset in lease response", http.StatusInternalServerError)
+			log.Printf("download %s: open %s: %v", payloadID, filePath, err)
+			if desc.Ram != nil && errors.Is(err, os.ErrNotExist) {
+				// The lease holds the payload in place, so a missing segment
+				// means this gateway cannot see the server's shared memory.
+				http.Error(w, "payload is in RAM but this gateway cannot see the server's shared memory; "+
+					"run the gateway in the server's IPC namespace (ipc: host)", http.StatusServiceUnavailable)
+				return
+			}
+			http.Error(w, "payload bytes are not readable by the gateway", http.StatusInternalServerError)
 			return
 		}
-		length, err := decodeJSONUint64(lease.PayloadDescriptor.Disk.LengthBytes)
-		if err != nil {
-			http.Error(w, "invalid disk length in lease response", http.StatusInternalServerError)
-			return
-		}
-		filePath := lease.PayloadDescriptor.Disk.Path
-		if !strings.HasPrefix(filePath, "/") {
-			filePath = diskRoot + "/" + filePath
-		}
-		if err := streamPayloadBytes(w, payloadID, filePath, offset, length); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		defer f.Close()
+		if err := streamPayloadBytes(w, payloadID, f, offset, length); err != nil {
+			// Headers may already be out, so the client sees a short body;
+			// the log is where the cause goes.
+			log.Printf("download %s: stream %s: %v", payloadID, filePath, err)
 		}
 	})
 }
@@ -374,13 +413,6 @@ func callerFrom(r *http.Request) caller {
 	return caller{ctx: r.Context(), header: r.Header}
 }
 
-// withTimeout returns a caller whose context expires after d, and the cancel
-// func the call site must defer.
-func (c caller) withTimeout(d time.Duration) (caller, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(c.ctx, d)
-	return caller{ctx: ctx, header: c.header}, cancel
-}
-
 // detached returns a caller that keeps the credentials but drops the deadline.
 // Releasing a lease has to run even when the client has gone away, which is
 // exactly when the original context is already cancelled.
@@ -398,49 +430,11 @@ func (c caller) newRequest(method, path string, body io.Reader) *http.Request {
 	return req
 }
 
-type resolveSnapshotResponse struct {
-	PayloadDescriptor struct {
-		Tier string `json:"tier"`
-	} `json:"payloadDescriptor"`
-}
-
 // toURLSafeBase64 converts standard base64 to URL-safe base64 (RFC 4648 §5), keeping
 // padding. grpc-gateway decodes bytes path params with base64.URLEncoding which requires
 // '-'/'_' alphabet and '=' padding. The '/' → '_' swap avoids splitting the URL path.
 func toURLSafeBase64(s string) string {
 	return strings.NewReplacer("+", "-", "/", "_").Replace(s)
-}
-
-func resolveSnapshot(next http.Handler, c caller, payloadID string) (*resolveSnapshotResponse, int, error) {
-	rr := httptest.NewRecorder()
-	req := c.newRequest(http.MethodGet, "/v1/payloads/"+payloadID+"/snapshot", nil)
-	next.ServeHTTP(rr, req)
-	if rr.Code >= 400 {
-		return nil, rr.Code, parseGatewayError(rr.Body.Bytes())
-	}
-	var resp resolveSnapshotResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-		return nil, http.StatusInternalServerError, err
-	}
-	return &resp, http.StatusOK, nil
-}
-
-func spillPayload(next http.Handler, c caller, payloadID string) error {
-	reqBody := map[string]any{
-		"ids":           []map[string]any{{"value": payloadID}},
-		"policy":        "SPILL_POLICY_BLOCKING",
-		"waitForLeases": false,
-		"fsync":         true,
-	}
-	body, _ := json.Marshal(reqBody)
-	rr := httptest.NewRecorder()
-	req := c.newRequest(http.MethodPost, "/v1/payloads/spill", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	next.ServeHTTP(rr, req)
-	if rr.Code >= 400 {
-		return parseGatewayError(rr.Body.Bytes())
-	}
-	return nil
 }
 
 func acquireReadLease(next http.Handler, c caller, payloadID string) (*acquireLeaseResponse, int, error) {
@@ -505,14 +499,9 @@ func decodeJSONUint64(raw string) (uint64, error) {
 	return strconv.ParseUint(quoted, 10, 64)
 }
 
-func streamPayloadBytes(w http.ResponseWriter, payloadID, path string, offset, length uint64) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
+func streamPayloadBytes(w http.ResponseWriter, payloadID string, f *os.File, offset, length uint64) error {
 	if _, err := f.Seek(int64(offset), io.SeekStart); err != nil {
+		http.Error(w, "payload bytes are not readable by the gateway", http.StatusInternalServerError)
 		return err
 	}
 
@@ -520,7 +509,7 @@ func streamPayloadBytes(w http.ResponseWriter, payloadID, path string, offset, l
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Content-Length", strconv.FormatUint(length, 10))
-	_, err = io.CopyN(w, f, int64(length))
+	_, err := io.CopyN(w, f, int64(length))
 	if err != nil && err != io.EOF {
 		return err
 	}

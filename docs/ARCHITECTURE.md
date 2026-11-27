@@ -98,7 +98,7 @@ speaks gRPC to the servers directly and never touches the gateway.
 - Translates HTTP/JSON requests to gRPC using [gRPC-Gateway v2](https://github.com/grpc-ecosystem/grpc-gateway).
 - Serves a compiled Svelte single-page application embedded directly in the binary via `embed.FS`.
 - Exposes a merged OpenAPI 2.0 spec at `gateway/openapi/apidocs.swagger.json`.
-- Provides a `GET /v1/payloads/{id}/download` endpoint that spills RAM/GPU payloads to disk on demand and streams the file bytes back to the client.
+- Provides a `GET /v1/payloads/{id}/download` endpoint that streams a payload's bytes under a read lease without demoting it: RAM from the shm segment, disk from the data volume.
 - HTTP annotations (`google.api.http`) are defined inline in the proto files under `proto/payload/manager/services/v1/`.
 - Generated Go stubs live in `gateway/gen/go/`; regenerate with `make generate` (requires `buf` and local `protoc-gen-*` plugins).
 
@@ -278,7 +278,7 @@ the GPU tier is the better choice. On integrated hardware it is the only one tha
 1. Browser or HTTP client sends JSON request to the gateway.
 2. Gateway translates to gRPC and forwards to the payload-manager.
 3. Response is translated back to JSON and returned.
-4. For `GET /v1/payloads/{id}/download`: gateway resolves the current tier via `ResolveSnapshot`; if the payload is in RAM or GPU it calls `Spill` (blocking) to move it to disk, then acquires a disk read lease and streams the file contents directly from the shared data volume.
+4. For `GET /v1/payloads/{id}/download`: gateway acquires a read lease with `minTier=TIER_DISK_HOT` and a blocking promotion. A RAM payload already satisfies that and is streamed from its shm segment (the gateway shares the server's IPC namespace); a hot-disk payload is streamed from the shared data volume; cold-disk and object payloads are promoted onto the hot level first. GPU payloads are refused with 409. A GET never spills: that used to demote RAM payloads whenever a link preview or crawler fetched the URL.
 
 ## 6. Deployment security considerations
 

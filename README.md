@@ -356,7 +356,7 @@ The `gateway/` directory contains a Go binary that bridges REST/HTTP to the gRPC
 - REST API via [gRPC-Gateway](https://github.com/grpc-ecosystem/grpc-gateway) — all gRPC services exposed as JSON over HTTP.
 - OpenAPI spec at `gateway/openapi/apidocs.swagger.json`.
 - Embedded Svelte UI served at `/` — no separate web server needed.
-- Payload download endpoint (`GET /v1/payloads/{id}/download`) — automatically spills RAM/GPU payloads to disk before streaming.
+- Payload download endpoint (`GET /v1/payloads/{id}/download`) — streams RAM payloads from shared memory (the gateway needs the server's IPC namespace, `ipc: host`) and disk payloads from the data volume, under a read lease; it never moves a payload down a tier. GPU payloads are refused with 409: spill them first with `POST /v1/payloads/spill`.
 
 ### Quick start (Docker)
 

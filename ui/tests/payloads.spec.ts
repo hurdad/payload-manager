@@ -291,6 +291,23 @@ test.describe('Payloads page', () => {
     await deletePayload(p.raw);
   });
 
+  test('download a RAM payload serves it from RAM and leaves it there', async ({ page }) => {
+    // A GET used to spill RAM payloads to disk first, so any link preview or
+    // crawler hitting the URL evicted hot data.
+    const p = await createPayload(8);
+    try {
+      const response = await page.request.get(`/v1/payloads/${p.urlSafe}/download`);
+      expect(response.status()).toBe(200);
+      expect((await response.body()).length).toBe(8);
+      expect(response.headers()['content-disposition'] ?? '').toMatch(/payload-.+\.bin/);
+
+      const snap = await (await page.request.get(`/v1/payloads/${p.urlSafe}/snapshot`)).json();
+      expect(snap?.payloadDescriptor?.tier).toBe('TIER_RAM');
+    } finally {
+      await deletePayload(p.raw);
+    }
+  });
+
   // ── GPU tier ──────────────────────────────────────────────────────────
 
   test('GPU filter tab shows GPU payloads or empty message', async ({ page }) => {
@@ -338,7 +355,7 @@ test.describe('Payloads page', () => {
     await deletePayload(p.raw);
   });
 
-  test('download a GPU payload auto-spills and returns a file', async ({ page }) => {
+  test('download a GPU payload is refused until it is explicitly spilled', async ({ page }) => {
     let p: Awaited<ReturnType<typeof createPayload>>;
     try {
       p = await createPayload(8, 'TIER_GPU');
@@ -361,14 +378,19 @@ test.describe('Payloads page', () => {
       return;
     }
 
-    // Download — gateway auto-spills GPU→disk before serving
+    // A GET does not move it: 409, and it is still on the GPU.
+    const refused = await page.request.get(`/v1/payloads/${p.urlSafe}/download`);
+    expect(refused.status()).toBe(409);
+    const after = await (await page.request.get(`/v1/payloads/${p.urlSafe}/snapshot`)).json();
+    expect(after?.payloadDescriptor?.tier).toBe('TIER_GPU');
+
+    // After an explicit spill it downloads.
+    const spill = await page.request.post('/v1/payloads/spill', {
+      data: { ids: [{ value: p.raw }], policy: 'SPILL_POLICY_BLOCKING', fsync: true },
+    });
+    expect(spill.status()).toBe(200);
     const response = await page.request.get(`/v1/payloads/${p.urlSafe}/download`);
-    if (response.status() !== 200) {
-      // GPU→disk spill requires CUDA-enabled build; skip if not available
-      await deletePayload(p.raw);
-      test.skip();
-      return;
-    }
+    expect(response.status()).toBe(200);
     const contentDisposition = response.headers()['content-disposition'] ?? '';
     expect(contentDisposition).toContain('attachment');
     expect(contentDisposition).toMatch(/payload-.+\.bin/);
