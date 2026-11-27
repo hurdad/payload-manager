@@ -39,10 +39,14 @@ export interface PayloadIds {
  * Allocate + write + commit a test payload.
  * Returns both the raw API id and the URL-safe form for use in hrefs.
  */
-export async function createPayload(sizeBytes = 64, tier = 'TIER_RAM'): Promise<PayloadIds> {
+export async function createPayload(
+  sizeBytes = 64,
+  tier = 'TIER_RAM',
+  labels: Record<string, string> = {},
+): Promise<PayloadIds> {
   const alloc = await apiFetch('/v1/payloads', {
     method: 'POST',
-    body: JSON.stringify({ sizeBytes: String(sizeBytes), preferredTier: tier }),
+    body: JSON.stringify({ sizeBytes: String(sizeBytes), preferredTier: tier, labels }),
   });
   const raw: string = alloc.payloadDescriptor.payloadId.value;
   const urlSafe = raw.replace(/\+/g, '-').replace(/\//g, '_');
@@ -58,6 +62,13 @@ export async function createPayload(sizeBytes = 64, tier = 'TIER_RAM'): Promise<
 /** Convert standard base64 to URL-safe base64, keeping = padding (grpc-gateway requires it). */
 function toURLSafe(id: string): string {
   return id.replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+export async function updateLabels(id: string, set: Record<string, string> = {}, remove: string[] = []) {
+  return apiFetch(`/v1/payloads/${toURLSafe(id)}/labels`, {
+    method: 'PATCH',
+    body: JSON.stringify({ set, remove }),
+  });
 }
 
 export async function deletePayload(id: string) {
@@ -85,11 +96,17 @@ export interface ListPayloadsResponse {
   nextPageToken: string;
 }
 
-export async function listPayloads(tier?: string, pageSize?: number, pageToken?: string): Promise<ListPayloadsResponse> {
+export async function listPayloads(
+  tier?: string,
+  pageSize?: number,
+  pageToken?: string,
+  labels: Record<string, string> = {},
+): Promise<ListPayloadsResponse> {
   const params = new URLSearchParams();
   if (tier) params.set('tierFilter', tier);
   if (pageSize != null && pageSize !== 50) params.set('pageSize', String(pageSize));
   if (pageToken) params.set('pageToken', pageToken);
+  for (const [k, v] of Object.entries(labels)) params.set(`labelSelector[${k}]`, v);
   const qs = params.toString();
   const res = await apiFetch(`/v1/payloads${qs ? `?${qs}` : ''}`);
   return { payloads: res?.payloads ?? [], totalCount: res?.totalCount ?? 0, nextPageToken: res?.nextPageToken ?? '' };

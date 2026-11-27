@@ -8,6 +8,78 @@
   let loading = true;
   let error = '';
   let tierFilter = localStorage.getItem('pm-tier-filter') ?? '';
+  // Label selector: { key: value }; a payload must carry all of them.
+  let labelFilter = loadLabelFilter();
+  let labelFilterInput = '';
+  let labelFilterError = '';
+
+  function loadLabelFilter() {
+    try {
+      const v = JSON.parse(localStorage.getItem('pm-label-filter') ?? '{}');
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch { return {}; }
+  }
+
+  // "key=value" -> [key, value], or null. The server validates the key.
+  function parseLabel(text) {
+    const s = text.trim();
+    const eq = s.indexOf('=');
+    return eq > 0 ? [s.slice(0, eq).trim(), s.slice(eq + 1).trim()] : null;
+  }
+
+  function setLabelFilter(next) {
+    labelFilter = next;
+    localStorage.setItem('pm-label-filter', JSON.stringify(next));
+    resetPagination();
+    refresh();
+  }
+
+  function addLabelFilter(key, value) {
+    if (labelFilter[key] === value) return;
+    setLabelFilter({ ...labelFilter, [key]: value });
+  }
+
+  function submitLabelFilter() {
+    const kv = parseLabel(labelFilterInput);
+    if (!kv) { labelFilterError = 'Use key=value'; return; }
+    labelFilterError = '';
+    labelFilterInput = '';
+    addLabelFilter(kv[0], kv[1]);
+  }
+
+  function removeLabelFilter(key) {
+    const { [key]: _, ...rest } = labelFilter;
+    setLabelFilter(rest);
+  }
+
+  const sortedEntries = (labels) => Object.entries(labels ?? {}).sort(([a], [b]) => a.localeCompare(b));
+
+  // Label editing in the detail panel
+  let labelInput = '';
+  let labelMsg = '';
+  let labelSaving = false;
+
+  async function changeLabels(p, set, remove) {
+    labelSaving = true;
+    labelMsg = '';
+    try {
+      const res = await api.updateLabels(p.id.value, set, remove);
+      // Show the result now rather than on the next poll.
+      payloads = payloads.map((q) => (q.id?.value === p.id.value ? { ...q, labels: res?.labels ?? {} } : q));
+      return true;
+    } catch (e) {
+      labelMsg = `Error: ${e.message}`;
+      return false;
+    } finally {
+      labelSaving = false;
+    }
+  }
+
+  async function submitLabel(p) {
+    const kv = parseLabel(labelInput);
+    if (!kv) { labelMsg = 'Error: use key=value'; return; }
+    if (await changeLabels(p, { [kv[0]]: kv[1] }, [])) labelInput = '';
+  }
   let interval;
 
   // Pagination
@@ -87,7 +159,7 @@
   async function refresh() {
     try {
       error = '';
-      const res = await api.listPayloads(tierFilter || undefined, 50, pageToken);
+      const res = await api.listPayloads(tierFilter || undefined, 50, pageToken, labelFilter);
       payloads       = res?.payloads ?? [];
       totalCount     = res?.totalCount ?? 0;
       nextPageToken  = res?.nextPageToken ?? '';
@@ -134,6 +206,8 @@
     if (selectedId === id) { selectedId = null; return; }
     selectedId = id;
     detailTab = 'snapshot';
+    labelInput = '';
+    labelMsg = '';
     snapshot = null; lineage = null;
     detailError = '';
     await loadDetailTab('snapshot');
@@ -265,6 +339,25 @@
     </div>
   </div>
 
+  <div class="label-filter-bar">
+    <form class="label-filter-form" on:submit|preventDefault={submitLabelFilter}>
+      <input class="label-filter-input" bind:value={labelFilterInput} placeholder="Filter by label: key=value"
+        aria-label="Filter by label" />
+      <button type="submit">Add</button>
+    </form>
+    {#each sortedEntries(labelFilter) as [k, v] (k)}
+      <span class="label-chip filter-chip" data-testid="label-filter-chip">
+        {k}={v}
+        <button class="chip-x" title="Remove filter {k}={v}" aria-label="Remove filter {k}={v}"
+          on:click={() => removeLabelFilter(k)}>×</button>
+      </span>
+    {/each}
+    {#if Object.keys(labelFilter).length > 1}
+      <button class="link-btn" on:click={() => setLabelFilter({})}>Clear</button>
+    {/if}
+    {#if labelFilterError}<span class="error-msg">{labelFilterError}</span>{/if}
+  </div>
+
   {#if error}<p class="error-msg">{error}</p>{/if}
 
   {#if loading && payloads.length === 0}
@@ -284,6 +377,7 @@
               Age {sortDir === 'desc' ? '↓' : '↑'}
             </th>
             <th>Leases</th>
+            <th>Labels</th>
             <th>Actions</th>
           </tr>
         </thead>
@@ -302,6 +396,11 @@
               <td>{fmtBytes(p.sizeBytes)}</td>
               <td class="muted">{fmtAge(p.createdAtMs)}</td>
               <td class="muted">{p.activeLeaseCount ?? 0}</td>
+              <td class="labels-cell" on:click|stopPropagation>
+                {#each sortedEntries(p.labels) as [k, v] (k)}
+                  <button class="label-chip" title="Show only {k}={v}" on:click={() => addLabelFilter(k, v)}>{k}={v}</button>
+                {/each}
+              </td>
               <td class="actions-cell" on:click|stopPropagation>
                 <!-- Download -->
                 <a class="action-btn" href={downloadUrl(p.id?.value)} target="_blank"
@@ -346,10 +445,10 @@
             <!-- Detail row -->
             {#if selectedId === p.id?.value}
               <tr class="detail-row">
-                <td colspan="7">
+                <td colspan="8">
                   <div class="detail-panel">
                     <div class="detail-tabs">
-                      {#each ['snapshot','lineage','metadata'] as tab}
+                      {#each ['snapshot','lineage','metadata','labels'] as tab}
                         <button
                           class="detail-tab"
                           class:active={detailTab === tab}
@@ -402,6 +501,25 @@
                         </table>
                       {/if}
 
+                    {:else if detailTab === 'labels'}
+                      <div class="labels-editor">
+                        <div class="labels-list">
+                          {#each sortedEntries(p.labels) as [k, v] (k)}
+                            <span class="label-chip">
+                              {k}={v}
+                              <button class="chip-x" title="Remove label {k}" aria-label="Remove label {k}"
+                                disabled={labelSaving} on:click={() => changeLabels(p, {}, [k])}>×</button>
+                            </span>
+                          {:else}
+                            <span class="muted">No labels.</span>
+                          {/each}
+                        </div>
+                        <form class="label-add-form" on:submit|preventDefault={() => submitLabel(p)}>
+                          <input bind:value={labelInput} placeholder="key=value" aria-label="New label" />
+                          <button class="btn-primary" type="submit" disabled={labelSaving}>Set label</button>
+                        </form>
+                        {#if labelMsg}<span class="error-msg">{labelMsg}</span>{/if}
+                      </div>
                     {:else if detailTab === 'metadata'}
                       <div class="meta-editor">
                         <div class="meta-row">
@@ -582,6 +700,26 @@
   .meta-col-sm { flex: 0 0 180px; }
   .field-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.3rem; }
   .meta-actions { display: flex; align-items: center; gap: 0.4rem; }
+
+  .label-filter-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.6rem; }
+  .label-filter-form, .label-add-form { display: flex; gap: 0.3rem; }
+  .label-filter-input { width: 220px; }
+  .labels-cell { display: flex; flex-wrap: wrap; gap: 3px; max-width: 280px; }
+  .label-chip {
+    display: inline-flex; align-items: center; gap: 0.25rem;
+    padding: 1px 7px; border-radius: 10px; font-size: 11px; line-height: 1.6;
+    font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  button.label-chip { cursor: pointer; }
+  button.label-chip:hover { border-color: var(--accent); }
+  .filter-chip { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .chip-x { border: none; background: none; padding: 0 0 0 2px; color: inherit; cursor: pointer; font-size: 13px; line-height: 1; }
+  .chip-x:disabled { opacity: 0.4; cursor: default; }
+  .link-btn { border: none; background: none; color: var(--accent); cursor: pointer; font-size: 12px; padding: 0; }
+  .labels-editor { display: flex; flex-direction: column; gap: 0.6rem; max-width: 700px; }
+  .labels-list { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 
   .pagination-bar {
     display: flex;

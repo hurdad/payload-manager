@@ -101,11 +101,14 @@ async function apiFetch(path, options = {}) {
 
 export const api = {
   // Payload Catalog
-  listPayloads: async (tier, pageSize = 50, pageToken = '') => {
+  // labels: { key: value } — only payloads carrying every one of them.
+  // grpc-gateway reads a map field from the query as field[key]=value.
+  listPayloads: async (tier, pageSize = 50, pageToken = '', labels = {}) => {
     const params = new URLSearchParams();
     if (tier) params.set('tierFilter', tier);
     if (pageSize !== 50) params.set('pageSize', String(pageSize));
     if (pageToken) params.set('pageToken', pageToken);
+    for (const [k, v] of Object.entries(labels)) params.set(`labelSelector[${k}]`, v);
     const qs = params.toString();
     // Uses request() rather than apiFetch because it needs the Date header to
     // correct for clock skew between the browser and the server.
@@ -114,6 +117,14 @@ export const api = {
     const serverNow = dateHeader ? new Date(dateHeader).getTime() : null;
     return { ...data, serverNow };
   },
+
+  // Sets `set` and removes `remove` in one change; resolves to { id, labels }.
+  updateLabels: (id, set = {}, remove = []) =>
+    apiFetch(`/v1/payloads/${toURLSafe(id)}/labels`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ set, remove }),
+    }),
 
   deletePayload: (id, force = false) =>
     apiFetch(`/v1/payloads/${toURLSafe(id)}${force ? '?force=true' : ''}`, { method: 'DELETE' }),

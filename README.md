@@ -222,13 +222,17 @@ list is in `payloadctl` with no arguments; the everyday flow is:
 
 ```bash
 # Mint a payload and get its id back, then publish it.
-payloadctl <addr> allocate <size_bytes> [tier=ram|disk-hot|disk-cold|gpu]   # prints id= and tier=
+payloadctl <addr> allocate <size_bytes> [tier=ram|disk-hot|disk-cold|gpu] [-l key=value]...   # prints id= and tier=
 payloadctl <addr> commit <uuid>
 payloadctl <addr> resolve <uuid>
 
 # Look around.
-payloadctl <addr> list [tier=ram|disk-hot|disk-cold|gpu|object]
+payloadctl <addr> list [tier=ram|disk-hot|disk-cold|gpu|object] [-l key=value]...
 payloadctl <addr> stats
+
+# Label payloads, then select by label: list -l keeps payloads carrying every
+# given label. `key=value` sets a label, `key-` removes it.
+payloadctl <addr> label <uuid> run=r42 stage=decoded sensor-
 
 # Move bytes between tiers, or take a read lease.
 payloadctl <addr> promote <uuid> <tier=ram|disk-hot|disk-cold|gpu|object>
@@ -237,6 +241,14 @@ payloadctl <addr> lease <uuid>
 payloadctl <addr> release <lease_id>
 payloadctl <addr> delete <uuid>
 ```
+
+**Labels** are string key/value pairs on a payload: at most 64, keys of 1–63
+characters from `a-z 0-9 . _ / -`, values up to 256 bytes. Set them on
+`AllocatePayload` or with `UpdatePayloadLabels`
+(`PATCH /v1/payloads/{id}/labels`, body `{"set": {...}, "remove": [...]}`),
+and select with `ListPayloads.label_selector`
+(`GET /v1/payloads?labelSelector[run]=r42`). Labels are also written into the
+spill sidecar's tags.
 
 It also carries tiering advisories, useful during placement tuning and spill
 control:
@@ -359,7 +371,7 @@ The UI is then available at `http://localhost:8080/`.
 
 | Page | API coverage |
 |------|-------------|
-| Payloads | List, filter by tier, download, spill, promote, pin/unpin, prefetch, delete, view snapshot/lineage/metadata |
+| Payloads | List, filter by tier and label, set/remove labels, download, spill, promote, pin/unpin, prefetch, delete, view snapshot/lineage/metadata |
 | Streams | Create/delete streams, read entries, append entries, manage consumer group offsets |
 | Admin | Per-tier stats (GPU/RAM/Disk/Cold/Object) with totals |
 

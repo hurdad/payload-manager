@@ -22,8 +22,8 @@ test.describe('Payloads page', () => {
 
   test('displays the payload table with correct columns', async ({ page }) => {
     const headers = page.locator('table thead th');
-    await expect(headers).toHaveCount(7);
-    for (const col of ['UUID', 'Tier', 'State', 'Size', 'Age', 'Leases', 'Actions']) {
+    await expect(headers).toHaveCount(8);
+    for (const col of ['UUID', 'Tier', 'State', 'Size', 'Age', 'Leases', 'Labels', 'Actions']) {
       await expect(page.locator('table thead', { hasText: col })).toBeVisible();
     }
   });
@@ -102,7 +102,7 @@ test.describe('Payloads page', () => {
 
   test('detail panel shows snapshot, lineage, metadata tabs', async ({ page }) => {
     await page.locator('table tbody tr.payload-row').first().click();
-    for (const tab of ['snapshot', 'lineage', 'metadata']) {
+    for (const tab of ['snapshot', 'lineage', 'metadata', 'labels']) {
       await expect(page.locator('.detail-tab', { hasText: tab })).toBeVisible();
     }
   });
