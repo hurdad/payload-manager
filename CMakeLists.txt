@@ -207,6 +207,30 @@ else()
 endif()
 message(STATUS "Arrow: linking ${PAYLOAD_MANAGER_ARROW_LINK_TARGET}")
 
+# Arrow 26 moved S3 out of libarrow into libarrow_s3 (package libarrow-s3-dev,
+# CMake package ArrowS3). ArrowOptions.cmake still says ARROW_S3=ON, so the
+# check above passes, but libarrow.so no longer contains S3FileSystem or
+# EnsureS3Initialized and the object tier and the client fail to link with
+# nothing pointing at the cause. Up to 25, S3 is inside libarrow and this stays
+# empty.
+set(PAYLOAD_MANAGER_ARROW_S3_TARGETS)
+if(PAYLOAD_MANAGER_BUILD_SERVICE OR PAYLOAD_MANAGER_BUILD_CLIENT)
+  find_package(ArrowS3 CONFIG QUIET)
+  if(TARGET ArrowS3::arrow_s3_shared)
+    set(PAYLOAD_MANAGER_ARROW_S3_TARGETS ArrowS3::arrow_s3_shared)
+  elseif(TARGET ArrowS3::arrow_s3_static)
+    set(PAYLOAD_MANAGER_ARROW_S3_TARGETS ArrowS3::arrow_s3_static)
+  elseif(Arrow_VERSION VERSION_GREATER_EQUAL 26.0)
+    message(FATAL_ERROR
+      "Arrow ${Arrow_VERSION} ships S3 support as a separate library, and it "
+      "was not found. Install libarrow-s3-dev from the Apache Arrow apt "
+      "repository (same version as libarrow-dev).")
+  endif()
+  if(PAYLOAD_MANAGER_ARROW_S3_TARGETS)
+    message(STATUS "Arrow: S3 from ${PAYLOAD_MANAGER_ARROW_S3_TARGETS}")
+  endif()
+endif()
+
 if(PAYLOAD_MANAGER_ENABLE_ARROW_CUDA)
   find_package(ArrowCUDA REQUIRED)
   message(STATUS "Arrow CUDA: using package ${ArrowCUDA_VERSION}")

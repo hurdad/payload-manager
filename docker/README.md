@@ -158,7 +158,7 @@ an `l4t-cuda` base, because JetPack 6's Ubuntu 22.04 packages none of them at
 usable versions. That existed only to get CUDA. Without CUDA there is no reason
 to pin the image to JetPack's userspace, and Ubuntu 26.04 arm64 — which runs
 fine on the L4T kernel — packages every dependency at the same version the x86
-images already pin, `libarrow-dev` 25.0.1, `libpqxx-dev` 7.10.0 and
+images already pin, `libarrow-dev` 26.0.1, `libpqxx-dev` 7.10.0 and
 `opentelemetry-cpp-dev` 1.23.0 included. The Jetson now gets the same image as
 everything else.
 

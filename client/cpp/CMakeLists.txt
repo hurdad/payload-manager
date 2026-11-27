@@ -28,6 +28,21 @@ if(NOT TARGET Arrow::arrow_shared AND NOT TARGET Arrow::arrow_static)
     find_package(Arrow REQUIRED)
 endif()
 
+# Arrow 26+ keeps S3 in a separate libarrow_s3 (see the root CMakeLists). The
+# root has already resolved this when building in-tree; standalone, resolve it
+# here the same way.
+if(NOT DEFINED PAYLOAD_MANAGER_ARROW_S3_TARGETS)
+    set(PAYLOAD_MANAGER_ARROW_S3_TARGETS)
+    find_package(ArrowS3 CONFIG QUIET)
+    if(TARGET ArrowS3::arrow_s3_shared)
+        set(PAYLOAD_MANAGER_ARROW_S3_TARGETS ArrowS3::arrow_s3_shared)
+    elseif(TARGET ArrowS3::arrow_s3_static)
+        set(PAYLOAD_MANAGER_ARROW_S3_TARGETS ArrowS3::arrow_s3_static)
+    elseif(Arrow_VERSION VERSION_GREATER_EQUAL 26.0)
+        message(FATAL_ERROR "Arrow ${Arrow_VERSION} needs libarrow-s3-dev for the client's S3 upload support.")
+    endif()
+endif()
+
 if(PAYLOAD_MANAGER_CLIENT_ENABLE_CUDA
         AND NOT TARGET ArrowCUDA::arrow_cuda_shared
         AND NOT TARGET ArrowCUDA::arrow_cuda_static)
@@ -112,6 +127,7 @@ target_link_libraries(payload_manager_client
         gRPC::grpc++
         spdlog::spdlog
         ${_arrow_link_target}
+        ${PAYLOAD_MANAGER_ARROW_S3_TARGETS}
         ${_payload_manager_client_arrow_cuda_targets}
 )
 

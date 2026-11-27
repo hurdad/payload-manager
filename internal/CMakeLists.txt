@@ -150,6 +150,7 @@ target_link_libraries(payload_manager_internal
         yaml-cpp::yaml-cpp
         spdlog::spdlog
         ${PAYLOAD_MANAGER_ARROW_LINK_TARGET}
+        ${PAYLOAD_MANAGER_ARROW_S3_TARGETS}
         rt
 )
 

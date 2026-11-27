@@ -1,4 +1,4 @@
-ARG ARROW_VERSION=25.0.1
+ARG ARROW_VERSION=26.0.1
 
 FROM ubuntu:26.04 AS builder
 
@@ -51,6 +51,7 @@ RUN apt-get update \
         libxml2-dev \
         libgtest-dev \
         libarrow-dev=${ARROW_VERSION}-1 \
+        libarrow-s3-dev=${ARROW_VERSION}-1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY . ./src
@@ -107,7 +108,8 @@ RUN apt-get update \
         libutf8proc3 \
         libxml2-16 \
         libcurl4t64 \
-        libarrow2500=${ARROW_VERSION}-1 \
+        libarrow2600=${ARROW_VERSION}-1 \
+        libarrow-s3-2600=${ARROW_VERSION}-1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /workspace/build/tests/integration/payload_manager_integration_object_spill ./payload_manager_integration_object_spill

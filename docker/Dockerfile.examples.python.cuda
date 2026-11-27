@@ -55,7 +55,7 @@ RUN pip3 install --break-system-packages --ignore-installed \
 # Arrow C++ and pyarrow from source with CUDA enabled.  The source comes from a
 # pinned shallow clone rather than a git submodule, and lives above the COPY of
 # the project sources so editing the project does not invalidate this layer.
-ARG ARROW_VERSION=25.0.1
+ARG ARROW_VERSION=26.0.1
 RUN git clone --depth 1 --branch apache-arrow-${ARROW_VERSION} \
         https://github.com/apache/arrow.git /workspace/arrow
 

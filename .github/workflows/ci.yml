@@ -44,7 +44,7 @@ defaults:
     shell: bash
 
 env:
-  ARROW_VERSION: "25.0.1"
+  ARROW_VERSION: "26.0.1"
   # Dependabot-triggered pull_request runs get a read-only GITHUB_TOKEN and no
   # access to Actions secrets — those live in a separate Dependabot secret
   # store — so secrets.CODECOV_TOKEN expands to "". Codecov then falls back to

@@ -3,6 +3,10 @@
 include(CMakeFindDependencyMacro)
 
 find_dependency(Arrow REQUIRED)
+# Arrow 26+ ships S3 as its own package; the client links it when present.
+if(Arrow_VERSION VERSION_GREATER_EQUAL 26.0)
+  find_dependency(ArrowS3 REQUIRED)
+endif()
 find_dependency(gRPC REQUIRED)
 find_dependency(Protobuf REQUIRED)
 # ring.cc logs through spdlog; without this the imported target's

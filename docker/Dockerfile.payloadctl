@@ -1,4 +1,4 @@
-ARG ARROW_VERSION=25.0.1
+ARG ARROW_VERSION=26.0.1
 
 FROM ubuntu:26.04 AS builder
 
@@ -33,6 +33,7 @@ RUN apt-get update \
         protobuf-compiler-grpc \
         libgtest-dev \
         libarrow-dev=${ARROW_VERSION}-1 \
+        libarrow-s3-dev=${ARROW_VERSION}-1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY . ./src
@@ -71,7 +72,8 @@ RUN apt-get update \
         libprotobuf32t64 \
         libgrpc++1.51t64 \
         libgrpc29t64 \
-        libarrow2500=${ARROW_VERSION}-1 \
+        libarrow2600=${ARROW_VERSION}-1 \
+        libarrow-s3-2600=${ARROW_VERSION}-1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /workspace/build/bin/payloadctl ./payloadctl

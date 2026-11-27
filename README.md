@@ -108,14 +108,16 @@ sudo apt install opentelemetry-cpp-dev   # only for -DPAYLOAD_MANAGER_ENABLE_OTE
 Ubuntu universe carries no Arrow CUDA build, and releases before 26.04 carry no
 usable Arrow or OpenTelemetry at all. For those — and for `libarrow-cuda-dev` —
 use the [Apache Arrow apt repository](https://arrow.apache.org/install/), which
-is what the container images do (pinned to 25.0.1):
+is what the container images do (pinned to 26.0.1). From Arrow 26 the S3
+filesystem is a separate package, `libarrow-s3-dev`, which the object tier and
+the client need:
 
 ```bash
 sudo apt install -y -V ca-certificates lsb-release wget
 wget https://apache.jfrog.io/artifactory/arrow/ubuntu/apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb
 sudo apt install -y -V ./apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb
 sudo apt update
-sudo apt install -y -V libarrow-dev libarrow-cuda-dev
+sudo apt install -y -V libarrow-dev libarrow-s3-dev libarrow-cuda-dev
 ```
 
 To build with OpenTelemetry enabled:

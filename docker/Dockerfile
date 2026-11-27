@@ -1,4 +1,4 @@
-ARG ARROW_VERSION=25.0.1
+ARG ARROW_VERSION=26.0.1
 
 FROM ubuntu:26.04 AS builder
 
@@ -48,6 +48,7 @@ RUN apt-get update \
         libxml2-dev \
         libgtest-dev \
         libarrow-dev=${ARROW_VERSION}-1 \
+        libarrow-s3-dev=${ARROW_VERSION}-1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY . ./src
@@ -116,7 +117,8 @@ RUN apt-get update \
         libre2-11 \
         libutf8proc3 \
         libxml2-16 \
-        libarrow2500=${ARROW_VERSION}-1 \
+        libarrow2600=${ARROW_VERSION}-1 \
+        libarrow-s3-2600=${ARROW_VERSION}-1 \
     && rm -rf /var/lib/apt/lists/* \
     # Fixed 999:999 rather than whatever useradd --system picks next. The id is
     # part of the deployment contract: the Helm chart sets runAsUser/fsGroup to

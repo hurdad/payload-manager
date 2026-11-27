@@ -16,7 +16,7 @@ inputs:
   arrow-version:
     description: libarrow-dev version to pin, matching what the images build against.
     required: false
-    default: "25.0.1"
+    default: "26.0.1"
   extra-packages:
     description: Space-separated apt packages to install alongside the base set.
     required: false
@@ -65,4 +65,5 @@ runs:
           libre2-dev libutf8proc-dev libxml2-dev libgtest-dev \
           opentelemetry-cpp-dev \
           "libarrow-dev=${{ inputs.arrow-version }}-1" \
+          "libarrow-s3-dev=${{ inputs.arrow-version }}-1" \
           ${{ inputs.extra-packages }}

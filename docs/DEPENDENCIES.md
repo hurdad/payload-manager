@@ -69,7 +69,18 @@ rewriting `Components:` in `/etc/apt/sources.list.d/ubuntu.sources`.
 
 ## 3. Apache Arrow
 
-**25.0.1-1**, pinned as `libarrow-dev=${ARROW_VERSION}-1`.
+**26.0.1-1**, pinned as `libarrow-dev=${ARROW_VERSION}-1` and
+`libarrow-s3-dev=${ARROW_VERSION}-1` (runtime: `libarrow2600`,
+`libarrow-s3-2600`).
+
+Arrow 26 moved the S3 filesystem out of `libarrow` into `libarrow_s3`, its own
+package and CMake package (`ArrowS3`). `ArrowOptions.cmake` still reports
+`ARROW_S3=ON`, but `libarrow.so.2600` exports no S3 symbols, so without the
+extra package the object tier and the client fail to link on
+`arrow::fs::EnsureS3Initialized`. `CMakeLists.txt` finds `ArrowS3` and links
+it, and refuses to configure against Arrow 26+ without it. On a version bump,
+the runtime package names (`libarrow2600`, `libarrow-s3-2600`,
+`libarrow-cuda2600`) carry the ABI number and change too.
 
 Not from Ubuntu. Universe carries 23.0.1-9, built with `ARROW_S3=OFF`, which
 cannot link the object tier or the client, and has no CUDA build. Every image
@@ -123,7 +134,7 @@ produced them.
 
 The example images install the same floors plus a pinned pyarrow:
 
-- `docker/Dockerfile.examples.python` — `python:3.14-slim`, `pyarrow==25.0.1`,
+- `docker/Dockerfile.examples.python` — `python:3.14-slim`, `pyarrow==26.0.1`,
   `numpy>=1.25`, `googleapis-common-protos>=1.56`. pyarrow comes from the
   published wheel, so this image needs no compiler.
 - `docker/Dockerfile.examples.python.cuda` — builds Arrow C++ and pyarrow from
@@ -167,7 +178,7 @@ Bumped by Dependabot's `docker` ecosystem.
 | `Dockerfile.e2e` | `mcr.microsoft.com/playwright:v1.63.0-noble` | Playwright |
 
 `ARROW_VERSION` is an `ARG`, not a `FROM`, so Dependabot does not track it. Eight
-Dockerfiles declare `ARG ARROW_VERSION=25.0.1`; `Dockerfile.examples.python`
+Dockerfiles declare `ARG ARROW_VERSION=26.0.1`; `Dockerfile.examples.python`
 spells the same number `PYARROW_VERSION`, since it installs the wheel rather
 than building Arrow. All nine must be changed by hand, together.
 

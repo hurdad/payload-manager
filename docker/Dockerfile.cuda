@@ -1,4 +1,4 @@
-ARG ARROW_VERSION=25.0.1
+ARG ARROW_VERSION=26.0.1
 
 FROM nvidia/cuda:13.3.1-devel-ubuntu26.04 AS builder
 
@@ -55,6 +55,7 @@ RUN rm -f /etc/apt/sources.list.d/cuda*.list \
         libxml2-dev \
         libgtest-dev \
         libarrow-dev=${ARROW_VERSION}-1 \
+        libarrow-s3-dev=${ARROW_VERSION}-1 \
         libarrow-cuda-dev=${ARROW_VERSION}-1 \
         opentelemetry-cpp-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -142,8 +143,9 @@ RUN rm -f /etc/apt/sources.list.d/cuda*.list \
         libre2-11 \
         libutf8proc3 \
         libxml2-16 \
-        libarrow2500=${ARROW_VERSION}-1 \
-        libarrow-cuda2500=${ARROW_VERSION}-1 \
+        libarrow2600=${ARROW_VERSION}-1 \
+        libarrow-s3-2600=${ARROW_VERSION}-1 \
+        libarrow-cuda2600=${ARROW_VERSION}-1 \
         opentelemetry-cpp \
     && rm -rf /var/lib/apt/lists/* \
     # Fixed 999:999 rather than whatever useradd --system picks next. The id is

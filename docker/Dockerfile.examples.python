@@ -14,7 +14,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /app
 
 # Keep in step with the Arrow C++ version pinned in the other images.
-ARG PYARROW_VERSION=25.0.1
+ARG PYARROW_VERSION=26.0.1
 
 # grpcio and protobuf are not free choices: the committed stubs under
 # client/python/payload/ carry a protoc gencode guard and a grpcio version
