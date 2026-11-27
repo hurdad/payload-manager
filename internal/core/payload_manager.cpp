@@ -576,6 +576,12 @@ void PayloadManager::ExpireStale() {
 }
 
 PayloadDescriptor PayloadManager::Commit(const PayloadID& id) {
+  // Held across the database write *and* the cache update. Without it a
+  // Delete could run between the two: it erased the cache entry, then this
+  // put the deleted payload back, and leases were granted on it.
+  auto                                payload_mutex = PayloadMutex(id);
+  std::unique_lock<std::shared_mutex> payload_lock(*payload_mutex);
+
   auto tx     = repository_->Begin();
   auto record = repository_->GetPayload(*tx, Key(id));
   if (!record.has_value()) throw payload::util::NotFound("commit payload: payload not found; allocate first and retry");
@@ -643,6 +649,11 @@ std::string PayloadManager::GetObjectUploadPath(const PayloadID& id) const {
 
 void PayloadManager::Import(const PayloadID& id, uint64_t size_bytes) {
   const auto key = Key(id);
+
+  // Same race as Commit: hold the payload across the write and the cache
+  // update so a concurrent Delete cannot be undone by the cache write.
+  auto                                payload_mutex = PayloadMutex(id);
+  std::unique_lock<std::shared_mutex> payload_lock(*payload_mutex);
 
   auto tx     = repository_->Begin();
   auto record = repository_->GetPayload(*tx, key);
@@ -898,10 +909,42 @@ PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier targ
     throw payload::util::InvalidState("promote payload: payload is deleted and cannot be promoted");
   }
 
+  // Promoting an uncommitted payload used to copy whatever the producer had
+  // written so far, mark the copy ACTIVE and unlink the segment the producer
+  // was still writing into: a commit by side effect, of partial bytes.
+  if (record->state == PAYLOAD_STATE_ALLOCATED) {
+    throw payload::util::InvalidState("promote payload: payload is not committed; commit it before moving it between tiers");
+  }
+
   const Tier source_tier = record->tier;
 
   if (source_tier != target && lease_mgr_->HasActiveLeases(id)) {
     throw payload::util::LeaseConflict("promote payload: active lease present on source tier; release leases before promoting");
+  }
+
+  // Promote also accepts a slower target (payloadctl offers `promote <id>
+  // object`), and a demotion is a spill by another name, so it is held to the
+  // same eviction policy ExecuteSpill enforces. Without this, promote was a
+  // way around pins, require_durable and min_residency_tier.
+  if (source_tier != target && PlacementEngine::IsHigherTier(source_tier, target)) {
+    if (record->require_durable && !IsDurableTier(target)) {
+      throw payload::util::InvalidState("promote payload: eviction policy requires a durable target tier");
+    }
+    if (record->min_residency_tier != 0 && PlacementEngine::IsHigherTier(static_cast<Tier>(record->min_residency_tier), target)) {
+      throw payload::util::InvalidState("promote payload: target tier is below the payload's min_residency_tier");
+    }
+    std::lock_guard<std::mutex> pins_lock(pins_guard_);
+    if (IsPinnedLocked(Key(id), payload::util::ToUnixMillis(payload::util::Now()))) {
+      throw payload::util::LeaseConflict("promote payload: payload is pinned; unpin or wait for pin expiry before demoting it");
+    }
+  }
+
+  // Admission control on the target, as Allocate applies: promoting into a
+  // full RAM tier otherwise succeeds, overcommits /dev/shm, and the next
+  // writer to touch the tmpfs takes SIGBUS. Released unless the move commits.
+  std::optional<TierReservation> reservation;
+  if (source_tier != target) {
+    reservation.emplace(ReserveTierBytes(target, record->size_bytes));
   }
 
   // Move data between storage tiers when they differ.
@@ -924,6 +967,11 @@ PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier targ
   record->version++;
   ThrowIfDbError(repository_->UpdatePayload(*tx, *record), "promote payload");
   tx->Commit();
+  // The move is durable from here, so the target's bytes are kept even if
+  // anything below throws.
+  if (reservation) {
+    reservation->Commit();
+  }
 
   // Remove source data only after DB commit so a crash cannot lose bytes.
   // Suppress Remove() exceptions: the DB commit is the authoritative tier
@@ -946,8 +994,8 @@ PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier targ
   PopulateLocation(&descriptor);
   CacheSnapshot(descriptor);
   if (source_tier != target) {
+    // The target's bytes were reserved up front and kept at the commit.
     UpdateTierBytes(source_tier, -static_cast<int64_t>(record->size_bytes));
-    UpdateTierBytes(target, static_cast<int64_t>(record->size_bytes));
     UpdateTierCount(source_tier, -1);
     UpdateTierCount(target, 1);
   }
