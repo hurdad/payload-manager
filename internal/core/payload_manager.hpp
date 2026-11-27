@@ -93,6 +93,9 @@ class PayloadManager {
  private:
   static payload::util::UUID Key(const payload::manager::v1::PayloadID& id);
 
+  // Throws InvalidArgument unless `tier` has a store in storage_.
+  void RequireConfiguredTier(payload::manager::v1::Tier tier, const char* what) const;
+
   void CacheSnapshot(const payload::manager::v1::PayloadDescriptor& descriptor);
   void PopulateLocation(payload::manager::v1::PayloadDescriptor* descriptor);
   // ResolveSnapshot for a caller already holding the payload's lock.

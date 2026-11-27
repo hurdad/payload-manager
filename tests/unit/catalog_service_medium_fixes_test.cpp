@@ -88,11 +88,13 @@ struct Fixture {
   std::shared_ptr<LeaseManager>                          lease_mgr = std::make_shared<LeaseManager>();
   std::shared_ptr<SimpleStorageBackend>                  ram       = std::make_shared<SimpleStorageBackend>(TIER_RAM);
   std::shared_ptr<SimpleStorageBackend>                  disk      = std::make_shared<SimpleStorageBackend>(TIER_DISK_HOT);
+  std::shared_ptr<SimpleStorageBackend>                  object    = std::make_shared<SimpleStorageBackend>(TIER_OBJECT);
   std::shared_ptr<payload::db::memory::MemoryRepository> repo      = std::make_shared<payload::db::memory::MemoryRepository>();
   std::shared_ptr<PayloadManager>                        manager{[&] {
     payload::storage::StorageFactory::TierMap storage;
     storage[TIER_RAM]      = ram;
     storage[TIER_DISK_HOT] = disk;
+    storage[TIER_OBJECT]   = object;
     return std::make_shared<PayloadManager>(storage, lease_mgr, repo);
   }()};
   payload::service::ServiceContext                       ctx{[&] {
@@ -172,10 +174,12 @@ TEST(CatalogServiceMediumFixes, SpillDefaultTargetIsDisk) {
   EXPECT_TRUE(f.disk->Has(alloc_resp.payload_descriptor().payload_id()));
 }
 
-// Spill: payload with spill_target=TIER_OBJECT fails because no OBJECT backend
-// is registered, confirming that GetSpillTarget (not hardcoded TIER_DISK_HOT) is used.
+// Spill: a payload with spill_target=TIER_OBJECT lands on the object backend,
+// confirming that GetSpillTarget (not hardcoded TIER_DISK_HOT) is used. This
+// used to prove the same thing by spilling to an unconfigured tier and
+// expecting failure; Allocate now refuses that spill_target up front.
 TEST(CatalogServiceMediumFixes, SpillUsesPerPayloadTarget) {
-  Fixture f; // No OBJECT backend registered.
+  Fixture f;
 
   EvictionPolicy policy;
   policy.set_spill_target(TIER_OBJECT);
@@ -195,10 +199,11 @@ TEST(CatalogServiceMediumFixes, SpillUsesPerPayloadTarget) {
   spill_req.set_fsync(false);
 
   const auto resp = f.service.Spill(spill_req);
-  EXPECT_EQ(resp.results_size(), 1);
-  // Must fail — no OBJECT storage backend — proving we used TIER_OBJECT, not TIER_DISK_HOT.
-  EXPECT_FALSE(resp.results(0).ok()) << "spill must fail when target tier has no backend";
-  EXPECT_FALSE(resp.results(0).error_message().empty());
+  ASSERT_EQ(resp.results_size(), 1);
+  ASSERT_TRUE(resp.results(0).ok()) << resp.results(0).error_message();
+  EXPECT_TRUE(f.object->Has(alloc_resp.payload_descriptor().payload_id()));
+  EXPECT_FALSE(f.disk->Has(alloc_resp.payload_descriptor().payload_id()));
+  EXPECT_EQ(f.manager->ResolveSnapshot(alloc_resp.payload_descriptor().payload_id()).tier(), TIER_OBJECT);
 }
 
 // Fix 10: ListPayloads with a tier filter only returns payloads on that tier.

@@ -17,6 +17,7 @@
 #include "internal/storage/storage_backend.hpp"
 #include "internal/tiering/pressure_state.hpp"
 #include "internal/tiering/tiering_policy.hpp"
+#include "internal/util/errors.hpp"
 #include "internal/util/uuid.hpp"
 #include "payload/manager/core/v1/policy.pb.h"
 
@@ -30,9 +31,13 @@ using payload::manager::core::v1::EVICTION_PRIORITY_UNSPECIFIED;
 using payload::manager::core::v1::EvictionPolicy;
 using payload::manager::v1::PayloadID;
 using payload::manager::v1::PayloadMetadata;
+using payload::manager::v1::Tier;
 using payload::manager::v1::TIER_DISK_HOT;
+using payload::manager::v1::TIER_GPU;
 using payload::manager::v1::TIER_OBJECT;
 using payload::manager::v1::TIER_RAM;
+using payload::manager::v1::TIER_RAM_RING;
+using payload::manager::v1::TIER_VOID;
 using payload::metadata::MetadataCache;
 using payload::tiering::PressureState;
 using payload::tiering::TieringPolicy;
@@ -88,11 +93,13 @@ struct Fixture {
   std::shared_ptr<LeaseManager>                          lease_mgr = std::make_shared<LeaseManager>();
   std::shared_ptr<SimpleStorageBackend>                  ram       = std::make_shared<SimpleStorageBackend>(TIER_RAM);
   std::shared_ptr<SimpleStorageBackend>                  disk      = std::make_shared<SimpleStorageBackend>(TIER_DISK_HOT);
+  std::shared_ptr<SimpleStorageBackend>                  object    = std::make_shared<SimpleStorageBackend>(TIER_OBJECT);
   std::shared_ptr<payload::db::memory::MemoryRepository> repo      = std::make_shared<payload::db::memory::MemoryRepository>();
   PayloadManager                                         manager{[&] {
                            payload::storage::StorageFactory::TierMap storage;
                            storage[TIER_RAM]      = ram;
                            storage[TIER_DISK_HOT] = disk;
+                           storage[TIER_OBJECT]   = object;
                            return storage;
                          }(),
                          lease_mgr, repo};
@@ -187,6 +194,33 @@ TEST(PayloadManagerEvictionPolicy, SpillTargetIsRespected) {
 
   const auto desc = f.manager.Allocate(64, TIER_RAM, /*ttl_ms=*/0, /*no_evict=*/false, policy);
   EXPECT_EQ(f.manager.GetSpillTarget(desc.payload_id()), TIER_OBJECT);
+}
+
+// Allocate refuses any tier without a store behind it. Each of these used to
+// succeed with a fabricated RAM descriptor and the bogus tier in the catalog.
+TEST(PayloadManagerEvictionPolicy, AllocateRefusesUnconfiguredTiers) {
+  Fixture f;
+  for (const Tier tier : {TIER_VOID, TIER_RAM_RING, TIER_GPU, static_cast<Tier>(99)}) {
+    EXPECT_THROW(f.manager.Allocate(64, tier), payload::util::InvalidArgument) << "tier " << static_cast<int>(tier);
+  }
+  auto tx = f.repo->Begin();
+  EXPECT_TRUE(f.repo->ListPayloads(*tx).empty()) << "a refused allocation must not reach the catalog";
+}
+
+TEST(PayloadManagerEvictionPolicy, AllocateRefusesUnconfiguredSpillTargetAndMinResidency) {
+  Fixture        f;
+  EvictionPolicy spill;
+  spill.set_spill_target(TIER_GPU);
+  EXPECT_THROW(f.manager.Allocate(64, TIER_RAM, 0, false, spill), payload::util::InvalidArgument);
+
+  EvictionPolicy residency;
+  residency.set_min_residency_tier(static_cast<Tier>(99));
+  EXPECT_THROW(f.manager.Allocate(64, TIER_RAM, 0, false, residency), payload::util::InvalidArgument);
+
+  // VOID is a legal spill target even with no store: it means "drop".
+  EvictionPolicy drop;
+  drop.set_spill_target(TIER_VOID);
+  EXPECT_NO_THROW(f.manager.Allocate(64, TIER_RAM, 0, false, drop));
 }
 
 // Default spill target (no policy set) falls back to TIER_DISK_HOT.

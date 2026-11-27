@@ -1,7 +1,10 @@
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>
 
+#include <cstring>
 #include <memory>
+#include <stdexcept>
+#include <unordered_map>
 
 #include "internal/core/payload_manager.hpp"
 #include "internal/db/memory/memory_repository.hpp"
@@ -15,20 +18,51 @@
 #include "internal/service/data_service.hpp"
 #include "internal/service/service_context.hpp"
 #include "internal/service/stream_service.hpp"
+#include "internal/storage/storage_backend.hpp"
 #include "payload/manager/v1.hpp"
 
 namespace {
 
 using payload::manager::v1::TIER_RAM;
 
+// Allocate refuses tiers with no store, so the status mapping tests need a RAM
+// backend; a heap buffer keeps them free of shm.
+class HeapBackend final : public payload::storage::StorageBackend {
+ public:
+  std::shared_ptr<arrow::Buffer> Allocate(const payload::manager::v1::PayloadID& id, uint64_t size_bytes) override {
+    auto result = arrow::AllocateBuffer(static_cast<int64_t>(size_bytes));
+    if (!result.ok()) throw std::runtime_error(result.status().ToString());
+    std::shared_ptr<arrow::Buffer> buf(std::move(*result));
+    if (size_bytes > 0) std::memset(buf->mutable_data(), 0, static_cast<size_t>(size_bytes));
+    buffers_[id.value()] = buf;
+    return buf;
+  }
+  std::shared_ptr<arrow::Buffer> Read(const payload::manager::v1::PayloadID& id) override {
+    return buffers_.at(id.value());
+  }
+  void Write(const payload::manager::v1::PayloadID& id, const std::shared_ptr<arrow::Buffer>& buf, bool) override {
+    buffers_[id.value()] = buf;
+  }
+  void Remove(const payload::manager::v1::PayloadID& id) override {
+    buffers_.erase(id.value());
+  }
+  payload::manager::v1::Tier TierType() const override {
+    return TIER_RAM;
+  }
+
+ private:
+  std::unordered_map<std::string, std::shared_ptr<arrow::Buffer>> buffers_;
+};
+
 payload::service::ServiceContext BuildServiceContext() {
   payload::service::ServiceContext ctx;
   auto                             repository = std::make_shared<payload::db::memory::MemoryRepository>();
-  ctx.manager                                 = std::make_shared<payload::core::PayloadManager>(payload::storage::StorageFactory::TierMap{},
-                                                                                                std::make_shared<payload::lease::LeaseManager>(), repository);
-  ctx.repository                              = repository;
-  ctx.metadata                                = std::make_shared<payload::metadata::MetadataCache>();
-  ctx.lineage                                 = std::make_shared<payload::lineage::LineageGraph>();
+  ctx.manager =
+      std::make_shared<payload::core::PayloadManager>(payload::storage::StorageFactory::TierMap{{TIER_RAM, std::make_shared<HeapBackend>()}},
+                                                      std::make_shared<payload::lease::LeaseManager>(), repository);
+  ctx.repository = repository;
+  ctx.metadata   = std::make_shared<payload::metadata::MetadataCache>();
+  ctx.lineage    = std::make_shared<payload::lineage::LineageGraph>();
   return ctx;
 }
 

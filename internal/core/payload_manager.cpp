@@ -445,6 +445,20 @@ void PayloadManager::PopulateLocation(PayloadDescriptor* descriptor) {
   }
 }
 
+void PayloadManager::RequireConfiguredTier(Tier tier, const char* what) const {
+  const auto it = storage_.find(tier);
+  if (it != storage_.end() && it->second) return;
+  std::string configured;
+  for (const auto& [t, store] : storage_) {
+    if (!store) continue;
+    if (!configured.empty()) configured += ", ";
+    configured += Tier_Name(t);
+  }
+  const std::string name = Tier_IsValid(tier) ? Tier_Name(tier) : std::to_string(static_cast<int>(tier));
+  throw payload::util::InvalidArgument(std::string(what) + " " + name +
+                                       " is not a configured storage tier (configured: " + (configured.empty() ? "none" : configured) + ")");
+}
+
 PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, uint64_t ttl_ms, bool no_evict,
                                            const payload::manager::core::v1::EvictionPolicy& eviction_policy) {
   if (size_bytes == 0) {
@@ -453,6 +467,21 @@ PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, 
   constexpr uint64_t kMaxPayloadBytes = uint64_t{128} * 1024 * 1024 * 1024; // 128 GiB
   if (size_bytes > kMaxPayloadBytes) {
     throw payload::util::InvalidArgument("allocate payload: size_bytes exceeds maximum allowed size (128 GiB)");
+  }
+
+  // Only tiers with a store behind them. Anything else used to fall through to
+  // a branch that invented a descriptor: TIER_VOID, TIER_RAM_RING, a GPU or
+  // cold-disk tier this process has not configured, or an out-of-range enum
+  // such as 99 got a RAM descriptor naming a shm segment nobody created, and
+  // the bogus tier was written to the catalog. TIER_OBJECT without an object
+  // store succeeded with an empty upload path.
+  RequireConfiguredTier(preferred, "allocate payload: preferred_tier");
+  const Tier requested_spill = eviction_policy.spill_target();
+  if (requested_spill != TIER_UNSPECIFIED && requested_spill != TIER_VOID) {
+    RequireConfiguredTier(requested_spill, "allocate payload: eviction_policy.spill_target");
+  }
+  if (eviction_policy.min_residency_tier() != TIER_UNSPECIFIED) {
+    RequireConfiguredTier(eviction_policy.min_residency_tier(), "allocate payload: eviction_policy.min_residency_tier");
   }
 
   // Admission control before any backend allocation: refusing here is what
@@ -480,32 +509,6 @@ PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, 
       throw;
     }
     PopulateLocation(&desc);
-  } else {
-    switch (preferred) {
-      case TIER_GPU: {
-        auto* gpu = desc.mutable_gpu();
-        gpu->set_device_id(0);
-        gpu->set_length_bytes(size_bytes);
-        break;
-      }
-      case TIER_DISK_HOT:
-      case TIER_DISK_COLD: {
-        auto* disk = desc.mutable_disk();
-        disk->set_path(payload::util::ToString(Key(desc.payload_id())) + ".bin");
-        disk->set_offset_bytes(0);
-        disk->set_length_bytes(size_bytes);
-        break;
-      }
-      case TIER_RAM:
-      default: {
-        auto* ram = desc.mutable_ram();
-        ram->set_length_bytes(size_bytes);
-        ram->set_slab_id(0);
-        ram->set_block_index(0);
-        ram->set_shm_name(payload::storage::RamArrowStore::ShmName(desc.payload_id(), shm_prefix_));
-        break;
-      }
-    }
   }
 
   // Determine effective eviction policy.
