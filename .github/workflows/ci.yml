@@ -1,8 +1,9 @@
 name: CI
 
-# One pipeline for everything: lint, generated-code drift, unit tests and
-# coverage, the integration and end-to-end stacks, GPU tests, and the container
-# images. This replaces quality.yml plus six near-identical docker-*.yml
+# One pipeline for everything but the GPU suite: lint, generated-code drift,
+# unit tests and coverage, the integration and end-to-end stacks, and the
+# container images. The GPU suite is in gpu.yml, on its own concurrency group,
+# so an offline GPU runner cannot queue this pipeline behind it. This replaces quality.yml plus six near-identical docker-*.yml
 # workflows that differed only in image name and Dockerfile.
 #
 # The images publish only after the test jobs pass. Previously they ran in
@@ -675,97 +676,6 @@ jobs:
         if: always()
         run: docker compose -f docker/docker-compose.e2e.yml down -v --remove-orphans
 
-
-  gpu:
-    name: GPU tests
-    # Self-hosted runner with an NVIDIA device. Needs Docker and the NVIDIA
-    # Container Toolkit; the CUDA toolkit itself comes from the image.
-    runs-on: [self-hosted, gpu]
-    steps:
-      - uses: actions/checkout@v7
-
-      # Docker build has no GPU access — there is no --gpus for build — so the
-      # image links against the libcuda stub and its in-build ctest skips every
-      # GPU case. Build the builder stage (which keeps the test binaries) and
-      # run the gpu-labelled suites against a real device.
-      # This build is uncached and multi-GB, and the runner is long-lived. Show
-      # what is left before starting, so "no space left on device" 25 minutes in
-      # is diagnosable from the log rather than only from the box.
-      #
-      # Bytes are not the only way to get ENOSPC, and a run that failed with it
-      # left no trace on the host afterwards, so capture all three candidates:
-      # free space, free inodes, and the container's /dev/shm. Docker defaults
-      # shm to 64 MB, and the builder stage runs ctest inside the build — a ring
-      # test allocating a POSIX shm segment larger than that fails with exactly
-      # "no space left on device" while the host disk sits idle.
-      - name: Capacity before build
-        run: |
-          echo "--- free space ---"
-          df -h / /var/lib/docker 2>/dev/null | sort -u
-          echo "--- free inodes ---"
-          df -i / /var/lib/docker 2>/dev/null | sort -u
-          echo "--- docker ---"
-          docker system df
-          echo "--- container /dev/shm default ---"
-          docker run --rm --entrypoint df ubuntu:26.04 -h /dev/shm 2>&1 || true
-
-      - name: Build the CUDA builder stage
-        run: docker build --target builder -t pm:cuda-builder -f docker/Dockerfile.cuda .
-
-      # Separated from the tests so "no usable device" cannot masquerade as a
-      # CUDA failure. The image asks only for compute,utility capabilities, so
-      # a mount error naming a graphics library (libnvidia-egl-gbm, libnvidia-gl,
-      # libEGL_nvidia) is the host's device spec, not anything in this repo:
-      # the toolkit pins absolute versioned paths, and a driver or
-      # libnvidia-egl-gbm1 upgrade leaves them pointing at files that no longer
-      # exist. Regenerating the spec is what fixes it, and it needs doing after
-      # every driver upgrade.
-      - name: Confirm a device is visible
-        run: |
-          if ! docker run --rm --gpus all pm:cuda-builder nvidia-smi \
-                 --query-gpu=name,driver_version,compute_cap --format=csv; then
-            echo "::error::No usable GPU. If the failure above is a mount error naming a driver library, the host's NVIDIA device spec is stale — on the runner: sudo ldconfig && sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml && sudo systemctl restart docker"
-            echo "--- host driver libraries the toolkit would mount ---"
-            ls -l /usr/lib/x86_64-linux-gnu/libnvidia-egl-gbm.so* 2>&1 || true
-            nvidia-smi --query-gpu=name,driver_version --format=csv 2>&1 || true
-            nvidia-ctk cdi list 2>&1 | head -20 || true
-            exit 1
-          fi
-
-      # CUDA 13 requires a Turing-or-newer device (sm_75+) and an r580+ driver;
-      # a mismatch shows up here rather than as a confusing test failure.
-      - name: Run GPU tests
-        run: |
-          docker run --rm --gpus all -v "$PWD:/out" pm:cuda-builder \
-            ctest --test-dir /workspace/build -L gpu --output-on-failure \
-                  --output-junit /out/gpu-test-results.xml
-
-      - name: Upload GPU test results to Codecov
-        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
-        uses: codecov/codecov-action@v6
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          report_type: test_results
-          files: gpu-test-results.xml
-          flags: gpu
-
-      # Every run retags pm:cuda-builder, which leaves the previous image
-      # dangling, and nothing here uses a registry cache that would bound the
-      # growth. Unreclaimed, this filled the runner's disk and the build failed
-      # 25 minutes in with "no space left on device".
-      #
-      # Scoped deliberately: this runner is not necessarily exclusive to this
-      # repository. `docker image prune` without -a removes only dangling
-      # layers, never a tagged image something else may depend on, and the
-      # builder cache is capped rather than emptied so the next run still starts
-      # warm. A blanket `docker system prune -af` would be the wrong tool.
-      - name: Reclaim disk space
-        if: ${{ always() }}
-        run: |
-          docker rmi -f pm:cuda-builder 2>/dev/null || true
-          docker image prune -f
-          docker builder prune -f --keep-storage=10GB || docker builder prune -f
-          df -h / /var/lib/docker 2>/dev/null | sort -u
   # ---------------------------------------------------------------------------
   # Images
   #
@@ -789,8 +699,8 @@ jobs:
     name: Image (${{ matrix.name }}/${{ matrix.arch }})
     # Every test job that runs on GitHub-hosted runners gates publishing.
     #
-    # `gpu` is deliberately not in this list. It runs on the self-hosted board,
-    # whose availability is not a property of the change being tested: a runner
+    # The GPU suite (gpu.yml) is deliberately not a gate. It runs on the
+    # self-hosted board, whose availability is not a property of the change being tested: a runner
     # that is offline, or whose NVIDIA device spec went stale after a driver
     # upgrade, would otherwise block every image including the three that have
     # nothing to do with CUDA. The tradeoff is explicit — the -cuda image can
