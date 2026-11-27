@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -274,4 +275,85 @@ TEST(CatalogService, UpdateMetadataForAnUnknownPayloadIsNotFound) {
   req.set_mode(METADATA_UPDATE_MODE_MERGE);
   req.mutable_metadata()->set_data("{}");
   EXPECT_THROW(service.UpdateMetadata(req), payload::util::NotFound);
+}
+
+namespace {
+// A chain n0 <- n1 <- ... <- n<len-1>, each the parent of the next.
+void AddChain(payload::service::CatalogService& service, const std::string& prefix, int len) {
+  for (int i = 1; i < len; ++i) {
+    service.AddLineage(MakeLineageRequest(prefix + std::to_string(i), prefix + std::to_string(i - 1), "step"));
+  }
+}
+} // namespace
+
+// max_depth 0 used to walk the whole graph; it now means a default depth.
+TEST(CatalogService, GetLineageWithNoDepthStopsAtTheDefault) {
+  auto                             ctx = BuildServiceContext(false);
+  payload::service::CatalogService service(ctx);
+  g_ids.clear();
+  g_ctx = &ctx;
+  AddChain(service, "n", 40);
+
+  GetLineageRequest req;
+  req.mutable_id()->set_value(Id("n0"));
+  req.set_max_depth(0);
+  const auto resp = service.GetLineage(req);
+  EXPECT_EQ(resp.edges_size(), 32);
+  EXPECT_FALSE(resp.truncated());
+}
+
+TEST(CatalogService, GetLineageClampsAHugeDepth) {
+  auto                             ctx = BuildServiceContext(false);
+  payload::service::CatalogService service(ctx);
+  g_ids.clear();
+  g_ctx = &ctx;
+  AddChain(service, "c", 300);
+
+  GetLineageRequest req;
+  req.mutable_id()->set_value(Id("c0"));
+  req.set_max_depth(std::numeric_limits<uint32_t>::max());
+  EXPECT_EQ(service.GetLineage(req).edges_size(), 256);
+}
+
+TEST(CatalogService, GetLineageCapsTheEdgesAndSaysSo) {
+  auto                             ctx = BuildServiceContext(false);
+  payload::service::CatalogService service(ctx);
+  g_ids.clear();
+  g_ctx = &ctx;
+
+  // One child with 10,001 parents, the parents created in one transaction.
+  constexpr int     kParents = 10'001;
+  AddLineageRequest add;
+  add.mutable_child()->set_value(Id("wide-child"));
+  {
+    auto tx = ctx.repository->Begin();
+    for (int i = 0; i < kParents; ++i) {
+      payload::db::model::PayloadRecord r;
+      r.id         = payload::util::GenerateUUID();
+      r.tier       = payload::manager::v1::TIER_RAM;
+      r.state      = payload::manager::v1::PAYLOAD_STATE_ACTIVE;
+      r.size_bytes = 1;
+      r.version    = 1;
+      ASSERT_TRUE(ctx.repository->InsertPayload(*tx, r));
+      auto* edge = add.add_parents();
+      edge->mutable_parent()->set_value(payload::util::ToString(r.id));
+      edge->set_operation("fan-in");
+    }
+    tx->Commit();
+  }
+  service.AddLineage(add);
+
+  GetLineageRequest req;
+  req.mutable_id()->set_value(Id("wide-child"));
+  req.set_upstream(true);
+  req.set_max_depth(1);
+  const auto resp = service.GetLineage(req);
+  EXPECT_EQ(resp.edges_size(), 10'000);
+  EXPECT_TRUE(resp.truncated());
+
+  // Under the cap is not truncated.
+  GetLineageRequest small;
+  small.mutable_id()->set_value(Id("wide-child"));
+  small.set_upstream(false);
+  EXPECT_FALSE(service.GetLineage(small).truncated());
 }

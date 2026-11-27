@@ -145,10 +145,12 @@ func (x *AddLineageRequest) GetParents() []*LineageEdge {
 }
 
 type GetLineageRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            *v1.PayloadID          `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Upstream      bool                   `protobuf:"varint,2,opt,name=upstream,proto3" json:"upstream,omitempty"`
-	MaxDepth      uint32                 `protobuf:"varint,3,opt,name=max_depth,json=maxDepth,proto3" json:"max_depth,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Id       *v1.PayloadID          `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Upstream bool                   `protobuf:"varint,2,opt,name=upstream,proto3" json:"upstream,omitempty"`
+	// How many levels to walk. 0 means the server default (32); anything over
+	// 256 is treated as 256.
+	MaxDepth      uint32 `protobuf:"varint,3,opt,name=max_depth,json=maxDepth,proto3" json:"max_depth,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -205,8 +207,11 @@ func (x *GetLineageRequest) GetMaxDepth() uint32 {
 }
 
 type GetLineageResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Edges         []*LineageEdge         `protobuf:"bytes,1,rep,name=edges,proto3" json:"edges,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Edges []*LineageEdge         `protobuf:"bytes,1,rep,name=edges,proto3" json:"edges,omitempty"`
+	// At most 10,000 edges are returned. True when the walk stopped there with
+	// edges left unvisited; narrow max_depth or start from a nearer payload.
+	Truncated     bool `protobuf:"varint,2,opt,name=truncated,proto3" json:"truncated,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -248,6 +253,13 @@ func (x *GetLineageResponse) GetEdges() []*LineageEdge {
 	return nil
 }
 
+func (x *GetLineageResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 var File_payload_manager_catalog_v1_lineage_proto protoreflect.FileDescriptor
 
 const file_payload_manager_catalog_v1_lineage_proto_rawDesc = "" +
@@ -266,9 +278,10 @@ const file_payload_manager_catalog_v1_lineage_proto_rawDesc = "" +
 	"\x11GetLineageRequest\x122\n" +
 	"\x02id\x18\x01 \x01(\v2\".payload.manager.core.v1.PayloadIDR\x02id\x12\x1a\n" +
 	"\bupstream\x18\x02 \x01(\bR\bupstream\x12\x1b\n" +
-	"\tmax_depth\x18\x03 \x01(\rR\bmaxDepth\"S\n" +
+	"\tmax_depth\x18\x03 \x01(\rR\bmaxDepth\"q\n" +
 	"\x12GetLineageResponse\x12=\n" +
-	"\x05edges\x18\x01 \x03(\v2'.payload.manager.catalog.v1.LineageEdgeR\x05edgesB\x99\x02\n" +
+	"\x05edges\x18\x01 \x03(\v2'.payload.manager.catalog.v1.LineageEdgeR\x05edges\x12\x1c\n" +
+	"\ttruncated\x18\x02 \x01(\bR\ttruncatedB\x99\x02\n" +
 	"\x1ecom.payload.manager.catalog.v1B\fLineageProtoP\x01Z^github.com/payload-manager/payload-manager/gateway/gen/go/payload/manager/catalog/v1;catalogv1\xa2\x02\x03PMC\xaa\x02\x1aPayload.Manager.Catalog.V1\xca\x02\x1aPayload\\Manager\\Catalog\\V1\xe2\x02&Payload\\Manager\\Catalog\\V1\\GPBMetadata\xea\x02\x1dPayload::Manager::Catalog::V1b\x06proto3"
 
 var (

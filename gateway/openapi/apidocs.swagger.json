@@ -405,6 +405,7 @@
           },
           {
             "name": "maxDepth",
+            "description": "How many levels to walk. 0 means the server default (32); anything over\n256 is treated as 256.",
             "in": "query",
             "required": false,
             "type": "integer",
@@ -1760,6 +1761,10 @@
             "type": "object",
             "$ref": "#/definitions/v1LineageEdge"
           }
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "At most 10,000 edges are returned. True when the walk stopped there with\nedges left unvisited; narrow max_depth or start from a nearer payload."
         }
       }
     },

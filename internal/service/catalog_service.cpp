@@ -1,5 +1,6 @@
 #include "catalog_service.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <optional>
@@ -261,25 +262,37 @@ GetLineageResponse CatalogService::GetLineage(const GetLineageRequest& req) {
 
     auto tx = ctx_.repository->Begin();
 
+    // max_depth 0 used to mean unlimited, so one request could walk and
+    // return every connected payload with no bound on the response. Now it
+    // means a default depth, depth has a ceiling, and the edges stop at a cap
+    // with `truncated` set.
+    constexpr uint32_t kDefaultDepth = 32;
+    constexpr uint32_t kMaxDepth     = 256;
+    constexpr int      kMaxEdges     = 10'000;
+
     const auto                                   upstream  = req.upstream();
-    const uint32_t                               max_depth = req.max_depth();
+    const uint32_t                               max_depth = req.max_depth() == 0 ? kDefaultDepth : std::min(req.max_depth(), kMaxDepth);
     std::queue<std::pair<std::string, uint32_t>> q;
     std::unordered_set<std::string>              visited;
 
     q.emplace(payload::util::PayloadIdToHex(req.id()), 0);
     visited.insert(payload::util::PayloadIdToHex(req.id()));
 
-    while (!q.empty()) {
+    while (!q.empty() && !resp.truncated()) {
       const auto [node, depth] = q.front();
       q.pop();
 
-      if (max_depth && depth >= max_depth) {
+      if (depth >= max_depth) {
         continue;
       }
 
       const auto records = upstream ? ctx_.repository->GetParents(*tx, node) : ctx_.repository->GetChildren(*tx, node);
 
       for (const auto& record : records) {
+        if (resp.edges_size() >= kMaxEdges) {
+          resp.set_truncated(true);
+          break;
+        }
         *resp.add_edges() = ToLineageEdge(record);
 
         const auto& next_id = upstream ? record.parent_id : record.child_id;
