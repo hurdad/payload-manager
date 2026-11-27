@@ -202,6 +202,11 @@ jobs:
           go run gotest.tools/gotestsum@v1.13.0 \
             --junitfile ../go-test-results.xml --format testname \
             -- ./middleware/...
+          # Known-vulnerability check on what the gateway actually calls. The
+          # second audit found grpc 1.83.0, x/net 0.57.0 and x/text 0.40.0 still
+          # pinned weeks after fixes existed, because the only thing watching
+          # was a Dependabot PR that got closed. This fails the build instead.
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
       - name: Upload Go test results to Codecov
         if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}

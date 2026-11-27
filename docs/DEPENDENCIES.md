@@ -100,22 +100,29 @@ base image.
 
 ## 4. Go — the gRPC gateway
 
-`gateway/go.mod`. Language version `go 1.25.0`, `toolchain go1.25.8`.
+`gateway/go.mod`. Language version `go 1.26.0` (grpc 1.85 requires it), `toolchain go1.27.4`.
 
 | Module | Version |
 |---|---|
 | `github.com/grpc-ecosystem/grpc-gateway/v2` | v2.30.0 |
-| `google.golang.org/grpc` | v1.83.0 |
+| `google.golang.org/grpc` | v1.85.0 |
 | `google.golang.org/protobuf` | v1.36.12 |
-| `google.golang.org/genproto/googleapis/api` | v0.0.0-20260803160001-6ac0973c030d |
-| `golang.org/x/net` (indirect) | v0.57.0 |
-| `golang.org/x/sys` (indirect) | v0.47.0 |
-| `golang.org/x/text` (indirect) | v0.40.0 |
-| `google.golang.org/genproto/googleapis/rpc` (indirect) | v0.0.0-20260803160001-6ac0973c030d |
+| `google.golang.org/genproto/googleapis/api` | v0.0.0-20260817212433-ac3dfec99bb1 |
+| `golang.org/x/net` (indirect) | v0.63.0 |
+| `golang.org/x/sys` (indirect) | v0.50.0 |
+| `golang.org/x/text` (indirect) | v0.44.0 |
+| `google.golang.org/genproto/googleapis/rpc` (indirect) | v0.0.0-20260817212433-ac3dfec99bb1 |
 
 CI resolves the compiler through `setup-go`'s `go-version-file: gateway/go.mod`,
-so it builds on the `toolchain` line — 1.25.8. The release image builds on
-`golang:1.27-bookworm`. Both satisfy `go 1.25.0`; they are not the same compiler.
+so it builds on the `toolchain` line — 1.27.4, which `scripts/codegen.sh` also
+uses to build the protoc plugins. The release image builds on
+`golang:1.27-bookworm`, the same minor.
+
+A dependency bump that raises the `go` line above the `toolchain` line makes
+`go mod tidy` delete the `toolchain` line, and `scripts/codegen.sh` refuses to
+run without it; that is what failed Dependabot PR #130. Put the line back at a
+release at or above the new `go` version, then rerun `scripts/codegen.sh go`
+and commit the regenerated stubs. CI runs `govulncheck` on the gateway.
 
 ## 5. Python client
 
