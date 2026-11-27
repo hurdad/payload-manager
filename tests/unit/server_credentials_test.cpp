@@ -146,6 +146,35 @@ TEST_F(CredentialsTest, StaleSocketFileIsRemoved) {
   EXPECT_FALSE(std::filesystem::exists(socket_path));
 }
 
+TEST_F(CredentialsTest, ALiveSocketIsRefusedNotStolen) {
+  // A second instance started by mistake used to unlink a live server's
+  // socket and bind its own, leaving the first unreachable but running.
+  const auto socket_path = (dir_ / "pm.sock").string();
+
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  ASSERT_GE(fd, 0);
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", socket_path.c_str());
+  ASSERT_EQ(::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+  ASSERT_EQ(::listen(fd, 4), 0);
+
+  ServerConfig config;
+  config.set_bind_address("unix:" + socket_path);
+  try {
+    ResolveBindAddresses(config);
+    ADD_FAILURE() << "a live socket was accepted";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("already listening"), std::string::npos) << e.what();
+  }
+  EXPECT_TRUE(std::filesystem::exists(socket_path)) << "the live socket was removed";
+  ::close(fd);
+
+  // Once its owner is gone the same file is stale and is cleaned up.
+  ResolveBindAddresses(config);
+  EXPECT_FALSE(std::filesystem::exists(socket_path));
+}
+
 TEST_F(CredentialsTest, AnExistingNonSocketPathIsRefusedNotDeleted) {
   // Someone else's file. Unlinking it would be a guess with no way back.
   const auto   path = Write("pm.sock", "not a socket");

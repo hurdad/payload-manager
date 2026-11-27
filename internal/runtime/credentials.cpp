@@ -1,8 +1,11 @@
 #include "internal/runtime/credentials.hpp"
 
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
@@ -140,6 +143,31 @@ std::shared_ptr<grpc::ServerCredentials> BuildServerCredentials(const cfg::Serve
   return creds;
 }
 
+namespace {
+
+enum class SocketProbe { kListening, kStale, kGone };
+
+// Connect to an existing socket file to find out whether a process is
+// serving it. ECONNREFUSED is the only answer that proves nobody is: a full
+// backlog (EAGAIN) or a permission error still means somebody owns it.
+SocketProbe ProbeUnixSocket(const std::string& path) {
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) throw std::runtime_error(std::string("cannot create a socket to probe '") + path + "': " + std::strerror(errno));
+  sockaddr_un sa{};
+  sa.sun_family = AF_UNIX;
+  std::memcpy(sa.sun_path, path.c_str(), std::min(path.size(), sizeof(sa.sun_path) - 1));
+  const int rc  = ::connect(fd, reinterpret_cast<const sockaddr*>(&sa), sizeof(sa));
+  const int err = errno;
+  ::close(fd);
+  if (rc == 0) return SocketProbe::kListening;
+  if (err == ECONNREFUSED) return SocketProbe::kStale;
+  if (err == ENOENT) return SocketProbe::kGone;
+  if (err == EAGAIN || err == EACCES || err == EPERM) return SocketProbe::kListening;
+  throw std::runtime_error("cannot tell whether socket '" + path + "' is in use: " + std::strerror(err));
+}
+
+} // namespace
+
 std::vector<std::string> ResolveBindAddresses(const cfg::ServerConfig& config) {
   std::vector<std::string> addresses;
   std::set<std::string>    seen;
@@ -198,7 +226,19 @@ std::vector<std::string> ResolveBindAddresses(const cfg::ServerConfig& config) {
         // somebody else owns, and removing it would be the wrong guess.
         throw std::runtime_error("bind address '" + addr + "' names an existing non-socket path '" + socket_path + "'");
       }
-      if (::unlink(socket_path.c_str()) != 0) {
+      // Only a socket nobody is listening on is stale. Unlinking a live one
+      // let a second instance, started by mistake, take the path over while
+      // the first kept running on an inode no new client could reach.
+      switch (ProbeUnixSocket(socket_path)) {
+        case SocketProbe::kListening:
+          throw std::runtime_error("bind address '" + addr + "': another process is already listening on '" + socket_path +
+                                   "'; stop it first, or bind this instance somewhere else");
+        case SocketProbe::kGone:
+          continue; // removed since the stat; nothing to clean up
+        case SocketProbe::kStale:
+          break;
+      }
+      if (::unlink(socket_path.c_str()) != 0 && errno != ENOENT) {
         throw std::runtime_error("cannot remove stale socket '" + socket_path + "': " + std::strerror(errno));
       }
       PAYLOAD_LOG_WARN("removed a stale socket left by a previous process", {payload::observability::StringField("path", socket_path)});
