@@ -89,6 +89,36 @@ void BootstrapSchema(const std::string& conninfo) {
       "  END IF; "
       "END $$;");
 
+  // Secondary indexes. Before these only primary keys existed: the expiry
+  // sweep scanned every payload row on each tiering tick, listing sorted the
+  // whole table, and lineage lookups scanned in both directions.
+  tx.exec("CREATE INDEX IF NOT EXISTS payload_expires_at_idx ON payload (expires_at_ms) WHERE expires_at_ms > 0;");
+  tx.exec("CREATE INDEX IF NOT EXISTS payload_created_idx ON payload (created_at_ms DESC, id DESC);");
+  tx.exec("CREATE INDEX IF NOT EXISTS payload_tier_created_idx ON payload (tier, created_at_ms DESC, id DESC);");
+  tx.exec("CREATE INDEX IF NOT EXISTS payload_lineage_child_idx ON payload_lineage (child_id);");
+  // An edge is (parent, child). Older databases accepted duplicates: keep the
+  // earliest of each before adding the key. (parent_id) is served by its prefix.
+  tx.exec(
+      "DO $$ BEGIN "
+      "  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='payload_lineage_edge_key') THEN "
+      "    DELETE FROM payload_lineage a USING payload_lineage b "
+      "      WHERE a.parent_id = b.parent_id AND a.child_id = b.child_id "
+      "        AND (a.created_at_ms, a.ctid) > (b.created_at_ms, b.ctid); "
+      "    ALTER TABLE payload_lineage ADD CONSTRAINT payload_lineage_edge_key PRIMARY KEY (parent_id, child_id); "
+      "  END IF; "
+      "END $$;");
+  // Events had no foreign key, so a deleted payload's events were kept
+  // forever. Drop the orphans, then cascade like metadata and lineage do.
+  tx.exec(
+      "DO $$ BEGIN "
+      "  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='payload_metadata_events_id_fkey') THEN "
+      "    DELETE FROM payload_metadata_events e WHERE NOT EXISTS (SELECT 1 FROM payload p WHERE p.id = e.id); "
+      "    ALTER TABLE payload_metadata_events ADD CONSTRAINT payload_metadata_events_id_fkey "
+      "      FOREIGN KEY (id) REFERENCES payload(id) ON DELETE CASCADE; "
+      "  END IF; "
+      "END $$;");
+  tx.exec("CREATE INDEX IF NOT EXISTS payload_metadata_events_id_idx ON payload_metadata_events (id, ts_ms);");
+
   tx.exec("SELECT id,tier,state,size_bytes,version FROM payload LIMIT 1;");
   tx.exec("SELECT id,json,schema,updated_at_ms FROM payload_metadata LIMIT 1;");
   tx.exec("SELECT id,data,schema,source,version,ts_ms FROM payload_metadata_events LIMIT 1;");

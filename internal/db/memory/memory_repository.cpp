@@ -34,6 +34,14 @@ static MemoryTransaction& TX(db::Transaction& tx) {
   return static_cast<MemoryTransaction&>(tx);
 }
 
+bool MemoryRepository::PayloadExists(const State& s, const std::string& id) {
+  try {
+    return s.payloads.contains(payload::util::FromString(id));
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 Result MemoryRepository::InsertPayload(Transaction& t, const model::PayloadRecord& r) {
   auto& tx = TX(t);
   auto& s  = tx.Mutable();
@@ -95,10 +103,28 @@ Result MemoryRepository::UpdatePayload(Transaction& t, const model::PayloadRecor
 }
 
 Result MemoryRepository::DeletePayload(Transaction& t, const payload::util::UUID& id) {
-  auto& tx = TX(t);
-  auto& s  = tx.Mutable();
+  auto&      tx  = TX(t);
+  auto&      s   = tx.Mutable();
+  const auto key = payload::util::ToString(id);
   s.payloads.erase(id);
-  s.metadata.erase(payload::util::ToString(id));
+  s.metadata.erase(key);
+  // Postgres cascades these through foreign keys; match it. Removing an
+  // entry from before this transaction's own appends moves their start back.
+  auto erase_tracked = [](auto& vec, size_t& base, auto&& pred) {
+    size_t kept = 0, new_base = base;
+    for (size_t i = 0; i < vec.size(); ++i) {
+      if (pred(vec[i])) {
+        if (i < base) --new_base;
+        continue;
+      }
+      if (kept != i) vec[kept] = std::move(vec[i]);
+      ++kept;
+    }
+    vec.resize(kept);
+    base = new_base;
+  };
+  erase_tracked(s.lineage, tx.lineage_base_, [&](const model::LineageRecord& e) { return e.parent_id == key || e.child_id == key; });
+  erase_tracked(s.metadata_events, tx.events_base_, [&](const model::MetadataEventRecord& e) { return e.id == key; });
   tx.deleted_payload_ids_.insert(id);
   tx.modified_payload_ids_.erase(id);
   tx.deleted_metadata_ids_.insert(payload::util::ToString(id));
@@ -117,7 +143,8 @@ std::vector<model::PayloadRecord> MemoryRepository::ListExpiredPayloads(Transact
 }
 
 Result MemoryRepository::UpsertMetadata(Transaction& t, const model::MetadataRecord& r) {
-  auto& tx                    = TX(t);
+  auto& tx = TX(t);
+  if (!PayloadExists(tx.View(), r.id)) return Result::Err(ErrorCode::NotFound, "payload " + r.id + " does not exist");
   tx.Mutable().metadata[r.id] = r;
   tx.modified_metadata_ids_.insert(r.id);
   tx.deleted_metadata_ids_.erase(r.id);
@@ -132,12 +159,21 @@ std::optional<model::MetadataRecord> MemoryRepository::GetMetadata(Transaction& 
 }
 
 Result MemoryRepository::InsertMetadataEvent(Transaction& t, const model::MetadataEventRecord& r) {
-  TX(t).Mutable().metadata_events.push_back(r);
+  auto& s = TX(t).Mutable();
+  if (!PayloadExists(s, r.id)) return Result::Err(ErrorCode::NotFound, "payload " + r.id + " does not exist");
+  s.metadata_events.push_back(r);
   return Result::Ok();
 }
 
 Result MemoryRepository::InsertLineage(Transaction& t, const model::LineageRecord& r) {
-  TX(t).Mutable().lineage.push_back(r);
+  auto& s = TX(t).Mutable();
+  if (!PayloadExists(s, r.parent_id)) return Result::Err(ErrorCode::NotFound, "parent payload " + r.parent_id + " does not exist");
+  if (!PayloadExists(s, r.child_id)) return Result::Err(ErrorCode::NotFound, "child payload " + r.child_id + " does not exist");
+  // An edge is (parent, child): adding it again is a no-op, as in Postgres.
+  for (const auto& e : s.lineage) {
+    if (e.parent_id == r.parent_id && e.child_id == r.child_id) return Result::Ok();
+  }
+  s.lineage.push_back(r);
   return Result::Ok();
 }
 

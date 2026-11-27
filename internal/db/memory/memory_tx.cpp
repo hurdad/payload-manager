@@ -1,12 +1,15 @@
 #include "memory_tx.hpp"
 
 #include <stdexcept>
+#include <vector>
 
 namespace payload::db::memory {
 
 MemoryTransaction::MemoryTransaction(MemoryRepository& repo) : repo_(repo) {
   std::scoped_lock lock(repo_.mutex_);
-  working_ = repo_.committed_; // snapshot copy
+  working_      = repo_.committed_; // snapshot copy
+  events_base_  = working_.metadata_events.size();
+  lineage_base_ = working_.lineage.size();
 }
 
 MemoryTransaction::~MemoryTransaction() {
@@ -40,16 +43,26 @@ void MemoryTransaction::Commit() {
     repo_.committed_.metadata.erase(id);
   }
 
-  // Append-only collections: merge new entries that are not already present.
-  // metadata_events and lineage are append-only; stream state is rarely written
-  // concurrently, so last-write-wins from working_ is acceptable.
-  const auto old_event_count = repo_.committed_.metadata_events.size();
-  for (auto i = old_event_count; i < working_.metadata_events.size(); ++i) {
-    repo_.committed_.metadata_events.push_back(working_.metadata_events[i]);
-  }
-  const auto old_lineage_count = repo_.committed_.lineage.size();
-  for (auto i = old_lineage_count; i < working_.lineage.size(); ++i) {
-    repo_.committed_.lineage.push_back(working_.lineage[i]);
+  // Events and lineage: append what this transaction added. New entries are
+  // the ones past the snapshot's size, counted from when the transaction
+  // began; counting from the committed size instead dropped this
+  // transaction's rows whenever another one had committed in between.
+  // DeletePayload keeps events_base_/lineage_base_ pointing at that tail.
+  auto append_new = [](auto& dst, const auto& src, size_t snapshot, auto&& same) {
+    for (size_t i = snapshot; i < src.size(); ++i) {
+      bool dup = false;
+      for (const auto& e : dst) dup = dup || same(e, src[i]);
+      if (!dup) dst.push_back(src[i]);
+    }
+  };
+  append_new(repo_.committed_.metadata_events, working_.metadata_events, events_base_, [](const auto&, const auto&) { return false; });
+  append_new(repo_.committed_.lineage, working_.lineage, lineage_base_,
+             [](const auto& a, const auto& b) { return a.parent_id == b.parent_id && a.child_id == b.child_id; });
+  // Cascade deletes into rows other transactions committed meanwhile.
+  for (const auto& id : deleted_payload_ids_) {
+    const auto key = payload::util::ToString(id);
+    std::erase_if(repo_.committed_.lineage, [&](const auto& e) { return e.parent_id == key || e.child_id == key; });
+    std::erase_if(repo_.committed_.metadata_events, [&](const auto& e) { return e.id == key; });
   }
 
   // Stream state: merge streams / entries that this transaction modified by

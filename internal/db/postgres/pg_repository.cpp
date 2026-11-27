@@ -64,6 +64,11 @@ model::PayloadRecord PayloadFromRow(const Row& row) {
 }
 
 Result PgRepository::Translate(const std::exception& e) {
+  // A missing referenced payload (metadata, events, lineage) is the caller's
+  // NotFound, and a duplicate key is AlreadyExists, as the in-memory backend
+  // reports them; anything else is ours.
+  if (dynamic_cast<const pqxx::foreign_key_violation*>(&e)) return Result::Err(ErrorCode::NotFound, e.what());
+  if (dynamic_cast<const pqxx::unique_violation*>(&e)) return Result::Err(ErrorCode::AlreadyExists, e.what());
   return Result::Err(ErrorCode::InternalError, e.what());
 }
 
@@ -211,8 +216,10 @@ Result PgRepository::InsertMetadataEvent(Transaction& t, const model::MetadataEv
 
 Result PgRepository::InsertLineage(Transaction& t, const model::LineageRecord& r) {
   try {
-    TX(t).Work().exec("INSERT INTO payload_lineage(parent_id,child_id,operation,role,parameters,created_at_ms) VALUES($1,$2,$3,$4,$5,$6);",
-                      pqxx::params{r.parent_id, r.child_id, r.operation, r.role, r.parameters, r.created_at_ms});
+    TX(t).Work().exec(
+        "INSERT INTO payload_lineage(parent_id,child_id,operation,role,parameters,created_at_ms) VALUES($1,$2,$3,$4,$5,$6) "
+        "ON CONFLICT (parent_id, child_id) DO NOTHING;",
+        pqxx::params{r.parent_id, r.child_id, r.operation, r.role, r.parameters, r.created_at_ms});
     return Result::Ok();
   } catch (const std::exception& e) {
     return Translate(e);

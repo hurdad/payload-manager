@@ -82,6 +82,22 @@ class ClientRpcTest : public ::testing::Test {
     client_ = std::make_unique<PayloadClient>(server_->InProcessChannel(::grpc::ChannelArguments()));
   }
 
+  // A payload that exists in the catalog. Metadata, events and lineage refer
+  // to payloads, and the repository refuses them for one that does not.
+  v1::PayloadID MakeStoredId() {
+    const auto               uuid = payload::util::GenerateUUID();
+    auto                     tx   = repo_->Begin();
+    db::model::PayloadRecord r;
+    r.id         = uuid;
+    r.tier       = v1::TIER_RAM;
+    r.state      = v1::PAYLOAD_STATE_ACTIVE;
+    r.size_bytes = 1;
+    r.version    = 1;
+    EXPECT_TRUE(repo_->InsertPayload(*tx, r));
+    tx->Commit();
+    return *PayloadClient::PayloadIdFromUuid(payload::util::ToString(uuid));
+  }
+
   void TearDown() override {
     client_.reset();
     if (server_) {
@@ -193,7 +209,7 @@ TEST_F(ClientRpcTest, ListPayloadsAndStatsReturnOnAnEmptyCatalog) {
 // ---------------------------------------------------------------------------
 
 TEST_F(ClientRpcTest, MetadataUpsertAndEventAppendRoundTrip) {
-  const auto id = MakeId();
+  const auto id = MakeStoredId();
 
   v1::UpdatePayloadMetadataRequest update;
   *update.mutable_id()                     = id;
@@ -213,9 +229,33 @@ TEST_F(ClientRpcTest, MetadataUpsertAndEventAppendRoundTrip) {
   EXPECT_TRUE(appended.ok()) << appended.status().ToString();
 }
 
+TEST_F(ClientRpcTest, MetadataAndLineageForAnUnknownPayloadAreNotFound) {
+  const auto unknown = MakeId();
+  const auto known   = MakeStoredId();
+
+  v1::UpdatePayloadMetadataRequest update;
+  *update.mutable_id() = unknown;
+  update.mutable_metadata()->set_data("{}");
+  auto updated = client_->UpdatePayloadMetadata(update);
+  ASSERT_FALSE(updated.ok());
+  EXPECT_TRUE(updated.status().IsKeyError()) << updated.status().ToString();
+
+  v1::AppendPayloadMetadataEventRequest event;
+  *event.mutable_id() = unknown;
+  auto appended       = client_->AppendPayloadMetadataEvent(event);
+  ASSERT_FALSE(appended.ok());
+  EXPECT_TRUE(appended.status().IsKeyError()) << appended.status().ToString();
+
+  v1::AddLineageRequest add;
+  *add.mutable_child()                 = known;
+  *add.add_parents()->mutable_parent() = unknown;
+  const auto added                     = client_->AddLineage(add);
+  EXPECT_TRUE(added.IsKeyError()) << added.ToString();
+}
+
 TEST_F(ClientRpcTest, LineageEdgesAreWrittenAndReadBack) {
-  const auto parent = MakeId();
-  const auto child  = MakeId();
+  const auto parent = MakeStoredId();
+  const auto child  = MakeStoredId();
 
   // One child, N parent edges — the edge carries the operation, not the request.
   v1::AddLineageRequest add;

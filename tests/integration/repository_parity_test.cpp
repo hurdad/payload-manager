@@ -18,6 +18,7 @@
 #include "internal/db/api/repository.hpp"
 #include "internal/db/memory/memory_repository.hpp"
 #include "internal/db/model/lineage_record.hpp"
+#include "internal/db/model/metadata_event_record.hpp"
 #include "internal/db/model/metadata_record.hpp"
 #include "internal/db/model/payload_record.hpp"
 #include "internal/util/uuid.hpp"
@@ -30,9 +31,11 @@
 
 namespace {
 
+using payload::db::ErrorCode;
 using payload::db::Repository;
 using payload::db::memory::MemoryRepository;
 using payload::db::model::LineageRecord;
+using payload::db::model::MetadataEventRecord;
 using payload::db::model::MetadataRecord;
 using payload::db::model::PayloadRecord;
 using payload::db::model::StreamConsumerOffsetRecord;
@@ -561,6 +564,105 @@ void VerifyListingCountingAndExpiry(Repository& repo) {
   tx->Rollback();
 }
 
+// Metadata, events and lineage reference payloads. Postgres enforces that
+// with foreign keys; the in-memory backend used to accept rows for payloads
+// that did not exist and kept a deleted payload's lineage. Each refused
+// write gets its own transaction: a failed statement aborts a Postgres one.
+void VerifyReferentialIntegrity(Repository& repo) {
+  const auto parent  = payload::util::GenerateUUID();
+  const auto child   = payload::util::GenerateUUID();
+  const auto missing = payload::util::ToString(payload::util::GenerateUUID());
+  const auto p_str   = payload::util::ToString(parent);
+  const auto c_str   = payload::util::ToString(child);
+  {
+    auto tx = repo.Begin();
+    assert(repo.InsertPayload(*tx, PayloadRecord{.id = parent, .tier = TIER_RAM, .state = PAYLOAD_STATE_ACTIVE, .size_bytes = 1, .version = 1}));
+    assert(repo.InsertPayload(*tx, PayloadRecord{.id = child, .tier = TIER_RAM, .state = PAYLOAD_STATE_ACTIVE, .size_bytes = 1, .version = 1}));
+    tx->Commit();
+  }
+  auto refused = [&](auto&& write) {
+    auto       tx = repo.Begin();
+    const auto r  = write(*tx);
+    tx->Rollback();
+    return r.code;
+  };
+  LineageRecord edge{.parent_id = p_str, .child_id = c_str, .operation = "op", .role = "in", .parameters = "{}", .created_at_ms = NowMs()};
+  assert(refused([&](auto& tx) {
+           auto e      = edge;
+           e.parent_id = missing;
+           return repo.InsertLineage(tx, e);
+         }) == ErrorCode::NotFound);
+  assert(refused([&](auto& tx) {
+           auto e     = edge;
+           e.child_id = missing;
+           return repo.InsertLineage(tx, e);
+         }) == ErrorCode::NotFound);
+  assert(refused([&](auto& tx) {
+           return repo.InsertMetadataEvent(
+               tx, MetadataEventRecord{.id = missing, .data = "{}", .schema = "s", .source = "t", .version = "1", .ts_ms = 1});
+         }) == ErrorCode::NotFound);
+  assert(refused([&](auto& tx) { return repo.UpsertMetadata(tx, MetadataRecord{.id = missing, .json = "{}", .schema = "s", .updated_at_ms = 1}); }) ==
+         ErrorCode::NotFound);
+
+  // Adding an edge twice keeps one.
+  {
+    auto tx = repo.Begin();
+    assert(repo.InsertLineage(*tx, edge));
+    assert(repo.InsertLineage(*tx, edge));
+    tx->Commit();
+  }
+  {
+    auto tx = repo.Begin();
+    assert(repo.GetParents(*tx, c_str).size() == 1);
+    tx->Rollback();
+  }
+
+  // Edges another transaction commits while this one is open are kept: the
+  // in-memory backend used to drop the later committer's new rows.
+  const auto third = payload::util::GenerateUUID();
+  const auto t_str = payload::util::ToString(third);
+  {
+    auto tx = repo.Begin();
+    assert(repo.InsertPayload(*tx, PayloadRecord{.id = third, .tier = TIER_RAM, .state = PAYLOAD_STATE_ACTIVE, .size_bytes = 1, .version = 1}));
+    assert(repo.InsertMetadataEvent(*tx, MetadataEventRecord{.id = p_str, .data = "{}", .schema = "s", .source = "t", .version = "1", .ts_ms = 1}));
+    tx->Commit();
+  }
+  {
+    auto first  = repo.Begin();
+    auto second = repo.Begin();
+    auto e1     = edge;
+    e1.child_id = t_str;
+    assert(repo.InsertLineage(*second, e1));
+    second->Commit();
+    auto e2      = edge;
+    e2.parent_id = c_str;
+    e2.child_id  = t_str;
+    assert(repo.InsertLineage(*first, e2));
+    first->Commit();
+  }
+  {
+    auto tx = repo.Begin();
+    assert(repo.GetParents(*tx, t_str).size() == 2);
+    tx->Rollback();
+  }
+
+  // Deleting a payload takes its lineage with it, in both directions.
+  {
+    auto tx = repo.Begin();
+    assert(repo.DeletePayload(*tx, parent));
+    tx->Commit();
+  }
+  {
+    auto tx = repo.Begin();
+    assert(repo.GetParents(*tx, c_str).empty());
+    const auto left = repo.GetParents(*tx, t_str);
+    assert(left.size() == 1 && left[0].parent_id == c_str);
+    assert(repo.DeletePayload(*tx, child));
+    assert(repo.DeletePayload(*tx, third));
+    tx->Commit();
+  }
+}
+
 void RunBackendSuite(BackendFactory& backend) {
   std::cout << "running backend suite: " << backend.name << "\n";
   auto repo = backend.make_repository();
@@ -570,6 +672,7 @@ void RunBackendSuite(BackendFactory& backend) {
   VerifyLineageReadWrite(*repo, payload::util::GenerateUUID(), payload::util::GenerateUUID());
   VerifyRollbackBehavior(*repo, payload::util::GenerateUUID());
   VerifyListingCountingAndExpiry(*repo);
+  VerifyReferentialIntegrity(*repo);
   VerifyConcurrentUpdates(*repo, payload::util::GenerateUUID(), backend.supports_parallel_transactions);
   // Unique per run: (namespace, name) is UNIQUE, and a Postgres database
   // outlives the process, so a fixed name makes the second run of the suite

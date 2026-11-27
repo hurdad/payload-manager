@@ -40,6 +40,10 @@ class MemoryTransaction final : public db::Transaction {
   std::unordered_set<payload::util::UUID> deleted_payload_ids_;
   std::unordered_set<std::string>         modified_metadata_ids_;
   std::unordered_set<std::string>         deleted_metadata_ids_;
+  // Where this transaction's own appends start in working_'s event and
+  // lineage vectors. Commit appends from here; removals before it move it.
+  size_t events_base_  = 0;
+  size_t lineage_base_ = 0;
 
  private:
   MemoryRepository&       repo_;

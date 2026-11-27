@@ -3,12 +3,14 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <string>
 
 #include "internal/db/memory/memory_repository.hpp"
 #include "internal/metadata/metadata_cache.hpp"
 #include "internal/service/service_context.hpp"
+#include "internal/util/uuid.hpp"
 #include "payload/manager/v1.hpp"
 
 namespace {
@@ -28,11 +30,33 @@ payload::service::ServiceContext BuildServiceContext(bool with_metadata_cache) {
   return ctx;
 }
 
+// Metadata and lineage reference payloads, which must exist (Postgres
+// enforces it with foreign keys, the in-memory backend checks the same). Id()
+// creates a payload the first time a name is used and returns its id.
+std::map<std::string, std::string> g_ids;
+payload::service::ServiceContext*  g_ctx = nullptr;
+
+std::string Id(const std::string& name) {
+  auto it = g_ids.find(name);
+  if (it != g_ids.end()) return it->second;
+  const auto                        uuid = payload::util::GenerateUUID();
+  auto                              tx   = g_ctx->repository->Begin();
+  payload::db::model::PayloadRecord r;
+  r.id         = uuid;
+  r.tier       = payload::manager::v1::TIER_RAM;
+  r.state      = payload::manager::v1::PAYLOAD_STATE_ACTIVE;
+  r.size_bytes = 1;
+  r.version    = 1;
+  EXPECT_TRUE(g_ctx->repository->InsertPayload(*tx, r));
+  tx->Commit();
+  return g_ids[name] = payload::util::ToString(uuid);
+}
+
 AddLineageRequest MakeLineageRequest(const std::string& child, const std::string& parent, const std::string& op) {
   AddLineageRequest req;
-  req.mutable_child()->set_value(child);
+  req.mutable_child()->set_value(Id(child));
   auto* edge = req.add_parents();
-  edge->mutable_parent()->set_value(parent);
+  edge->mutable_parent()->set_value(Id(parent));
   edge->set_operation(op);
   edge->set_role("test");
   return req;
@@ -43,9 +67,11 @@ AddLineageRequest MakeLineageRequest(const std::string& child, const std::string
 TEST(CatalogService, UpdateMetadataUpsertsIntoRepositoryWithoutCache) {
   auto                             ctx = BuildServiceContext(false);
   payload::service::CatalogService service(ctx);
+  g_ids.clear();
+  g_ctx = &ctx;
 
   UpdatePayloadMetadataRequest req;
-  req.mutable_id()->set_value("payload-1");
+  req.mutable_id()->set_value(Id("payload-1"));
   req.set_mode(METADATA_UPDATE_MODE_REPLACE);
   req.mutable_metadata()->set_data("{\"state\":\"new\"}");
   req.mutable_metadata()->set_schema("schema.v1");
@@ -53,7 +79,7 @@ TEST(CatalogService, UpdateMetadataUpsertsIntoRepositoryWithoutCache) {
   const auto resp = service.UpdateMetadata(req);
 
   auto       record_tx = ctx.repository->Begin();
-  const auto db_record = ctx.repository->GetMetadata(*record_tx, "payload-1");
+  const auto db_record = ctx.repository->GetMetadata(*record_tx, Id("payload-1"));
   ASSERT_TRUE(db_record.has_value());
   EXPECT_EQ(db_record->json, "{\"state\":\"new\"}");
   EXPECT_EQ(db_record->schema, "schema.v1");
@@ -65,23 +91,25 @@ TEST(CatalogService, UpdateMetadataUpsertsIntoRepositoryWithoutCache) {
 TEST(CatalogService, UpdateMetadataMergeUsesRepositoryStateAndWritesThroughCache) {
   auto                             ctx = BuildServiceContext(true);
   payload::service::CatalogService service(ctx);
+  g_ids.clear();
+  g_ctx = &ctx;
 
   UpdatePayloadMetadataRequest replace;
-  replace.mutable_id()->set_value("payload-merge");
+  replace.mutable_id()->set_value(Id("payload-merge"));
   replace.set_mode(METADATA_UPDATE_MODE_REPLACE);
   replace.mutable_metadata()->set_data("initial");
   replace.mutable_metadata()->set_schema("schema.v1");
   service.UpdateMetadata(replace);
 
   UpdatePayloadMetadataRequest merge;
-  merge.mutable_id()->set_value("payload-merge");
+  merge.mutable_id()->set_value(Id("payload-merge"));
   merge.set_mode(METADATA_UPDATE_MODE_MERGE);
   merge.mutable_metadata()->set_schema("schema.v2");
 
   const auto resp = service.UpdateMetadata(merge);
 
   auto       record_tx = ctx.repository->Begin();
-  const auto db_record = ctx.repository->GetMetadata(*record_tx, "payload-merge");
+  const auto db_record = ctx.repository->GetMetadata(*record_tx, Id("payload-merge"));
   ASSERT_TRUE(db_record.has_value());
   EXPECT_EQ(db_record->json, "initial");
   EXPECT_EQ(db_record->schema, "schema.v2");
@@ -98,12 +126,14 @@ TEST(CatalogService, UpdateMetadataMergeUsesRepositoryStateAndWritesThroughCache
 TEST(CatalogService, AddLineageInsertsIntoRepositoryWhenGraphIsMissing) {
   auto                             ctx = BuildServiceContext(false);
   payload::service::CatalogService service(ctx);
+  g_ids.clear();
+  g_ctx = &ctx;
 
   service.AddLineage(MakeLineageRequest("child", "parent-a", "op-a"));
   service.AddLineage(MakeLineageRequest("child", "parent-b", "op-b"));
 
   auto       tx      = ctx.repository->Begin();
-  const auto parents = ctx.repository->GetParents(*tx, "child");
+  const auto parents = ctx.repository->GetParents(*tx, Id("child"));
   EXPECT_EQ(parents.size(), 2u);
 
   const auto has_op_a = std::any_of(parents.begin(), parents.end(), [](const auto& edge) { return edge.operation == "op-a"; });
@@ -115,20 +145,22 @@ TEST(CatalogService, AddLineageInsertsIntoRepositoryWhenGraphIsMissing) {
 TEST(CatalogService, GetLineageTraversesRepositoryGraph) {
   auto                             ctx = BuildServiceContext(false);
   payload::service::CatalogService service(ctx);
+  g_ids.clear();
+  g_ctx = &ctx;
 
   service.AddLineage(MakeLineageRequest("B", "A", "a_to_b"));
   service.AddLineage(MakeLineageRequest("C", "B", "b_to_c"));
   service.AddLineage(MakeLineageRequest("D", "C", "c_to_d"));
 
   GetLineageRequest upstream_all;
-  upstream_all.mutable_id()->set_value("D");
+  upstream_all.mutable_id()->set_value(Id("D"));
   upstream_all.set_upstream(true);
   upstream_all.set_max_depth(0);
   const auto all_edges = service.GetLineage(upstream_all);
   EXPECT_EQ(all_edges.edges_size(), 3);
 
   GetLineageRequest upstream_depth_1;
-  upstream_depth_1.mutable_id()->set_value("D");
+  upstream_depth_1.mutable_id()->set_value(Id("D"));
   upstream_depth_1.set_upstream(true);
   upstream_depth_1.set_max_depth(1);
   const auto one_hop = service.GetLineage(upstream_depth_1);
@@ -136,7 +168,7 @@ TEST(CatalogService, GetLineageTraversesRepositoryGraph) {
   EXPECT_EQ(one_hop.edges(0).operation(), "c_to_d");
 
   GetLineageRequest downstream;
-  downstream.mutable_id()->set_value("A");
+  downstream.mutable_id()->set_value(Id("A"));
   downstream.set_upstream(false);
   downstream.set_max_depth(0);
   const auto down_edges = service.GetLineage(downstream);
@@ -148,6 +180,8 @@ TEST(CatalogService, GetLineageTraversesRepositoryGraph) {
 TEST(CatalogService, GetLineageOnUnknownPayloadReturnsEmpty) {
   auto                             ctx = BuildServiceContext(false);
   payload::service::CatalogService service(ctx);
+  g_ids.clear();
+  g_ctx = &ctx;
 
   GetLineageRequest req;
   req.mutable_id()->set_value("nonexistent-payload");
@@ -167,6 +201,8 @@ TEST(CatalogService, GetLineageOnUnknownPayloadReturnsEmpty) {
 TEST(CatalogService, GetLineageDiamondDagNoDuplicateEdges) {
   auto                             ctx = BuildServiceContext(false);
   payload::service::CatalogService service(ctx);
+  g_ids.clear();
+  g_ctx = &ctx;
 
   service.AddLineage(MakeLineageRequest("B", "A", "a_to_b"));
   service.AddLineage(MakeLineageRequest("C", "A", "a_to_c"));
@@ -174,7 +210,7 @@ TEST(CatalogService, GetLineageDiamondDagNoDuplicateEdges) {
   service.AddLineage(MakeLineageRequest("D", "C", "c_to_d"));
 
   GetLineageRequest req;
-  req.mutable_id()->set_value("D");
+  req.mutable_id()->set_value(Id("D"));
   req.set_upstream(true);
   req.set_max_depth(0);
 

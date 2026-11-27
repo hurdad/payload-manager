@@ -66,6 +66,10 @@ class MemoryRepository final : public db::Repository {
     uint64_t                                                            next_stream_id = 1;
   };
 
+  // Whether `id` (canonical UUID text) names a payload in `s`. The foreign
+  // keys Postgres enforces on metadata, events and lineage, checked here.
+  static bool PayloadExists(const State& s, const std::string& id);
+
   std::mutex mutex_;
   State      committed_;
   uint64_t   committed_version_{0};
