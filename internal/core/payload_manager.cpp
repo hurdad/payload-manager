@@ -585,10 +585,18 @@ void PayloadManager::ExpireStale() {
   const auto expired = repository_->ListExpiredPayloads(*tx, now_ms);
   tx->Commit();
 
+  // One deadline for the whole batch, with every payload's leases invalidated
+  // up front so their holders all start releasing at once. Deleting them one
+  // by one, each with its own wait, cost up to 5 s per payload with a stuck
+  // reader, and this runs on the tiering loop, so eviction waited too.
+  for (const auto& record : expired) {
+    lease_mgr_->InvalidateAll(payload::util::ToProto(record.id));
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(force_delete_lease_wait_ms_);
   for (const auto& record : expired) {
     const PayloadID id = payload::util::ToProto(record.id);
     try {
-      Delete(id, /*force=*/true);
+      DeleteUntil(id, /*force=*/true, deadline);
     } catch (const std::exception& e) {
       PAYLOAD_LOG_WARN("expire stale: failed to delete expired payload (best effort)", {payload::observability::StringField("error", e.what())});
     }
@@ -740,6 +748,10 @@ void PayloadManager::Import(const PayloadID& id, uint64_t size_bytes) {
 }
 
 void PayloadManager::Delete(const PayloadID& id, bool force) {
+  DeleteUntil(id, force, std::chrono::steady_clock::now() + std::chrono::milliseconds(force_delete_lease_wait_ms_));
+}
+
+void PayloadManager::DeleteUntil(const PayloadID& id, bool force, std::chrono::steady_clock::time_point deadline) {
   // Leases and Delete are serialised per payload, not globally: AcquireReadLease
   // grants under this payload's shared lock, and the check-and-delete below runs
   // under its exclusive lock, so no lease can appear between the two.
@@ -750,8 +762,6 @@ void PayloadManager::Delete(const PayloadID& id, bool force) {
   // used to hold the global delete_mutex_ instead, which stalled every lease,
   // promote and pin on every payload for the length of the wait. Now the
   // payload is marked as being deleted, which refuses new leases on it alone.
-  constexpr auto              kForceDeleteLeaseWaitMs = 5'000u;
-  const auto                  deadline                = std::chrono::steady_clock::now() + std::chrono::milliseconds(kForceDeleteLeaseWaitMs);
   std::optional<DeletingMark> deleting;
   if (force) {
     deleting.emplace(this, Key(id));

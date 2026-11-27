@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -266,10 +267,22 @@ class PayloadManager {
   // behaviour of "no TTL at all".
   uint64_t default_payload_ttl_ms_{0};
 
+  uint64_t force_delete_lease_wait_ms_{5'000};
+
+  // Delete, with a caller-chosen deadline for the force wait, so ExpireStale
+  // can give a whole batch one deadline instead of one each.
+  void DeleteUntil(const payload::manager::v1::PayloadID& id, bool force, std::chrono::steady_clock::time_point deadline);
+
  public:
   // Wired by the factory once the configured tier limits are known.
   void SetPressureState(std::shared_ptr<payload::tiering::PressureState> state) {
     pressure_state_ = std::move(state);
+  }
+
+  // How long a force Delete waits for lease holders to release before
+  // deleting anyway. Settable for tests; 5 s in production.
+  void SetForceDeleteLeaseWaitMs(uint64_t wait_ms) {
+    force_delete_lease_wait_ms_ = wait_ms;
   }
 
   // Wired by the factory from RuntimeConfig.default_payload_ttl_ms.

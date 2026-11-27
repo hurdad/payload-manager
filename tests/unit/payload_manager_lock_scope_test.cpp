@@ -185,3 +185,34 @@ TEST(LockScope, ALeaseThatNeedsPromotionStillGetsTheFasterTier) {
 }
 
 } // namespace
+
+namespace {
+
+TEST(LockScope, ExpiryWaitsOnceForTheWholeBatchNotOncePerPayload) {
+  // Five expired payloads, each with a reader that never releases. Waiting
+  // per payload costs 5 x the lease wait; one shared deadline costs ~1 x.
+  constexpr int  kPayloads = 5;
+  constexpr auto kWait     = 400ms;
+  Fixture        f(/*gate_disk=*/false);
+  f.manager->SetForceDeleteLeaseWaitMs(kWait.count());
+
+  std::vector<PayloadID> ids;
+  for (int i = 0; i < kPayloads; ++i) {
+    const auto desc = f.manager->Allocate(64, TIER_RAM, /*ttl_ms=*/1);
+    f.manager->Commit(desc.payload_id());
+    (void)f.manager->AcquireReadLease(desc.payload_id(), TIER_UNSPECIFIED, 60'000); // never released
+    ids.push_back(desc.payload_id());
+  }
+  std::this_thread::sleep_for(20ms); // let the TTLs lapse
+
+  const auto start = std::chrono::steady_clock::now();
+  f.manager->ExpireStale();
+  const auto took = std::chrono::steady_clock::now() - start;
+
+  EXPECT_LT(took, kWait * 3) << "expiry waited per payload: " << std::chrono::duration_cast<std::chrono::milliseconds>(took).count() << " ms";
+  for (const auto& id : ids) {
+    EXPECT_THROW(f.manager->ResolveSnapshot(id), payload::util::NotFound);
+  }
+}
+
+} // namespace
