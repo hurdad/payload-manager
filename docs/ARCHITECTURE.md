@@ -102,7 +102,7 @@ speaks gRPC to the servers directly and never touches the gateway.
 - HTTP annotations (`google.api.http`) are defined inline in the proto files under `proto/payload/manager/services/v1/`.
 - Generated Go stubs live in `gateway/gen/go/`; regenerate with `make generate` (requires `buf` and local `protoc-gen-*` plugins).
 
-The gateway is stateless and can be restarted independently of the payload-manager. It requires read-only access to the disk payload storage path (`DISK_ROOT_PATH`) to serve downloads.
+The gateway is stateless and can be restarted independently of the payload-manager. It requires read-only access to the disk payload storage path (`DISK_ROOT_PATH`) and the server's IPC namespace (for RAM segments under `SHM_ROOT_PATH`) to serve downloads. Request bodies are capped at `MAX_BODY_BYTES` (8 MiB by default) and must arrive within 30 s.
 
 ### API and runtime boundary
 

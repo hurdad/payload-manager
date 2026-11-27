@@ -44,6 +44,7 @@ func main() {
 	httpAddr := flag.String("http-addr", envOr("HTTP_ADDR", ":8080"), "HTTP listen address")
 	diskRootPath := flag.String("disk-root", envOr("DISK_ROOT_PATH", "/var/lib/payload-manager/payloads"), "Payload disk storage root path")
 	shmRootPath := flag.String("shm-root", envOr("SHM_ROOT_PATH", "/dev/shm"), "Where the server's RAM payload segments are visible (needs the server's IPC namespace)")
+	maxBodyBytes := flag.Int64("max-body-bytes", envInt64Or("MAX_BODY_BYTES", middleware.DefaultMaxBodyBytes), "Largest request body accepted, in bytes; 0 disables the limit")
 	corsOrigins := flag.String("cors-origins", envOr("CORS_ORIGINS", ""), "Comma-separated origins allowed to make cross-origin requests; empty disables CORS, '*' allows any")
 	healthcheck := flag.Bool("healthcheck", false, "Probe /healthz on -http-addr and exit; for container HEALTHCHECK")
 	grpcCA := flag.String("grpc-ca", envOr("GRPC_CA", ""), "PEM CA bundle for the payload-manager connection; empty means plaintext")
@@ -116,9 +117,18 @@ func main() {
 	} else {
 		log.Printf("CORS enabled for %v", origins)
 	}
-	handler := middleware.WithUUIDPathRewrite(middleware.WithCORS(rootMux, origins))
+	handler := middleware.WithUUIDPathRewrite(middleware.WithCORS(middleware.WithBodyLimit(rootMux, *maxBodyBytes), origins))
 
-	srv := &http.Server{Addr: *httpAddr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	// ReadTimeout bounds reading the whole request, body included, so a client
+	// trickling a body cannot hold a connection open indefinitely. There is
+	// deliberately no WriteTimeout: downloads stream for as long as they take.
+	srv := &http.Server{
+		Addr:              *httpAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 
 	// Stop accepting, then let in-flight requests finish. Payload downloads
 	// stream straight off disk and can run for minutes; ListenAndServe alone
@@ -248,6 +258,20 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// envInt64Or is envOr for a number; an unparsable value is a startup error
+// rather than a silent fallback to the default.
+func envInt64Or(key string, fallback int64) int64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		log.Fatalf("%s=%q is not an integer", key, v)
+	}
+	return n
 }
 
 type acquireLeaseResponse struct {
