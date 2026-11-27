@@ -33,7 +33,8 @@ from payload_manager_client import (
 
 import pyarrow as pa
 from payload.manager.core.v1 import id_pb2, placement_pb2, policy_pb2, types_pb2
-from payload.manager.runtime.v1 import lease_pb2, lifecycle_pb2
+from payload.manager.runtime.v1 import lease_pb2, lifecycle_pb2, stream_pb2
+from payload.manager.admin.v1 import stats_pb2
 
 
 # ---------------------------------------------------------------------------
@@ -860,3 +861,64 @@ class TestLabels(unittest.TestCase):
         self.assertEqual(req.id.value, pid.value)
         self.assertEqual(dict(req.set), {"stage": "decoded"})
         self.assertEqual(list(req.remove), ["run"])
+
+
+# ---------------------------------------------------------------------------
+# rpc_timeout
+# ---------------------------------------------------------------------------
+
+class TestRpcTimeout(unittest.TestCase):
+    def _client(self, **kw):
+        client = PayloadClient(MagicMock(), **kw)
+        client._catalog_stub = MagicMock()
+        client._data_stub = MagicMock()
+        client._admin_stub = MagicMock()
+        client._stream_stub = MagicMock()
+        return client
+
+    def test_default_is_no_deadline(self):
+        client = self._client()
+        client.Stats(stats_pb2.StatsRequest())
+        self.assertIsNone(client._admin_stub.Stats.call_args.kwargs["timeout"])
+
+    def test_zero_means_no_deadline_as_in_cpp(self):
+        client = self._client(rpc_timeout=0)
+        client.ListPayloads(lifecycle_pb2.ListPayloadsRequest())
+        self.assertIsNone(client._catalog_stub.ListPayloads.call_args.kwargs["timeout"])
+
+    def test_every_unary_call_gets_the_deadline(self):
+        client = self._client(rpc_timeout=2.5)
+        calls = [
+            (client.Stats, stats_pb2.StatsRequest(), client._admin_stub.Stats),
+            (client.ListPayloads, lifecycle_pb2.ListPayloadsRequest(), client._catalog_stub.ListPayloads),
+            (client.ResolveSnapshot, lease_pb2.ResolveSnapshotRequest(), client._data_stub.ResolveSnapshot),
+            (client.Append, stream_pb2.AppendRequest(), client._stream_stub.Append),
+            (client.UpdatePayloadLabels, lifecycle_pb2.UpdatePayloadLabelsRequest(), client._catalog_stub.UpdatePayloadLabels),
+        ]
+        for method, req, stub in calls:
+            method(req)
+            self.assertEqual(stub.call_args.kwargs["timeout"], 2.5, method.__name__)
+
+    def test_convenience_helpers_carry_it_too(self):
+        client = self._client(rpc_timeout=1)
+        client._catalog_stub.ListPayloads.return_value = lifecycle_pb2.ListPayloadsResponse()
+        client.ListAllPayloads()
+        self.assertEqual(client._catalog_stub.ListPayloads.call_args.kwargs["timeout"], 1.0)
+
+    def test_subscribe_does_not_inherit_the_unary_deadline(self):
+        client = self._client(rpc_timeout=1)
+        client.Subscribe(stream_pb2.SubscribeRequest())
+        self.assertIsNone(client._stream_stub.Subscribe.call_args.kwargs["timeout"])
+        client.Subscribe(stream_pb2.SubscribeRequest(), timeout=30)
+        self.assertEqual(client._stream_stub.Subscribe.call_args.kwargs["timeout"], 30.0)
+
+    def test_negative_is_refused(self):
+        with self.assertRaises(ValueError):
+            self._client(rpc_timeout=-1)
+
+    def test_ring_clients_take_it(self):
+        from payload_manager_client import RingProducer
+        producer = RingProducer(MagicMock(), rpc_timeout=3)
+        producer._stub = MagicMock()
+        producer._commit("r", 0, 1, 8)
+        self.assertEqual(producer._stub.CommitRingSlot.call_args.kwargs["timeout"], 3.0)

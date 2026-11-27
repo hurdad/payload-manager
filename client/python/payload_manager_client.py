@@ -172,11 +172,16 @@ class ReadablePayload:
 class PayloadClient:
     """Thin Python mirror of the C++ client behavior."""
 
-    def __init__(self, channel: grpc.Channel, object_fs=None):
+    def __init__(self, channel: grpc.Channel, object_fs=None, rpc_timeout: Optional[float] = None):
         """Construct a client.
 
         Args:
             channel: gRPC channel connected to the payload manager.
+            rpc_timeout: Deadline in seconds for each unary call; ``None`` or
+                ``0`` (the default) means none, as with the C++ client's
+                ``rpc_timeout``. Without one a hung server blocks the caller
+                forever. ``Subscribe`` is a long-lived stream and takes its own
+                ``timeout`` instead.
             object_fs: Optional pre-configured ``pyarrow.fs.FileSystem`` for
                 object-tier uploads.  Supply this to use custom S3/GCS credentials,
                 endpoint overrides (e.g. MinIO), or any Arrow-supported filesystem
@@ -189,6 +194,7 @@ class PayloadClient:
         self._data_stub = payload_data_service_pb2_grpc.PayloadDataServiceStub(channel)
         self._admin_stub = payload_admin_service_pb2_grpc.PayloadAdminServiceStub(channel)
         self._stream_stub = payload_stream_service_pb2_grpc.PayloadStreamServiceStub(channel)
+        self._rpc_timeout = _deadline(rpc_timeout)
         self._object_fs = object_fs  # Optional pyarrow.fs.FileSystem for object-tier uploads
         self._pending_object_uploads: dict[str, _PendingObjectUpload] = {}
         self._pending_uploads_lock = threading.Lock()
@@ -197,99 +203,103 @@ class PayloadClient:
     def AllocatePayload(
         self, request: lifecycle_pb2.AllocatePayloadRequest
     ) -> lifecycle_pb2.AllocatePayloadResponse:
-        return self._catalog_stub.AllocatePayload(request, metadata=_trace_metadata())
+        return self._catalog_stub.AllocatePayload(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def CommitPayloadRpc(
         self, request: lifecycle_pb2.CommitPayloadRequest
     ) -> lifecycle_pb2.CommitPayloadResponse:
-        return self._catalog_stub.CommitPayload(request, metadata=_trace_metadata())
+        return self._catalog_stub.CommitPayload(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def Delete(self, request: lifecycle_pb2.DeleteRequest) -> empty_pb2.Empty:
-        return self._catalog_stub.Delete(request, metadata=_trace_metadata())
+        return self._catalog_stub.Delete(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def Promote(self, request: tiering_pb2.PromoteRequest) -> tiering_pb2.PromoteResponse:
-        return self._catalog_stub.Promote(request, metadata=_trace_metadata())
+        return self._catalog_stub.Promote(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def Spill(self, request: tiering_pb2.SpillRequest) -> tiering_pb2.SpillResponse:
-        return self._catalog_stub.Spill(request, metadata=_trace_metadata())
+        return self._catalog_stub.Spill(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def Prefetch(self, request: tiering_pb2.PrefetchRequest) -> empty_pb2.Empty:
-        return self._catalog_stub.Prefetch(request, metadata=_trace_metadata())
+        return self._catalog_stub.Prefetch(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def Pin(self, request: tiering_pb2.PinRequest) -> empty_pb2.Empty:
-        return self._catalog_stub.Pin(request, metadata=_trace_metadata())
+        return self._catalog_stub.Pin(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def Unpin(self, request: tiering_pb2.UnpinRequest) -> empty_pb2.Empty:
-        return self._catalog_stub.Unpin(request, metadata=_trace_metadata())
+        return self._catalog_stub.Unpin(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def AddLineage(self, request: lineage_pb2.AddLineageRequest) -> empty_pb2.Empty:
-        return self._catalog_stub.AddLineage(request, metadata=_trace_metadata())
+        return self._catalog_stub.AddLineage(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def GetLineage(self, request: lineage_pb2.GetLineageRequest) -> lineage_pb2.GetLineageResponse:
-        return self._catalog_stub.GetLineage(request, metadata=_trace_metadata())
+        return self._catalog_stub.GetLineage(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def UpdatePayloadMetadata(
         self,
         request: catalog_pb2.UpdatePayloadMetadataRequest,
     ) -> catalog_pb2.UpdatePayloadMetadataResponse:
-        return self._catalog_stub.UpdatePayloadMetadata(request, metadata=_trace_metadata())
+        return self._catalog_stub.UpdatePayloadMetadata(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def AppendPayloadMetadataEvent(
         self,
         request: catalog_pb2.AppendPayloadMetadataEventRequest,
     ) -> catalog_pb2.AppendPayloadMetadataEventResponse:
-        return self._catalog_stub.AppendPayloadMetadataEvent(request, metadata=_trace_metadata())
+        return self._catalog_stub.AppendPayloadMetadataEvent(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def ListPayloads(
         self, request: lifecycle_pb2.ListPayloadsRequest
     ) -> lifecycle_pb2.ListPayloadsResponse:
-        return self._catalog_stub.ListPayloads(request, metadata=_trace_metadata())
+        return self._catalog_stub.ListPayloads(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def UpdatePayloadLabels(
         self, request: lifecycle_pb2.UpdatePayloadLabelsRequest
     ) -> lifecycle_pb2.UpdatePayloadLabelsResponse:
-        return self._catalog_stub.UpdatePayloadLabels(request, metadata=_trace_metadata())
+        return self._catalog_stub.UpdatePayloadLabels(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     # Data service --------------------------------------------------------
     def ResolveSnapshot(self, request: lease_pb2.ResolveSnapshotRequest) -> lease_pb2.ResolveSnapshotResponse:
-        return self._data_stub.ResolveSnapshot(request, metadata=_trace_metadata())
+        return self._data_stub.ResolveSnapshot(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def AcquireReadLease(
         self, request: lease_pb2.AcquireReadLeaseRequest
     ) -> lease_pb2.AcquireReadLeaseResponse:
-        return self._data_stub.AcquireReadLease(request, metadata=_trace_metadata())
+        return self._data_stub.AcquireReadLease(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def ReleaseLease(self, request: lease_pb2.ReleaseLeaseRequest) -> empty_pb2.Empty:
-        return self._data_stub.ReleaseLease(request, metadata=_trace_metadata())
+        return self._data_stub.ReleaseLease(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     # Admin service -------------------------------------------------------
     def Stats(self, request: stats_pb2.StatsRequest) -> stats_pb2.StatsResponse:
-        return self._admin_stub.Stats(request, metadata=_trace_metadata())
+        return self._admin_stub.Stats(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     # Stream service ------------------------------------------------------
     def CreateStream(self, request: stream_pb2.CreateStreamRequest) -> empty_pb2.Empty:
-        return self._stream_stub.CreateStream(request, metadata=_trace_metadata())
+        return self._stream_stub.CreateStream(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def DeleteStream(self, request: stream_pb2.DeleteStreamRequest) -> empty_pb2.Empty:
-        return self._stream_stub.DeleteStream(request, metadata=_trace_metadata())
+        return self._stream_stub.DeleteStream(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def Append(self, request: stream_pb2.AppendRequest) -> stream_pb2.AppendResponse:
-        return self._stream_stub.Append(request, metadata=_trace_metadata())
+        return self._stream_stub.Append(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def Read(self, request: stream_pb2.ReadRequest) -> stream_pb2.ReadResponse:
-        return self._stream_stub.Read(request, metadata=_trace_metadata())
+        return self._stream_stub.Read(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
-    def Subscribe(self, request: stream_pb2.SubscribeRequest) -> Iterator[stream_pb2.SubscribeResponse]:
-        return self._stream_stub.Subscribe(request, metadata=_trace_metadata())
+    def Subscribe(
+        self, request: stream_pb2.SubscribeRequest, timeout: Optional[float] = None
+    ) -> Iterator[stream_pb2.SubscribeResponse]:
+        # Not rpc_timeout: a deadline on a subscription ends it, so a client
+        # configured for short unary deadlines would lose its streams.
+        return self._stream_stub.Subscribe(request, metadata=_trace_metadata(), timeout=_deadline(timeout))
 
     def Commit(self, request: stream_pb2.CommitRequest) -> empty_pb2.Empty:
-        return self._stream_stub.Commit(request, metadata=_trace_metadata())
+        return self._stream_stub.Commit(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def GetCommitted(self, request: stream_pb2.GetCommittedRequest) -> stream_pb2.GetCommittedResponse:
-        return self._stream_stub.GetCommitted(request, metadata=_trace_metadata())
+        return self._stream_stub.GetCommitted(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def GetRange(self, request: stream_pb2.GetRangeRequest) -> stream_pb2.GetRangeResponse:
-        return self._stream_stub.GetRange(request, metadata=_trace_metadata())
+        return self._stream_stub.GetRange(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     # Convenience methods -------------------------------------------------
     def ListAllPayloads(
@@ -394,7 +404,7 @@ class PayloadClient:
             req = lifecycle_pb2.ImportPayloadRequest(size_bytes=len(entry.buffer))
             req.id.CopyFrom(validated_id)
             try:
-                self._catalog_stub.ImportPayload(req, metadata=_trace_metadata())
+                self._catalog_stub.ImportPayload(req, metadata=_trace_metadata(), timeout=self._rpc_timeout)
             except Exception:
                 self._best_effort_delete_object(entry.upload_path)
                 raise
@@ -677,6 +687,15 @@ def _ReadObjectBuffer(descriptor: placement_pb2.PayloadDescriptor) -> pa.Buffer:
         return f.read_buffer(length)
 
 
+def _deadline(seconds: Optional[float]) -> Optional[float]:
+    """grpc's timeout: None means no deadline. 0 means none too, as in C++."""
+    if seconds is None or seconds == 0:
+        return None
+    if seconds < 0:
+        raise ValueError(f"rpc_timeout must be >= 0 seconds, got {seconds}")
+    return float(seconds)
+
+
 def _trace_metadata() -> list[tuple[str, str]]:
     """Return gRPC metadata carrying the active W3C Trace Context, if available.
 
@@ -825,8 +844,9 @@ class RingLease:
 class _RingMapper:
     """Shared MapRing + per-slot mmap cache."""
 
-    def __init__(self, channel: grpc.Channel, writable: bool):
+    def __init__(self, channel: grpc.Channel, writable: bool, rpc_timeout: Optional[float] = None):
         self._stub = payload_ring_service_pb2_grpc.PayloadRingServiceStub(channel)
+        self._rpc_timeout = _deadline(rpc_timeout)
         self._writable = writable
         self._lock = threading.Lock()
         self._rings: dict[str, list[memoryview]] = {}
@@ -838,7 +858,7 @@ class _RingMapper:
             if ring_id in self._rings:
                 return True
         try:
-            resp = self._stub.MapRing(ring_pb2.MapRingRequest(ring_id=ring_id), metadata=_trace_metadata())
+            resp = self._stub.MapRing(ring_pb2.MapRingRequest(ring_id=ring_id), metadata=_trace_metadata(), timeout=self._rpc_timeout)
         except grpc.RpcError:
             return False
 
@@ -906,8 +926,8 @@ class _RingMapper:
 class RingProducer(_RingMapper):
     """Write side of the ring tier.  Maps each ring once and reuses it."""
 
-    def __init__(self, channel: grpc.Channel):
-        super().__init__(channel, writable=True)
+    def __init__(self, channel: grpc.Channel, rpc_timeout: Optional[float] = None):
+        super().__init__(channel, writable=True, rpc_timeout=rpc_timeout)
 
     def acquire(self, ring_id: str) -> Optional[RingSlot]:
         """Acquire a slot, mapping the ring on first use.
@@ -919,7 +939,7 @@ class RingProducer(_RingMapper):
         if not self.ensure_mapped(ring_id):
             return None
         try:
-            resp = self._stub.AcquireRingSlot(ring_pb2.AcquireRingSlotRequest(ring_id=ring_id), metadata=_trace_metadata())
+            resp = self._stub.AcquireRingSlot(ring_pb2.AcquireRingSlotRequest(ring_id=ring_id), metadata=_trace_metadata(), timeout=self._rpc_timeout)
         except grpc.RpcError:
             return None
 
@@ -939,14 +959,15 @@ class RingProducer(_RingMapper):
         self._stub.CommitRingSlot(
             ring_pb2.CommitRingSlotRequest(ring_id=ring_id, slot_idx=slot_idx, generation=generation, size_bytes=size_bytes),
             metadata=_trace_metadata(),
+            timeout=self._rpc_timeout,
         )
 
 
 class RingConsumer(_RingMapper):
     """Read side of the ring tier.  Maps each ring once and reuses it."""
 
-    def __init__(self, channel: grpc.Channel):
-        super().__init__(channel, writable=False)
+    def __init__(self, channel: grpc.Channel, rpc_timeout: Optional[float] = None):
+        super().__init__(channel, writable=False, rpc_timeout=rpc_timeout)
 
     def lease(self, ref: ring_slot_pb2.RingSlotRef) -> Optional[RingLease]:
         """Lease the slot named by ``ref`` and return a view of its bytes.
@@ -965,6 +986,7 @@ class RingConsumer(_RingMapper):
             resp = self._stub.LeaseRingSlot(
                 ring_pb2.LeaseRingSlotRequest(ring_id=ref.ring_id, slot_idx=ref.slot_idx, generation=ref.generation),
                 metadata=_trace_metadata(),
+                timeout=self._rpc_timeout,
             )
         except grpc.RpcError:
             return None
@@ -973,4 +995,4 @@ class RingConsumer(_RingMapper):
         return RingLease(self, resp.lease_id, view[:size], size)
 
     def _release(self, lease_id: bytes) -> None:
-        self._stub.ReleaseRingSlot(ring_pb2.ReleaseRingSlotRequest(lease_id=lease_id), metadata=_trace_metadata())
+        self._stub.ReleaseRingSlot(ring_pb2.ReleaseRingSlotRequest(lease_id=lease_id), metadata=_trace_metadata(), timeout=self._rpc_timeout)
