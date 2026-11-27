@@ -4,22 +4,25 @@
   Covers:
     - total_count reflects all matching records regardless of page size
     - next_page_token is absent on the last page, present otherwise
-    - offset navigation: page 0, page 1, last page
+    - cursor navigation: first page, next page, last page
+    - rows created in the same millisecond, and rows inserted between pages
     - tier_filter is applied before counting and paginating
     - page_size clamping: 0 → server default (50), >500 → 500
-    - invalid page_token falls back to offset 0
+    - a page_token the server did not issue is INVALID_ARGUMENT
 */
 
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <memory>
+#include <string>
 #include <unordered_set>
 
 #include "internal/db/memory/memory_repository.hpp"
 #include "internal/db/model/payload_record.hpp"
 #include "internal/service/catalog_service.hpp"
 #include "internal/service/service_context.hpp"
+#include "internal/util/errors.hpp"
 #include "internal/util/uuid.hpp"
 #include "payload/manager/v1.hpp"
 
@@ -115,11 +118,10 @@ TEST(ListPayloads, NextPageTokenAbsentOnLastPage) {
   InsertPayloads(ctx, 6);
 
   payload::service::CatalogService svc(ctx);
-  // First page: offset=0, size=4 → next_page_token="4"
-  const auto page1 = svc.ListPayloads(MakeReq(4));
+  const auto                       page1 = svc.ListPayloads(MakeReq(4));
   ASSERT_FALSE(page1.next_page_token().empty());
 
-  // Second page: offset=4, size=4 → only 2 rows remain → last page
+  // Only 2 rows remain → last page
   const auto page2 = svc.ListPayloads(MakeReq(4, page1.next_page_token()));
   EXPECT_EQ(page2.total_count(), 6);
   EXPECT_EQ(page2.payloads_size(), 2);
@@ -139,7 +141,7 @@ TEST(ListPayloads, ExactlyOnePageHasNoNextToken) {
 }
 
 // ---------------------------------------------------------------------------
-// Offset navigation
+// Cursor navigation
 // ---------------------------------------------------------------------------
 
 TEST(ListPayloads, PageTwoContainsCorrectRecords) {
@@ -257,23 +259,45 @@ TEST(ListPayloads, PageSizeAbove500ClampedTo500) {
 // Invalid / garbage page_token
 // ---------------------------------------------------------------------------
 
-TEST(ListPayloads, InvalidPageTokenFallsBackToFirstPage) {
+TEST(ListPayloads, PageTokenTheServerDidNotIssueIsInvalidArgument) {
   auto ctx = MakeCtx();
   InsertPayloads(ctx, 5);
-
   payload::service::CatalogService svc(ctx);
-  const auto                       resp = svc.ListPayloads(MakeReq(50, "not-a-number"));
-  // Should not throw; treats as offset=0
-  EXPECT_EQ(resp.total_count(), 5);
-  EXPECT_EQ(resp.payloads_size(), 5);
+  // These used to restart from the first page, so a client holding a corrupt
+  // token looped over page one forever. "4" is an old offset-style token.
+  for (const std::string token : {"not-a-number", "-10", "4", "c1:", "c1:12:", "c1:x:00000000-0000-0000-0000-000000000000", "c1:12:not-a-uuid",
+                                  "c1:12:00000000-0000-0000-0000-00000000000g", "c1:-1:00000000-0000-0000-0000-000000000000"}) {
+    EXPECT_THROW(svc.ListPayloads(MakeReq(50, token)), payload::util::InvalidArgument) << token;
+  }
 }
 
-TEST(ListPayloads, NegativePageTokenFallsBackToFirstPage) {
+// Payloads created in the same millisecond, and payloads created between
+// page requests, neither skip nor repeat: offset paging did both.
+TEST(ListPayloads, CursorSurvivesTiesAndInsertsBetweenPages) {
   auto ctx = MakeCtx();
-  InsertPayloads(ctx, 5);
-
+  {
+    auto tx = ctx.repository->Begin();
+    for (int i = 0; i < 7; ++i) {
+      payload::db::model::PayloadRecord r;
+      r.id            = payload::util::GenerateUUID();
+      r.tier          = TIER_RAM;
+      r.state         = PAYLOAD_STATE_ACTIVE;
+      r.version       = 1;
+      r.created_at_ms = 1'000; // all tied
+      ctx.repository->InsertPayload(*tx, r);
+    }
+    tx->Commit();
+  }
   payload::service::CatalogService svc(ctx);
-  const auto                       resp = svc.ListPayloads(MakeReq(50, "-10"));
-  EXPECT_EQ(resp.total_count(), 5);
-  EXPECT_EQ(resp.payloads_size(), 5);
+  std::unordered_set<std::string>  seen;
+  std::string                      token;
+  int                              pages = 0;
+  do {
+    const auto page = svc.ListPayloads(MakeReq(3, token));
+    for (const auto& p : page.payloads()) EXPECT_TRUE(seen.insert(p.id().value()).second) << "repeated on page " << pages;
+    token = page.next_page_token();
+    if (pages++ == 0) InsertPayloads(ctx, 2); // newer than everything listed so far
+  } while (!token.empty());
+  EXPECT_EQ(seen.size(), 7u) << "every tied payload exactly once; the two newer ones come before the cursor";
+  EXPECT_EQ(pages, 3);
 }

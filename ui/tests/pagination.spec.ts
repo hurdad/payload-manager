@@ -7,6 +7,9 @@
  *  2. "Payloads pagination UI" — component-level: mock the API with page.route()
  *     so the entire pagination state machine (buttons, count line, page token
  *     passing) is exercised without a real backend.
+ *
+ *  Tokens are opaque cursors on the server, so the mocks use non-numeric
+ *  ones: the UI must count rows itself rather than read an offset from them.
  */
 
 import { test, expect } from '@playwright/test';
@@ -76,7 +79,7 @@ test.describe('api.js listPayloads', () => {
       const token = url.searchParams.get('pageToken') ?? '';
       urls.push(url.search);
       if (token === '') {
-        route.fulfill({ json: makePageResponse({ count: 3, total: 6, nextPageToken: '3' }) });
+        route.fulfill({ json: makePageResponse({ count: 3, total: 6, nextPageToken: 'cur-a' }) });
       } else {
         route.fulfill({ json: makePageResponse({ count: 3, total: 6 }) });
       }
@@ -87,8 +90,8 @@ test.describe('api.js listPayloads', () => {
     await page.locator('button.page-btn', { hasText: 'Next' }).click();
     await page.waitForSelector('table tbody tr.payload-row');
 
-    // Second request must include pageToken=3
-    const nextReqUrl = urls.find((u) => u.includes('pageToken=3'));
+    // Second request must pass the cursor back unchanged
+    const nextReqUrl = urls.find((u) => u.includes('pageToken=cur-a'));
     expect(nextReqUrl).toBeTruthy();
   });
 
@@ -145,7 +148,7 @@ test.describe('Payloads pagination UI', () => {
 
   test('Next button enabled when next_page_token present', async ({ page }) => {
     await page.route('/v1/payloads**', (route) =>
-      route.fulfill({ json: makePageResponse({ count: 3, total: 7, nextPageToken: '3' }) })
+      route.fulfill({ json: makePageResponse({ count: 3, total: 7, nextPageToken: 'cur-a' }) })
     );
 
     await page.goto('/');
@@ -160,7 +163,7 @@ test.describe('Payloads pagination UI', () => {
     await page.route('/v1/payloads**', (route) => {
       call++;
       if (call === 1) {
-        route.fulfill({ json: makePageResponse({ count: 3, total: 6, nextPageToken: '3' }) });
+        route.fulfill({ json: makePageResponse({ count: 3, total: 6, nextPageToken: 'cur-a' }) });
       } else {
         route.fulfill({ json: makePageResponse({ count: 3, total: 6 }) });
       }
@@ -180,7 +183,7 @@ test.describe('Payloads pagination UI', () => {
     await page.route('/v1/payloads**', (route) => {
       call++;
       if (call % 2 === 1) {
-        route.fulfill({ json: makePageResponse({ count: 3, total: 6, nextPageToken: '3' }) });
+        route.fulfill({ json: makePageResponse({ count: 3, total: 6, nextPageToken: 'cur-a' }) });
       } else {
         route.fulfill({ json: makePageResponse({ count: 3, total: 6 }) });
       }
@@ -199,7 +202,7 @@ test.describe('Payloads pagination UI', () => {
 
   test('count line shows X–Y of Z format', async ({ page }) => {
     await page.route('/v1/payloads**', (route) =>
-      route.fulfill({ json: makePageResponse({ count: 5, total: 12, nextPageToken: '5' }) })
+      route.fulfill({ json: makePageResponse({ count: 5, total: 12, nextPageToken: 'cur-a' }) })
     );
 
     await page.goto('/');
@@ -214,9 +217,9 @@ test.describe('Payloads pagination UI', () => {
     await page.route('/v1/payloads**', (route) => {
       call++;
       if (call === 1) {
-        route.fulfill({ json: makePageResponse({ count: 5, total: 12, nextPageToken: '5' }) });
+        route.fulfill({ json: makePageResponse({ count: 5, total: 12, nextPageToken: 'cur-a' }) });
       } else {
-        route.fulfill({ json: makePageResponse({ count: 5, total: 12, nextPageToken: '10' }) });
+        route.fulfill({ json: makePageResponse({ count: 5, total: 12, nextPageToken: 'cur-b' }) });
       }
     });
 
@@ -247,7 +250,7 @@ test.describe('Payloads pagination UI', () => {
       const url = new URL(route.request().url());
       tokens.push(url.searchParams.get('pageToken') ?? '');
       if (tokens.length === 1) {
-        route.fulfill({ json: makePageResponse({ count: 3, total: 9, nextPageToken: '3' }) });
+        route.fulfill({ json: makePageResponse({ count: 3, total: 9, nextPageToken: 'cur-a' }) });
       } else {
         route.fulfill({ json: makePageResponse({ count: 3, total: 9 }) });
       }

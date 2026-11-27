@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <tuple>
 
 #include "internal/util/uuid.hpp"
 #include "memory_tx.hpp"
@@ -58,27 +59,21 @@ std::optional<model::PayloadRecord> MemoryRepository::GetPayload(Transaction& t,
   return it->second;
 }
 
-std::vector<model::PayloadRecord> MemoryRepository::ListPayloads(Transaction& t, payload::manager::v1::Tier tier_filter, int32_t limit,
-                                                                 int32_t offset) {
+std::vector<model::PayloadRecord> MemoryRepository::ListPayloads(Transaction& t, const PayloadListQuery& q) {
   const auto&                       s = TX(t).View();
   std::vector<model::PayloadRecord> records;
   records.reserve(s.payloads.size());
+  const auto key = [](const auto& created, const auto& id) { return std::tie(created, id); };
   for (const auto& [_, record] : s.payloads) {
-    if (tier_filter != payload::manager::v1::TIER_UNSPECIFIED && record.tier != tier_filter) {
-      continue;
-    }
+    if (q.tier != payload::manager::v1::TIER_UNSPECIFIED && record.tier != q.tier) continue;
+    if (q.after && !(key(record.created_at_ms, record.id) < key(q.after->created_at_ms, q.after->id))) continue;
     records.push_back(record);
   }
-  // Sort newest first for stable ordering.
-  std::sort(records.begin(), records.end(), [](const auto& a, const auto& b) { return a.created_at_ms > b.created_at_ms; });
-  // Apply offset/limit, as Postgres does. An offset at or past the end is an
-  // empty page: this used to reset it to 0 and return the first page, so a
-  // client paging to the end looped back to the start. The arithmetic is in
-  // size_t, because start + limit overflowed int32 for a limit near INT32_MAX.
-  const size_t total = records.size();
-  const size_t start = std::min(static_cast<size_t>(std::max<int32_t>(offset, 0)), total);
-  const size_t count = (limit > 0) ? std::min(static_cast<size_t>(limit), total - start) : total - start;
-  return {records.begin() + static_cast<std::ptrdiff_t>(start), records.begin() + static_cast<std::ptrdiff_t>(start + count)};
+  // Newest first, id breaking ties, exactly as Postgres orders them: UUIDs
+  // compare bytewise there and as std::array here.
+  std::sort(records.begin(), records.end(), [&](const auto& a, const auto& b) { return key(a.created_at_ms, a.id) > key(b.created_at_ms, b.id); });
+  if (q.limit > 0 && records.size() > static_cast<size_t>(q.limit)) records.resize(static_cast<size_t>(q.limit));
+  return records;
 }
 
 int32_t MemoryRepository::CountPayloads(Transaction& t, payload::manager::v1::Tier tier_filter) {

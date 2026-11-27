@@ -1,8 +1,11 @@
 #include "catalog_service.hpp"
 
+#include <charconv>
 #include <chrono>
+#include <optional>
 #include <queue>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_set>
 
 #include "internal/core/payload_manager.hpp"
@@ -28,6 +31,35 @@ namespace payload::service {
 using namespace payload::manager::v1;
 
 namespace {
+
+// ListPayloads page tokens: "c1:<created_at_ms>:<uuid>", the last row of the
+// page. Opaque to clients; the prefix versions the format.
+constexpr std::string_view kPageTokenPrefix = "c1:";
+
+std::string EncodePageToken(const payload::db::PayloadListCursor& c) {
+  return std::string(kPageTokenPrefix) + std::to_string(c.created_at_ms) + ":" + payload::util::ToString(c.id);
+}
+
+std::optional<payload::db::PayloadListCursor> DecodePageToken(std::string_view token) {
+  if (!token.starts_with(kPageTokenPrefix)) return std::nullopt;
+  token.remove_prefix(kPageTokenPrefix.size());
+  const auto colon = token.find(':');
+  if (colon == std::string_view::npos || colon == 0) return std::nullopt;
+  payload::db::PayloadListCursor c;
+  const auto                     ms = token.substr(0, colon);
+  const auto [end, ec]              = std::from_chars(ms.data(), ms.data() + ms.size(), c.created_at_ms);
+  if (ec != std::errc{} || end != ms.data() + ms.size()) return std::nullopt;
+  const auto id = token.substr(colon + 1);
+  if (id.size() != 36) return std::nullopt;
+  try {
+    c.id = payload::util::FromString(std::string(id));
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+  // FromString is lenient about what it skips; only a canonical id is ours.
+  if (payload::util::ToString(c.id) != id) return std::nullopt;
+  return c;
+}
 
 void ThrowIfDbError(const payload::db::Result& result, const std::string& context) {
   if (result) {
@@ -304,29 +336,31 @@ ListPayloadsResponse CatalogService::ListPayloads(const ListPayloadsRequest& req
     // Clamp page_size: 0 → server default (50); hard max 500.
     const int32_t page_size = (req.page_size() <= 0) ? 50 : std::min(req.page_size(), 500);
 
-    // Decode opaque offset token (decimal string).
-    int32_t offset = 0;
+    payload::db::PayloadListQuery query;
+    query.tier = req.tier_filter();
     if (!req.page_token().empty()) {
-      try {
-        offset = std::stoi(req.page_token());
-      } catch (...) {
-        offset = 0;
+      query.after = DecodePageToken(req.page_token());
+      if (!query.after) {
+        // Restarting from the first page instead left a client holding a
+        // corrupt token looping over page one forever.
+        throw payload::util::InvalidArgument("list payloads: page_token was not issued by this server");
       }
-      if (offset < 0) offset = 0;
     }
+    // One row past the page says whether there is a next one.
+    query.limit = page_size + 1;
 
     ListPayloadsResponse resp;
 
     auto       tx      = ctx_.repository->Begin();
     const auto total   = ctx_.repository->CountPayloads(*tx, req.tier_filter());
-    auto       records = ctx_.repository->ListPayloads(*tx, req.tier_filter(), page_size, offset);
+    auto       records = ctx_.repository->ListPayloads(*tx, query);
     tx->Commit();
 
     resp.set_total_count(total);
 
-    // Emit next page token only when there are more rows.
-    if (offset + page_size < total) {
-      resp.set_next_page_token(std::to_string(offset + page_size));
+    if (records.size() > static_cast<size_t>(page_size)) {
+      records.resize(static_cast<size_t>(page_size));
+      resp.set_next_page_token(EncodePageToken({records.back().created_at_ms, records.back().id}));
     }
 
     for (const auto& r : records) {

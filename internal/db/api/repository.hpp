@@ -17,6 +17,21 @@
 
 namespace payload::db {
 
+// A position in the payload listing, which is ordered newest first:
+// created_at_ms descending, then id descending, so no two rows tie.
+struct PayloadListCursor {
+  uint64_t            created_at_ms = 0;
+  payload::util::UUID id{};
+};
+
+struct PayloadListQuery {
+  payload::manager::v1::Tier tier  = payload::manager::v1::TIER_UNSPECIFIED; // UNSPECIFIED = every tier
+  int32_t                    limit = 0;                                      // 0 = no limit
+  // Return only rows after this one in listing order (exclusive). Unlike an
+  // offset, rows inserted or deleted earlier in the order do not shift it.
+  std::optional<PayloadListCursor> after;
+};
+
 /*
   Repository abstraction.
 
@@ -51,9 +66,8 @@ class Repository {
 
   virtual std::optional<model::PayloadRecord> GetPayload(Transaction&, const payload::util::UUID& id) = 0;
 
-  virtual std::vector<model::PayloadRecord> ListPayloads(Transaction&,
-                                                         payload::manager::v1::Tier tier_filter = payload::manager::v1::TIER_UNSPECIFIED,
-                                                         int32_t limit = 0, int32_t offset = 0) = 0;
+  // Payloads in listing order (see PayloadListCursor) matching the query.
+  virtual std::vector<model::PayloadRecord> ListPayloads(Transaction&, const PayloadListQuery& query = {}) = 0;
 
   // Returns total count matching tier_filter (ignores pagination).
   virtual int32_t CountPayloads(Transaction&, payload::manager::v1::Tier tier_filter = payload::manager::v1::TIER_UNSPECIFIED) = 0;

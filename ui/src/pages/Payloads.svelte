@@ -13,7 +13,7 @@
   // Pagination
   let pageToken = '';       // current page cursor
   let nextPageToken = '';   // cursor for the next page (empty = last page)
-  let pageHistory = [];     // stack of previous cursors for "Prev"
+  let pageHistory = [];     // stack of {token, offset} of previous pages for "Prev"
   let totalCount = 0;       // total matching filter
 
   // Detail panel
@@ -99,31 +99,32 @@
     }
   }
 
+  // The catalog's page_token is an opaque cursor (the last row of the
+  // previous page), so the row offset shown as "51–100 of N" is tracked here:
+  // each page starts where the one before it ended, counting the rows that
+  // page actually held rather than assuming every page was full.
+  let pageOffset = 0;
+
   function goNextPage() {
-    pageHistory = [...pageHistory, pageToken];
+    pageHistory = [...pageHistory, { token: pageToken, offset: pageOffset }];
+    pageOffset += payloads.length;
     pageToken = nextPageToken;
     refresh();
   }
 
   function goPrevPage() {
-    pageToken = pageHistory[pageHistory.length - 1];
+    const prev = pageHistory[pageHistory.length - 1];
+    pageToken = prev.token;
+    pageOffset = prev.offset;
     pageHistory = pageHistory.slice(0, -1);
     refresh();
   }
-
-  // The catalog's page_token is a row offset as a decimal string
-  // (internal/service/catalog_service.cpp decodes it with stoi and emits
-  // offset + page_size), and pageToken always holds the token of the page
-  // currently on screen. Use it directly rather than inferring the offset from
-  // pageHistory.length * 50: that assumed every prior page was exactly full
-  // and duplicated the page size, so it drifted from the server's own count
-  // the moment a page was short.
-  $: pageOffset = Number(pageToken) || 0;
 
   function resetPagination() {
     pageToken = '';
     nextPageToken = '';
     pageHistory = [];
+    pageOffset = 0;
   }
 
   onMount(() => { refresh(); interval = setInterval(refresh, 5000); });

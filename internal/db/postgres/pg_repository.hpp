@@ -15,8 +15,7 @@ class PgRepository final : public db::Repository {
 
   Result                              InsertPayload(Transaction&, const model::PayloadRecord&) override;
   std::optional<model::PayloadRecord> GetPayload(Transaction&, const payload::util::UUID&) override;
-  std::vector<model::PayloadRecord>   ListPayloads(Transaction&, payload::manager::v1::Tier tier_filter = payload::manager::v1::TIER_UNSPECIFIED,
-                                                   int32_t limit = 0, int32_t offset = 0) override;
+  std::vector<model::PayloadRecord>   ListPayloads(Transaction&, const PayloadListQuery& query = {}) override;
   int32_t CountPayloads(Transaction&, payload::manager::v1::Tier tier_filter = payload::manager::v1::TIER_UNSPECIFIED) override;
   Result  UpdatePayload(Transaction&, const model::PayloadRecord&) override;
   Result  DeletePayload(Transaction&, const payload::util::UUID&) override;

@@ -94,25 +94,31 @@ std::optional<model::PayloadRecord> PgRepository::GetPayload(Transaction& t, con
   }
 }
 
-std::vector<model::PayloadRecord> PgRepository::ListPayloads(Transaction& t, payload::manager::v1::Tier tier_filter, int32_t limit, int32_t offset) {
+std::vector<model::PayloadRecord> PgRepository::ListPayloads(Transaction& t, const PayloadListQuery& q) {
   try {
-    pqxx::result  res;
-    const int64_t effective_limit  = (limit > 0) ? limit : std::numeric_limits<int64_t>::max();
-    const int32_t effective_offset = (offset > 0) ? offset : 0;
-
-    if (tier_filter != payload::manager::v1::TIER_UNSPECIFIED) {
-      res = TX(t).Work().exec(
-          "SELECT "
-          "id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,spill_target,created_at_ms,min_residency_tier,require_durable"
-          " FROM payload WHERE tier=$1 ORDER BY created_at_ms DESC LIMIT $2 OFFSET $3;",
-          pqxx::params{static_cast<int>(tier_filter), effective_limit, effective_offset});
-    } else {
-      res = TX(t).Work().exec(
-          "SELECT "
-          "id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,spill_target,created_at_ms,min_residency_tier,require_durable"
-          " FROM payload ORDER BY created_at_ms DESC LIMIT $1 OFFSET $2;",
-          pqxx::params{effective_limit, effective_offset});
+    std::string sql =
+        "SELECT "
+        "id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,spill_target,created_at_ms,min_residency_tier,require_durable"
+        " FROM payload WHERE TRUE";
+    pqxx::params params;
+    int          n = 0;
+    if (q.tier != payload::manager::v1::TIER_UNSPECIFIED) {
+      sql += " AND tier=$" + std::to_string(++n);
+      params.append(static_cast<int>(q.tier));
     }
+    if (q.after) {
+      // A row comparison, so (created_at_ms DESC, id DESC) indexes serve it.
+      sql += " AND (created_at_ms, id) < ($" + std::to_string(n + 1) + ", $" + std::to_string(n + 2) + "::uuid)";
+      n += 2;
+      params.append(static_cast<int64_t>(q.after->created_at_ms));
+      params.append(payload::util::ToString(q.after->id));
+    }
+    sql += " ORDER BY created_at_ms DESC, id DESC";
+    if (q.limit > 0) {
+      sql += " LIMIT $" + std::to_string(++n);
+      params.append(static_cast<int64_t>(q.limit));
+    }
+    const pqxx::result res = TX(t).Work().exec(sql, params);
 
     std::vector<model::PayloadRecord> records;
     records.reserve(res.size());

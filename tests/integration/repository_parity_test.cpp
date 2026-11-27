@@ -2,6 +2,7 @@
 // under NDEBUG (Release, RelWithDebInfo) they would compile to nothing and the
 // suite would pass without checking anything.
 #undef NDEBUG
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cstdlib>
@@ -32,6 +33,7 @@
 namespace {
 
 using payload::db::ErrorCode;
+using payload::db::PayloadListCursor;
 using payload::db::Repository;
 using payload::db::memory::MemoryRepository;
 using payload::db::model::LineageRecord;
@@ -527,10 +529,11 @@ void VerifyListingCountingAndExpiry(Repository& repo) {
   assert(repo.CountPayloads(*tx) == all_before + 5);
   assert(repo.CountPayloads(*tx, TIER_DISK_COLD) == cold_before + 2);
 
-  // Newest first, paged.
-  const auto page1 = repo.ListPayloads(*tx, TIER_UNSPECIFIED, 2, 0);
+  // Newest first, paged by cursor.
+  auto       after = [](const PayloadRecord& r) { return PayloadListCursor{r.created_at_ms, r.id}; };
+  const auto page1 = repo.ListPayloads(*tx, {.limit = 2});
   assert(page1.size() == 2 && page1[0].id == ids[4] && page1[1].id == ids[3]);
-  const auto page2 = repo.ListPayloads(*tx, TIER_UNSPECIFIED, 2, 2);
+  const auto page2 = repo.ListPayloads(*tx, {.limit = 2, .after = after(page1[1])});
   assert(page2.size() == 2 && page2[0].id == ids[2] && page2[1].id == ids[1]);
 
   // Every field survives the round trip.
@@ -539,17 +542,44 @@ void VerifyListingCountingAndExpiry(Repository& repo) {
   assert(page2[0].expires_at_ms == base * 2 && page2[0].spill_target == TIER_OBJECT && page2[0].eviction_priority == 2);
   assert(page2[1].no_evict && page2[1].state == PAYLOAD_STATE_ACTIVE);
 
-  // Tier filter, no limit.
-  const auto cold = repo.ListPayloads(*tx, TIER_DISK_COLD, 0, 0);
+  // Tier filter, no limit; a cursor composes with it.
+  const auto cold = repo.ListPayloads(*tx, {.tier = TIER_DISK_COLD});
   assert(cold.size() == static_cast<size_t>(cold_before + 2) && cold[0].id == ids[3] && cold[1].id == ids[1]);
+  const auto cold_rest = repo.ListPayloads(*tx, {.tier = TIER_DISK_COLD, .limit = 10, .after = after(cold[0])});
+  assert(cold_rest.size() == static_cast<size_t>(cold_before + 1) && cold_rest[0].id == ids[1]);
 
-  // Past the end is empty. The in-memory backend used to wrap round and
-  // return the first page instead, so a client paging to the end looped.
-  assert(repo.ListPayloads(*tx, TIER_DISK_COLD, 10, cold_before + 2).empty());
-  assert(repo.ListPayloads(*tx, TIER_UNSPECIFIED, 10, all_before + 5).empty());
+  // Past the end is empty.
+  assert(repo.ListPayloads(*tx, {.limit = 10, .after = PayloadListCursor{0, {}}}).empty());
 
-  // A limit near INT32_MAX must not overflow offset + limit.
-  assert(repo.ListPayloads(*tx, TIER_DISK_COLD, std::numeric_limits<int32_t>::max(), 1).size() == static_cast<size_t>(cold_before + 1));
+  // A limit near INT32_MAX is just no limit.
+  assert(repo.ListPayloads(*tx, {.tier = TIER_DISK_COLD, .limit = std::numeric_limits<int32_t>::max()}).size() ==
+         static_cast<size_t>(cold_before + 2));
+
+  // Rows created in the same millisecond come back in id order and the
+  // cursor steps through them one at a time: with created_at_ms alone their
+  // order was arbitrary, so pages could skip or repeat them.
+  const uint64_t                   tie = base + 100;
+  std::vector<payload::util::UUID> tied;
+  for (int i = 0; i < 4; ++i) {
+    PayloadRecord r{.id = payload::util::GenerateUUID(), .tier = TIER_RAM, .state = PAYLOAD_STATE_ACTIVE, .size_bytes = 1, .version = 1};
+    r.created_at_ms = tie;
+    assert(repo.InsertPayload(*tx, r));
+    tied.push_back(r.id);
+  }
+  std::sort(tied.begin(), tied.end(), std::greater<>());
+  std::optional<PayloadListCursor> cursor;
+  for (int i = 0; i < 4; ++i) {
+    const auto page = repo.ListPayloads(*tx, {.limit = 1, .after = cursor});
+    assert(page.size() == 1 && page[0].id == tied[i]);
+    cursor = after(page[0]);
+    if (i == 1) {
+      // A newer row arriving mid-listing does not shift the next page.
+      PayloadRecord r{.id = payload::util::GenerateUUID(), .tier = TIER_RAM, .state = PAYLOAD_STATE_ACTIVE, .size_bytes = 1, .version = 1};
+      r.created_at_ms = tie + 1;
+      assert(repo.InsertPayload(*tx, r));
+    }
+  }
+  assert(repo.ListPayloads(*tx, {.limit = 1, .after = cursor})[0].id == ids[4]);
 
   // Expiry: only rows with a TTL that has passed, never a zero TTL.
   std::vector<payload::util::UUID> expired;
