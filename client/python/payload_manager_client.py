@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import mmap
 import os
 import threading
-from typing import Any, Iterator, Optional, Union
+from typing import Any, Iterator, Mapping, Optional, Sequence, Union
 import uuid as uuidlib
 
 from google.protobuf import empty_pb2
@@ -245,6 +245,11 @@ class PayloadClient:
     ) -> lifecycle_pb2.ListPayloadsResponse:
         return self._catalog_stub.ListPayloads(request, metadata=_trace_metadata())
 
+    def UpdatePayloadLabels(
+        self, request: lifecycle_pb2.UpdatePayloadLabelsRequest
+    ) -> lifecycle_pb2.UpdatePayloadLabelsResponse:
+        return self._catalog_stub.UpdatePayloadLabels(request, metadata=_trace_metadata())
+
     # Data service --------------------------------------------------------
     def ResolveSnapshot(self, request: lease_pb2.ResolveSnapshotRequest) -> lease_pb2.ResolveSnapshotResponse:
         return self._data_stub.ResolveSnapshot(request, metadata=_trace_metadata())
@@ -290,16 +295,52 @@ class PayloadClient:
     def ListAllPayloads(
         self,
         tier_filter: int = 0,
+        label_selector: Optional[Mapping[str, str]] = None,
     ) -> lifecycle_pb2.ListPayloadsResponse:
-        """Return all payloads, optionally filtered by tier.
+        """Return all payloads, optionally filtered by tier and labels.
 
         Pass a ``types_pb2.Tier`` value (e.g. ``TIER_RAM``, ``TIER_DISK_HOT``,
         ``TIER_GPU``) to restrict the result to a single tier.  The default
         value of ``0`` (``TIER_UNSPECIFIED``) returns every payload regardless
-        of tier, matching the C++ ``ListPayloads`` convenience semantics.
+        of tier. ``label_selector`` keeps only payloads carrying every given
+        label with that value.
+
+        Follows ``next_page_token`` to the end and returns one response
+        holding every page. This used to make a single request, so "all"
+        stopped at the server's page size (50 by default).
         """
-        request = lifecycle_pb2.ListPayloadsRequest(tier_filter=tier_filter)
-        return self.ListPayloads(request)
+        merged = lifecycle_pb2.ListPayloadsResponse()
+        token = ""
+        while True:
+            page = self.ListPayloads(
+                lifecycle_pb2.ListPayloadsRequest(
+                    tier_filter=tier_filter,
+                    page_size=500,
+                    page_token=token,
+                    label_selector=dict(label_selector or {}),
+                )
+            )
+            merged.payloads.extend(page.payloads)
+            merged.total_count = page.total_count
+            if not page.next_page_token:
+                return merged
+            token = page.next_page_token
+
+    def UpdateLabels(
+        self,
+        payload_id: PayloadIdLike,
+        set: Optional[Mapping[str, str]] = None,
+        remove: Sequence[str] = (),
+    ) -> dict[str, str]:
+        """Set and remove labels on a payload in one change; returns them all.
+
+        A key in both ``set`` and ``remove`` ends up set. With neither, this
+        just reads the payload's labels.
+        """
+        request = lifecycle_pb2.UpdatePayloadLabelsRequest(
+            id=payload_id_from_uuid(payload_id), set=dict(set or {}), remove=list(remove)
+        )
+        return dict(self.UpdatePayloadLabels(request).labels)
 
     def AllocateWritableBuffer(
         self,
@@ -308,12 +349,14 @@ class PayloadClient:
         ttl_ms: int = 0,
         no_evict: bool = False,
         eviction_policy: policy_pb2.EvictionPolicy | None = None,
+        labels: Optional[Mapping[str, str]] = None,
     ) -> WritablePayload:
         request = lifecycle_pb2.AllocatePayloadRequest(
             size_bytes=size_bytes,
             preferred_tier=preferred_tier,
             ttl_ms=ttl_ms,
             no_evict=no_evict,
+            labels=dict(labels or {}),
         )
         if eviction_policy is not None:
             request.eviction_policy.CopyFrom(eviction_policy)

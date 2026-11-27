@@ -146,6 +146,11 @@ contains "commit with a short id" "expected 32 hex chars"
 expect 1 "promote with no tier" -- "$CTL_BIN" "$ADDR" promote 00000000-0000-0000-0000-000000000000
 expect 1 "promote with an unknown tier" -- "$CTL_BIN" "$ADDR" promote 00000000-0000-0000-0000-000000000000 tier=floppy
 expect 1 "list with an unknown tier" -- "$CTL_BIN" "$ADDR" list tier=floppy
+expect 1 "allocate with a label but no key=value" -- "$CTL_BIN" "$ADDR" allocate 64 -l
+expect 1 "allocate with a label missing '='" -- "$CTL_BIN" "$ADDR" allocate 64 -l run
+contains "allocate with a label missing '='" "expected key=value"
+expect 1 "list with two tiers" -- "$CTL_BIN" "$ADDR" list ram disk-hot
+expect 1 "label with a malformed argument" -- "$CTL_BIN" "$ADDR" label 00000000-0000-0000-0000-000000000000 =x
 for cmd in commit resolve lease release delete spill pin unpin; do
   expect 1 "$cmd with no id" -- "$CTL_BIN" "$ADDR" "$cmd"
 done
@@ -230,6 +235,30 @@ expect 0 "allocate on disk" -- "$CTL_BIN" "$ADDR" allocate 128 tier=disk-hot
 DISK_ID="$(field id)"
 [ "$(field tier)" = "3" ] || fail "allocate on disk: tier=$(field tier), want 3"
 expect 0 "delete an uncommitted payload" -- "$CTL_BIN" "$ADDR" delete "$DISK_ID"
+
+# Labels: attach on allocate, select on list, change with label.
+expect 0 "allocate with labels" -- "$CTL_BIN" "$ADDR" allocate 64 tier=disk-hot -l run=smoke --label sensor=radio0
+L_ID="$(field id)"
+expect 0 "allocate with other labels" -- "$CTL_BIN" "$ADDR" allocate 64 disk-hot -l run=other
+L_OTHER="$(field id)"
+expect 0 "list by label" -- "$CTL_BIN" "$ADDR" list -l run=smoke
+contains "list by label" "$L_ID"
+contains "list by label" "run=smoke,sensor=radio0"
+case "$OUT" in *"$L_OTHER"*) fail "list -l run=smoke shows a run=other payload" ;; esac
+expect 0 "list by label and tier" -- "$CTL_BIN" "$ADDR" list tier=disk-hot -l run=smoke -l sensor=radio0
+contains "list by label and tier" "$L_ID"
+expect 0 "list by a label nobody has" -- "$CTL_BIN" "$ADDR" list -l run=nope
+contains "list by a label nobody has" "0 payload(s)"
+expect 0 "label set and remove" -- "$CTL_BIN" "$ADDR" label "$L_ID" stage=decoded sensor-
+contains "label set and remove" "stage=decoded"
+case "$OUT" in *sensor*) fail "label sensor- did not remove sensor: $OUT" ;; esac
+expect 0 "label with no changes reads them" -- "$CTL_BIN" "$ADDR" label "$L_ID"
+contains "label with no changes reads them" "run=smoke"
+expect 2 "label with an invalid key" -- "$CTL_BIN" "$ADDR" label "$L_ID" "Bad=x"
+expect 2 "allocate with an invalid label key" -- "$CTL_BIN" "$ADDR" allocate 64 disk-hot -l "Bad Key=x"
+expect 2 "label an unknown payload" -- "$CTL_BIN" "$ADDR" label 00000000-0000-0000-0000-000000000001 a=b
+expect 0 "delete labelled" -- "$CTL_BIN" "$ADDR" delete "$L_ID"
+expect 0 "delete other labelled" -- "$CTL_BIN" "$ADDR" delete "$L_OTHER"
 
 # RPC errors against ids the service has never seen (exit 2).
 UNKNOWN=00000000-0000-0000-0000-000000000001

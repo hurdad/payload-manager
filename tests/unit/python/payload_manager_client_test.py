@@ -808,3 +808,55 @@ class TestObjectTierCommit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Labels
+# ---------------------------------------------------------------------------
+
+class TestLabels(unittest.TestCase):
+    def test_allocate_passes_labels(self):
+        client, _ = _make_client()
+        desc = _make_ram_descriptor(payload_id=_make_payload_id())
+        client._catalog_stub.AllocatePayload.return_value = lifecycle_pb2.AllocatePayloadResponse(payload_descriptor=desc)
+        with patch("os.open", return_value=3), \
+             patch("os.ftruncate"), \
+             patch("os.close"), \
+             patch("payload_manager_client.mmap.mmap", return_value=MagicMock()), \
+             patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()):
+            client.AllocateWritableBuffer(32, labels={"run": "r1", "sensor": "radio0"})
+        req = client._catalog_stub.AllocatePayload.call_args[0][0]
+        self.assertEqual(dict(req.labels), {"run": "r1", "sensor": "radio0"})
+
+    def test_list_all_follows_pages_and_passes_the_selector(self):
+        client, _ = _make_client()
+        p1 = lifecycle_pb2.ListPayloadsResponse(next_page_token="c1:2:x", total_count=3)
+        p1.payloads.add().size_bytes = 1
+        p1.payloads.add().size_bytes = 2
+        p2 = lifecycle_pb2.ListPayloadsResponse(total_count=3)
+        p2.payloads.add().size_bytes = 3
+        client._catalog_stub.ListPayloads.side_effect = [p1, p2]
+
+        got = client.ListAllPayloads(label_selector={"run": "r1"})
+
+        self.assertEqual([p.size_bytes for p in got.payloads], [1, 2, 3])
+        self.assertEqual(got.total_count, 3)
+        reqs = [c[0][0] for c in client._catalog_stub.ListPayloads.call_args_list]
+        self.assertEqual(len(reqs), 2)
+        self.assertEqual(reqs[0].page_token, "")
+        self.assertEqual(reqs[1].page_token, "c1:2:x")
+        for r in reqs:
+            self.assertEqual(dict(r.label_selector), {"run": "r1"})
+
+    def test_update_labels_sends_set_and_remove_and_returns_the_result(self):
+        client, _ = _make_client()
+        pid = _make_payload_id()
+        client._catalog_stub.UpdatePayloadLabels.return_value = lifecycle_pb2.UpdatePayloadLabelsResponse(
+            id=pid, labels={"stage": "decoded"}
+        )
+        got = client.UpdateLabels(pid, set={"stage": "decoded"}, remove=["run"])
+        self.assertEqual(got, {"stage": "decoded"})
+        req = client._catalog_stub.UpdatePayloadLabels.call_args[0][0]
+        self.assertEqual(req.id.value, pid.value)
+        self.assertEqual(dict(req.set), {"stage": "decoded"})
+        self.assertEqual(list(req.remove), ["run"])
