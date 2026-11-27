@@ -16,6 +16,11 @@ message AllocatePayloadRequest {
   uint64 ttl_ms = 3;
   bool no_evict = 4;
   payload.manager.core.v1.EvictionPolicy eviction_policy = 5;
+  // Free-form string labels for finding the payload later with
+  // ListPayloadsRequest.label_selector (producer, run, sensor, ...).
+  // Labels: at most 64; keys 1-63 characters of [a-z0-9._/-]; values at
+  // most 256 bytes. Anything else is INVALID_ARGUMENT.
+  map<string, string> labels = 6;
 }
 
 message AllocatePayloadResponse {
@@ -61,6 +66,7 @@ message PayloadSummary {
   uint64                              created_at_ms  = 5; // 0 = unknown (legacy row)
   uint64                              expires_at_ms  = 6; // 0 = no expiration
   uint32                              active_leases  = 7;
+  map<string, string>                 labels         = 8;
 }
 
 message ListPayloadsRequest {
@@ -71,6 +77,9 @@ message ListPayloadsRequest {
   // Opaque cursor from a previous ListPayloadsResponse.next_page_token.
   // Omit or leave empty to start from the beginning.
   string page_token = 3;
+  // Only payloads that have every one of these labels with exactly these
+  // values. Empty matches every payload. total_count honours it too.
+  map<string, string> label_selector = 4;
 }
 
 message ListPayloadsResponse {
@@ -79,4 +88,20 @@ message ListPayloadsResponse {
   string next_page_token = 2;
   // Total number of payloads matching the filter (ignoring pagination).
   int32 total_count = 3;
+}
+
+/*
+  Change a payload's labels: `set` adds or overwrites, `remove` deletes keys
+  (a key in both is set). The response carries the labels as they now are,
+  so an empty request reads them.
+*/
+message UpdatePayloadLabelsRequest {
+  payload.manager.core.v1.PayloadID id     = 1;
+  map<string, string>               set    = 2;
+  repeated string                   remove = 3;
+}
+
+message UpdatePayloadLabelsResponse {
+  payload.manager.core.v1.PayloadID id     = 1;
+  map<string, string>               labels = 2;
 }

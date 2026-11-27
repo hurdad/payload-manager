@@ -11,6 +11,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -506,7 +507,7 @@ void VerifyListingCountingAndExpiry(Repository& repo) {
   const uint64_t base = NowMs() + 1'000'000'000'000ull;
 
   const int32_t all_before  = repo.CountPayloads(*tx);
-  const int32_t cold_before = repo.CountPayloads(*tx, TIER_DISK_COLD);
+  const int32_t cold_before = repo.CountPayloads(*tx, {.tier = TIER_DISK_COLD});
 
   // ids[4] is newest. Odd indices are on DISK_COLD; 0 and 1 have expired.
   std::vector<payload::util::UUID> ids;
@@ -529,7 +530,7 @@ void VerifyListingCountingAndExpiry(Repository& repo) {
   }
 
   assert(repo.CountPayloads(*tx) == all_before + 5);
-  assert(repo.CountPayloads(*tx, TIER_DISK_COLD) == cold_before + 2);
+  assert(repo.CountPayloads(*tx, {.tier = TIER_DISK_COLD}) == cold_before + 2);
 
   // Newest first, paged by cursor.
   auto       after = [](const PayloadRecord& r) { return PayloadListCursor{r.created_at_ms, r.id}; };
@@ -741,6 +742,72 @@ void VerifyPayloadLock(Repository& repo) {
   tx->Commit();
 }
 
+// Labels round-trip, survive ordinary updates, and select rows by subset
+// match in ListPayloads and CountPayloads, the same on both backends.
+void VerifyLabels(Repository& repo) {
+  const std::string run = "run-" + payload::util::ToString(payload::util::GenerateUUID()); // unique per run: Postgres outlives the process
+  const auto        a   = payload::util::GenerateUUID();
+  const auto        b   = payload::util::GenerateUUID();
+  const auto        c   = payload::util::GenerateUUID();
+  {
+    auto tx  = repo.Begin();
+    auto add = [&](const payload::util::UUID& id, std::map<std::string, std::string> labels) {
+      PayloadRecord r{.id = id, .tier = TIER_RAM, .state = PAYLOAD_STATE_ACTIVE, .size_bytes = 1, .version = 1};
+      r.labels = std::move(labels);
+      assert(repo.InsertPayload(*tx, r));
+    };
+    add(a, {{"run", run}, {"sensor", "radio0"}, {"quote", "it's \"x\" \\ {}"}});
+    add(b, {{"run", run}, {"sensor", "radio1"}});
+    add(c, {});
+    tx->Commit();
+  }
+  auto tx = repo.Begin();
+  {
+    const auto got = repo.GetPayload(*tx, a);
+    assert(got && got->labels.size() == 3 && got->labels.at("quote") == "it's \"x\" \\ {}");
+    assert(repo.GetPayload(*tx, c)->labels.empty());
+  }
+  // UpdatePayload does not touch labels, whatever the record carries.
+  {
+    auto r = *repo.GetPayload(*tx, a);
+    r.version++;
+    r.labels.clear();
+    assert(repo.UpdatePayload(*tx, r));
+    assert(repo.GetPayload(*tx, a)->labels.size() == 3);
+  }
+  auto ids = [&](const payload::db::PayloadListQuery& q) {
+    std::vector<payload::util::UUID> out;
+    for (const auto& r : repo.ListPayloads(*tx, q)) out.push_back(r.id);
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  auto sorted = [](std::vector<payload::util::UUID> v) {
+    std::sort(v.begin(), v.end());
+    return v;
+  };
+  assert(ids({.labels = {{"run", run}}}) == sorted({a, b}));
+  assert(ids({.labels = {{"run", run}, {"sensor", "radio1"}}}) == sorted({b}));
+  assert(ids({.labels = {{"run", run}, {"sensor", "nope"}}}).empty());
+  assert(ids({.labels = {{"no-such-key", run}}}).empty());
+  assert(ids({.tier = TIER_DISK_COLD, .labels = {{"run", run}}}).empty());
+  assert(repo.CountPayloads(*tx, {.labels = {{"run", run}}}) == 2);
+  assert(repo.CountPayloads(*tx, {.labels = {{"run", run}, {"sensor", "radio0"}}}) == 1);
+
+  // SetPayloadLabels replaces the whole set.
+  assert(repo.SetPayloadLabels(*tx, b, {{"stage", "decoded"}}));
+  assert(repo.GetPayload(*tx, b)->labels == (std::map<std::string, std::string>{{"stage", "decoded"}}));
+  assert(ids({.labels = {{"run", run}}}) == sorted({a}));
+  tx->Commit();
+  {
+    auto t2 = repo.Begin();
+    assert(repo.SetPayloadLabels(*t2, payload::util::GenerateUUID(), {}).code == ErrorCode::NotFound);
+    t2->Rollback();
+  }
+  auto cleanup = repo.Begin();
+  for (const auto& id : {a, b, c}) assert(repo.DeletePayload(*cleanup, id));
+  cleanup->Commit();
+}
+
 void RunBackendSuite(BackendFactory& backend) {
   std::cout << "running backend suite: " << backend.name << "\n";
   auto repo = backend.make_repository();
@@ -752,6 +819,7 @@ void RunBackendSuite(BackendFactory& backend) {
   VerifyListingCountingAndExpiry(*repo);
   VerifyReferentialIntegrity(*repo);
   VerifyPayloadLock(*repo);
+  VerifyLabels(*repo);
   VerifyConcurrentUpdates(*repo, payload::util::GenerateUUID(), backend.supports_parallel_transactions);
   // Unique per run: (namespace, name) is UNIQUE, and a Postgres database
   // outlives the process, so a fixed name makes the second run of the suite

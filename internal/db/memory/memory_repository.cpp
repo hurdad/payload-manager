@@ -59,13 +59,24 @@ std::optional<model::PayloadRecord> MemoryRepository::GetPayload(Transaction& t,
   return it->second;
 }
 
+namespace {
+bool Matches(const model::PayloadRecord& r, const PayloadListQuery& q) {
+  if (q.tier != payload::manager::v1::TIER_UNSPECIFIED && r.tier != q.tier) return false;
+  for (const auto& [k, v] : q.labels) {
+    const auto it = r.labels.find(k);
+    if (it == r.labels.end() || it->second != v) return false;
+  }
+  return true;
+}
+} // namespace
+
 std::vector<model::PayloadRecord> MemoryRepository::ListPayloads(Transaction& t, const PayloadListQuery& q) {
   const auto&                       s = TX(t).View();
   std::vector<model::PayloadRecord> records;
   records.reserve(s.payloads.size());
   const auto key = [](const auto& created, const auto& id) { return std::tie(created, id); };
   for (const auto& [_, record] : s.payloads) {
-    if (q.tier != payload::manager::v1::TIER_UNSPECIFIED && record.tier != q.tier) continue;
+    if (!Matches(record, q)) continue;
     if (q.after && !(key(record.created_at_ms, record.id) < key(q.after->created_at_ms, q.after->id))) continue;
     records.push_back(record);
   }
@@ -76,23 +87,31 @@ std::vector<model::PayloadRecord> MemoryRepository::ListPayloads(Transaction& t,
   return records;
 }
 
-int32_t MemoryRepository::CountPayloads(Transaction& t, payload::manager::v1::Tier tier_filter) {
-  const auto& s = TX(t).View();
-  if (tier_filter == payload::manager::v1::TIER_UNSPECIFIED) {
-    return static_cast<int32_t>(s.payloads.size());
-  }
+int32_t MemoryRepository::CountPayloads(Transaction& t, const PayloadListQuery& q) {
   int32_t count = 0;
-  for (const auto& [_, record] : s.payloads) {
-    if (record.tier == tier_filter) ++count;
+  for (const auto& [_, record] : TX(t).View().payloads) {
+    if (Matches(record, q)) ++count;
   }
   return count;
+}
+
+Result MemoryRepository::SetPayloadLabels(Transaction& t, const payload::util::UUID& id, const std::map<std::string, std::string>& labels) {
+  auto& tx = TX(t);
+  auto  it = tx.Mutable().payloads.find(id);
+  if (it == tx.Mutable().payloads.end()) return Result::Err(ErrorCode::NotFound);
+  it->second.labels = labels;
+  tx.modified_payload_ids_.insert(id);
+  return Result::Ok();
 }
 
 Result MemoryRepository::UpdatePayload(Transaction& t, const model::PayloadRecord& r) {
   auto& tx = TX(t);
   auto& s  = tx.Mutable();
-  if (!s.payloads.contains(r.id)) return Result::Err(ErrorCode::NotFound);
-  s.payloads[r.id] = r;
+  auto  it = s.payloads.find(r.id);
+  if (it == s.payloads.end()) return Result::Err(ErrorCode::NotFound);
+  auto labels       = std::move(it->second.labels); // as Postgres: UPDATE does not touch labels
+  it->second        = r;
+  it->second.labels = std::move(labels);
   tx.modified_payload_ids_.insert(r.id);
   return Result::Ok();
 }

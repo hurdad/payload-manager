@@ -60,7 +60,7 @@ func WithCORS(next http.Handler, allowedOrigins []string) http.Handler {
 				// Caches must not serve one origin's response to another.
 				w.Header().Add("Vary", "Origin")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type,X-Request-Id")
-				w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+				w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 			}
 		}
 

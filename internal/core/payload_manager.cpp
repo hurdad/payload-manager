@@ -159,7 +159,9 @@ payload::manager::catalog::v1::PayloadArchiveMetadata BuildSidecar(const Payload
   payload::manager::catalog::v1::PayloadArchiveMetadata meta;
   *meta.mutable_uuid() = descriptor.payload_id();
   meta.set_metadata_version(1);
-  *meta.mutable_archived_at()        = payload::util::ToProto(payload::util::Now());
+  *meta.mutable_archived_at() = payload::util::ToProto(payload::util::Now());
+  // A payload spilled to disk or object storage keeps its labels with it.
+  meta.mutable_tags()->insert(descriptor.labels().begin(), descriptor.labels().end());
   *meta.mutable_payload_descriptor() = descriptor;
   return meta;
 }
@@ -192,6 +194,7 @@ db::model::PayloadRecord ToPayloadRecord(const PayloadDescriptor& descriptor) {
   record.tier    = descriptor.tier();
   record.state   = descriptor.state();
   record.version = descriptor.version();
+  record.labels.insert(descriptor.labels().begin(), descriptor.labels().end());
   if (descriptor.has_ram()) {
     record.size_bytes = descriptor.ram().length_bytes();
   } else if (descriptor.has_gpu()) {
@@ -210,6 +213,7 @@ PayloadDescriptor ToPayloadDescriptor(const db::model::PayloadRecord& record, co
   descriptor.set_tier(record.tier);
   descriptor.set_state(record.state);
   descriptor.set_version(record.version);
+  descriptor.mutable_labels()->insert(record.labels.begin(), record.labels.end());
   if (record.size_bytes > 0) {
     switch (record.tier) {
       case TIER_GPU: {
@@ -460,7 +464,7 @@ void PayloadManager::RequireConfiguredTier(Tier tier, const char* what) const {
 }
 
 PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, uint64_t ttl_ms, bool no_evict,
-                                           const payload::manager::core::v1::EvictionPolicy& eviction_policy) {
+                                           const payload::manager::core::v1::EvictionPolicy& eviction_policy, const Labels& labels) {
   if (size_bytes == 0) {
     throw payload::util::InvalidArgument("allocate payload: size_bytes must be greater than zero");
   }
@@ -496,6 +500,7 @@ PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, 
   desc.set_state(PAYLOAD_STATE_ALLOCATED);
   desc.set_version(1);
   *desc.mutable_created_at() = payload::util::ToProto(payload::util::Now());
+  desc.mutable_labels()->insert(labels.begin(), labels.end());
 
   const auto storage_it = storage_.find(preferred);
   if (preferred == TIER_OBJECT) {
@@ -676,6 +681,40 @@ std::string PayloadManager::GetObjectUploadPath(const PayloadID& id) const {
     return {};
   }
   return obj->GetUploadUri(id);
+}
+
+PayloadManager::Labels PayloadManager::UpdateLabels(const PayloadID& id, const Labels& set, const std::vector<std::string>& remove) {
+  const auto key = Key(id);
+  // Under the payload lock, so two updates compose instead of the later one
+  // writing back a label set that misses the earlier one's change.
+  auto                                payload_mutex = PayloadMutex(id);
+  std::unique_lock<std::shared_mutex> payload_lock(*payload_mutex);
+
+  auto tx = repository_->Begin();
+  ThrowIfDbError(repository_->LockPayload(*tx, payload::util::ToString(key)), "update payload labels");
+  auto record = repository_->GetPayload(*tx, key);
+  if (!record) throw payload::util::NotFound("update payload labels: payload not found");
+
+  Labels labels = record->labels;
+  for (const auto& k : remove) labels.erase(k);
+  for (const auto& [k, v] : set) labels[k] = v;
+  if (labels.size() > kMaxLabels) {
+    throw payload::util::InvalidArgument("update payload labels: the result would have " + std::to_string(labels.size()) + " labels; the limit is " +
+                                         std::to_string(kMaxLabels));
+  }
+  if (labels != record->labels) {
+    ThrowIfDbError(repository_->SetPayloadLabels(*tx, key, labels), "update payload labels");
+  }
+  tx->Commit();
+
+  {
+    std::unique_lock cache_lock(snapshot_cache_mutex_);
+    if (auto it = snapshot_cache_.find(key); it != snapshot_cache_.end()) {
+      it->second.mutable_labels()->clear();
+      it->second.mutable_labels()->insert(labels.begin(), labels.end());
+    }
+  }
+  return labels;
 }
 
 void PayloadManager::Import(const PayloadID& id, uint64_t size_bytes) {

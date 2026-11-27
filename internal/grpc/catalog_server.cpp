@@ -133,6 +133,16 @@ CatalogServer::CatalogServer(std::shared_ptr<payload::service::CatalogService> s
   }
 }
 
+::grpc::Status CatalogServer::UpdatePayloadLabels(::grpc::ServerContext*, const payload::manager::v1::UpdatePayloadLabelsRequest* req,
+                                                  payload::manager::v1::UpdatePayloadLabelsResponse* resp) {
+  try {
+    *resp = service_->UpdateLabels(*req);
+    return ::grpc::Status::OK;
+  } catch (const std::exception& e) {
+    return ToStatus(e);
+  }
+}
+
 ::grpc::Status CatalogServer::ImportPayload(::grpc::ServerContext*, const payload::manager::v1::ImportPayloadRequest* req,
                                             payload::manager::v1::ImportPayloadResponse*) {
   try {

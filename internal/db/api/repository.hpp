@@ -1,7 +1,9 @@
 #pragma once
 
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "internal/db/api/result.hpp"
@@ -30,6 +32,8 @@ struct PayloadListQuery {
   // Return only rows after this one in listing order (exclusive). Unlike an
   // offset, rows inserted or deleted earlier in the order do not shift it.
   std::optional<PayloadListCursor> after;
+  // Only payloads carrying every one of these labels with these values.
+  std::map<std::string, std::string> labels;
 };
 
 /*
@@ -69,8 +73,11 @@ class Repository {
   // Payloads in listing order (see PayloadListCursor) matching the query.
   virtual std::vector<model::PayloadRecord> ListPayloads(Transaction&, const PayloadListQuery& query = {}) = 0;
 
-  // Returns total count matching tier_filter (ignores pagination).
-  virtual int32_t CountPayloads(Transaction&, payload::manager::v1::Tier tier_filter = payload::manager::v1::TIER_UNSPECIFIED) = 0;
+  // How many payloads match the query's tier and labels (limit and cursor ignored).
+  virtual int32_t CountPayloads(Transaction&, const PayloadListQuery& query = {}) = 0;
+
+  // Replace a payload's labels with exactly `labels`. NotFound if no payload.
+  virtual Result SetPayloadLabels(Transaction&, const payload::util::UUID& id, const std::map<std::string, std::string>& labels) = 0;
 
   virtual Result UpdatePayload(Transaction&, const model::PayloadRecord&) = 0;
 

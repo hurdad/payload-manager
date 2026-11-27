@@ -89,6 +89,10 @@ void BootstrapSchema(const std::string& conninfo) {
       "  END IF; "
       "END $$;");
 
+  // Catalog labels: a flat JSON object of strings, matched by containment.
+  tx.exec("ALTER TABLE payload ADD COLUMN IF NOT EXISTS labels JSONB NOT NULL DEFAULT '{}'::jsonb;");
+  tx.exec("CREATE INDEX IF NOT EXISTS payload_labels_idx ON payload USING GIN (labels jsonb_path_ops);");
+
   // Secondary indexes. Before these only primary keys existed: the expiry
   // sweep scanned every payload row on each tiering tick, listing sorted the
   // whole table, and lineage lookups scanned in both directions.

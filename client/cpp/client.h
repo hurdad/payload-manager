@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -73,10 +74,12 @@ class PayloadClient {
   PayloadClient(PayloadClient&&) noexcept;
   PayloadClient& operator=(PayloadClient&&) noexcept;
 
-  /// Allocate a payload and open a writable Arrow buffer for it.
+  /// Allocate a payload and open a writable Arrow buffer for it. `labels`
+  /// are stored on the payload, for ListPayloadsRequest.label_selector.
   arrow::Result<WritablePayload> AllocateWritableBuffer(uint64_t                   size_bytes,
                                                         payload::manager::v1::Tier preferred_tier = payload::manager::v1::TIER_RAM,
-                                                        uint64_t ttl_ms = 0, bool no_evict = false) const;
+                                                        uint64_t ttl_ms = 0, bool no_evict = false,
+                                                        const std::map<std::string, std::string>& labels = {}) const;
 
   /// Convert a UUID string into a protobuf PayloadID.
   static arrow::Result<payload::manager::v1::PayloadID> PayloadIdFromUuid(std::string_view uuid);
@@ -135,6 +138,10 @@ class PayloadClient {
 
   /// List all payloads with summary info (tier, state, size, age, lease count).
   arrow::Result<payload::manager::v1::ListPayloadsResponse> ListPayloads(const payload::manager::v1::ListPayloadsRequest& request) const;
+
+  /// Set and remove labels on a payload; the response holds the result.
+  arrow::Result<payload::manager::v1::UpdatePayloadLabelsResponse> UpdatePayloadLabels(
+      const payload::manager::v1::UpdatePayloadLabelsRequest& request) const;
 
   /// Fetch service stats.
   arrow::Result<payload::manager::v1::StatsResponse> Stats(const payload::manager::v1::StatsRequest& request) const;

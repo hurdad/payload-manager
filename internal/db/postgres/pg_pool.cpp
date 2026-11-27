@@ -41,7 +41,7 @@ std::shared_ptr<pqxx::connection> PgPool::Acquire() {
 void PgPool::PrepareStatements(pqxx::connection& conn) {
   conn.prepare("get_payload",
                "SELECT id, tier, state, size_bytes, version, expires_at_ms, no_evict, eviction_priority, spill_target, created_at_ms, "
-               "min_residency_tier, require_durable "
+               "min_residency_tier, require_durable, labels::text "
                "FROM payload WHERE id=$1");
 
   // NULLIF on expires_at_ms is deliberate: the column is nullable and 0 on the
@@ -52,8 +52,8 @@ void PgPool::PrepareStatements(pqxx::connection& conn) {
   // not-null violation. Pass it through.
   conn.prepare("insert_payload",
                "INSERT INTO payload(id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,spill_target,created_at_ms,"
-               "min_residency_tier,require_durable) "
-               "VALUES($1,$2,$3,$4,$5,NULLIF($6::bigint,0),$7,$8,$9,$10,$11,$12)");
+               "min_residency_tier,require_durable,labels) "
+               "VALUES($1,$2,$3,$4,$5,NULLIF($6::bigint,0),$7,$8,$9,$10,$11,$12,$13::jsonb)");
 
   conn.prepare("update_payload",
                "UPDATE payload SET tier=$2,state=$3,size_bytes=$4,version=$5,expires_at_ms=NULLIF($6::bigint,0),"

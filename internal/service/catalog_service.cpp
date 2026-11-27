@@ -32,6 +32,40 @@ using namespace payload::manager::v1;
 
 namespace {
 
+// Label limits, checked here so a bad label is INVALID_ARGUMENT naming the
+// problem rather than a database error. Keys are lowercase so selectors do
+// not depend on case; values are free text.
+constexpr size_t kMaxLabels        = payload::core::PayloadManager::kMaxLabels;
+constexpr size_t kMaxLabelKeyLen   = 63;
+constexpr size_t kMaxLabelValueLen = 256;
+
+void ValidateLabelKey(const std::string& what, const std::string& key) {
+  if (key.empty() || key.size() > kMaxLabelKeyLen) {
+    throw payload::util::InvalidArgument(what + ": label key '" + key + "' must be 1-" + std::to_string(kMaxLabelKeyLen) + " characters");
+  }
+  for (const char c : key) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '/' || c == '-';
+    if (!ok) throw payload::util::InvalidArgument(what + ": label key '" + key + "' may contain only a-z, 0-9, '.', '_', '/' and '-'");
+  }
+}
+
+void ValidateLabels(const std::string& what, const google::protobuf::Map<std::string, std::string>& labels) {
+  if (labels.size() > kMaxLabels) {
+    throw payload::util::InvalidArgument(what + ": at most " + std::to_string(kMaxLabels) + " labels, got " + std::to_string(labels.size()));
+  }
+  for (const auto& [k, v] : labels) {
+    ValidateLabelKey(what, k);
+    if (v.size() > kMaxLabelValueLen) {
+      throw payload::util::InvalidArgument(what + ": label '" + k + "' has a " + std::to_string(v.size()) + "-byte value; the limit is " +
+                                           std::to_string(kMaxLabelValueLen));
+    }
+  }
+}
+
+std::map<std::string, std::string> ToMap(const google::protobuf::Map<std::string, std::string>& m) {
+  return {m.begin(), m.end()};
+}
+
 // ListPayloads page tokens: "c1:<created_at_ms>:<uuid>", the last row of the
 // page. Opaque to clients; the prefix versions the format.
 constexpr std::string_view kPageTokenPrefix = "c1:";
@@ -98,8 +132,10 @@ AllocatePayloadResponse CatalogService::Allocate(const AllocatePayloadRequest& r
     if (req.preferred_tier() == TIER_UNSPECIFIED) {
       throw payload::util::InvalidState("allocate: preferred_tier must be specified");
     }
+    ValidateLabels("allocate", req.labels());
     AllocatePayloadResponse resp;
-    const auto descriptor = ctx_.manager->Allocate(req.size_bytes(), req.preferred_tier(), req.ttl_ms(), req.no_evict(), req.eviction_policy());
+    const auto              descriptor =
+        ctx_.manager->Allocate(req.size_bytes(), req.preferred_tier(), req.ttl_ms(), req.no_evict(), req.eviction_policy(), ToMap(req.labels()));
     *resp.mutable_payload_descriptor() = descriptor;
     if (req.preferred_tier() == TIER_OBJECT) {
       resp.set_object_upload_path(ctx_.manager->GetObjectUploadPath(descriptor.payload_id()));
@@ -339,8 +375,10 @@ ListPayloadsResponse CatalogService::ListPayloads(const ListPayloadsRequest& req
     // Clamp page_size: 0 → server default (50); hard max 500.
     const int32_t page_size = (req.page_size() <= 0) ? 50 : std::min(req.page_size(), 500);
 
+    ValidateLabels("list payloads: label_selector", req.label_selector());
     payload::db::PayloadListQuery query;
-    query.tier = req.tier_filter();
+    query.tier   = req.tier_filter();
+    query.labels = ToMap(req.label_selector());
     if (!req.page_token().empty()) {
       query.after = DecodePageToken(req.page_token());
       if (!query.after) {
@@ -355,7 +393,7 @@ ListPayloadsResponse CatalogService::ListPayloads(const ListPayloadsRequest& req
     ListPayloadsResponse resp;
 
     auto       tx      = ctx_.repository->Begin();
-    const auto total   = ctx_.repository->CountPayloads(*tx, req.tier_filter());
+    const auto total   = ctx_.repository->CountPayloads(*tx, query);
     auto       records = ctx_.repository->ListPayloads(*tx, query);
     tx->Commit();
 
@@ -376,12 +414,26 @@ ListPayloadsResponse CatalogService::ListPayloads(const ListPayloadsRequest& req
       entry->set_size_bytes(r.size_bytes);
       entry->set_created_at_ms(r.created_at_ms);
       entry->set_expires_at_ms(r.expires_at_ms);
+      entry->mutable_labels()->insert(r.labels.begin(), r.labels.end());
 
       if (ctx_.lease_mgr) {
         entry->set_active_leases(ctx_.lease_mgr->CountActiveLeases(proto_id));
       }
     }
 
+    return resp;
+  });
+}
+
+UpdatePayloadLabelsResponse CatalogService::UpdateLabels(const UpdatePayloadLabelsRequest& req) {
+  return ObserveRpc("CatalogService.UpdatePayloadLabels", &req.id(), [&] {
+    ValidateLabels("update payload labels", req.set());
+    for (const auto& k : req.remove()) ValidateLabelKey("update payload labels", k);
+    const std::vector<std::string> remove(req.remove().begin(), req.remove().end());
+    const auto                     labels = ctx_.manager->UpdateLabels(req.id(), ToMap(req.set()), remove);
+    UpdatePayloadLabelsResponse    resp;
+    *resp.mutable_id() = req.id();
+    resp.mutable_labels()->insert(labels.begin(), labels.end());
     return resp;
   });
 }

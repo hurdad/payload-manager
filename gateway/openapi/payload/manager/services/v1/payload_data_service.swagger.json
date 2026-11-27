@@ -308,6 +308,13 @@
         "evictionPolicy": {
           "$ref": "#/definitions/v1EvictionPolicy",
           "title": "advisory eviction behavior only"
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Catalog labels (AllocatePayloadRequest.labels, UpdatePayloadLabels)."
         }
       },
       "description": "Authoritative placement descriptor.\n\nversion increments whenever:\n- tier changes\n- location changes\n- lifecycle state changes\n\nClients MUST invalidate cached descriptors when version changes."

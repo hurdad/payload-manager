@@ -196,12 +196,23 @@ service PayloadCatalogService {
 
   /*
     Returns a summary row for every payload known to the service.
-    Optionally filtered by tier.
+    Optionally filtered by tier and by label_selector.
   */
   rpc ListPayloads(payload.manager.runtime.v1.ListPayloadsRequest)
       returns (payload.manager.runtime.v1.ListPayloadsResponse) {
     option (google.api.http) = {
       get: "/v1/payloads"
+    };
+  }
+
+  /*
+    Set and remove a payload's labels in one atomic change.
+  */
+  rpc UpdatePayloadLabels(payload.manager.runtime.v1.UpdatePayloadLabelsRequest)
+      returns (payload.manager.runtime.v1.UpdatePayloadLabelsResponse) {
+    option (google.api.http) = {
+      patch: "/v1/payloads/{id.value}/labels"
+      body: "*"
     };
   }
 

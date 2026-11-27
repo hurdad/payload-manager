@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -8,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "internal/db/api/repository.hpp"
 #include "internal/metadata/metadata_cache.hpp"
@@ -36,9 +38,18 @@ class PayloadManager {
   PayloadManager(payload::storage::StorageFactory::TierMap storage, std::shared_ptr<payload::lease::LeaseManager> lease_mgr,
                  std::shared_ptr<payload::db::Repository> repository, std::shared_ptr<payload::metadata::MetadataCache> metadata_cache = nullptr);
 
+  using Labels = std::map<std::string, std::string>;
+  // Most labels one payload may carry. UpdateLabels enforces it on the result.
+  static constexpr size_t kMaxLabels = 64;
+
   payload::manager::v1::PayloadDescriptor Allocate(uint64_t size_bytes, payload::manager::v1::Tier preferred, uint64_t ttl_ms = 0,
-                                                   bool no_evict = false, const payload::manager::core::v1::EvictionPolicy& eviction_policy = {});
-  void                                    ExpireStale();
+                                                   bool no_evict = false, const payload::manager::core::v1::EvictionPolicy& eviction_policy = {},
+                                                   const Labels& labels = {});
+
+  // Apply `remove` then `set` to the payload's labels atomically; returns the
+  // result. Callers validate keys and values (see ValidateLabels).
+  Labels UpdateLabels(const payload::manager::v1::PayloadID& id, const Labels& set, const std::vector<std::string>& remove);
+  void   ExpireStale();
   payload::manager::v1::PayloadDescriptor Commit(const payload::manager::v1::PayloadID& id);
   void                                    Delete(const payload::manager::v1::PayloadID& id, bool force);
 

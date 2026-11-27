@@ -22,7 +22,8 @@ class MemoryRepository final : public db::Repository {
   Result                              InsertPayload(Transaction&, const model::PayloadRecord&) override;
   std::optional<model::PayloadRecord> GetPayload(Transaction&, const payload::util::UUID&) override;
   std::vector<model::PayloadRecord>   ListPayloads(Transaction&, const PayloadListQuery& query = {}) override;
-  int32_t CountPayloads(Transaction&, payload::manager::v1::Tier tier_filter = payload::manager::v1::TIER_UNSPECIFIED) override;
+  int32_t CountPayloads(Transaction&, const PayloadListQuery& query = {}) override;
+  Result SetPayloadLabels(Transaction&, const payload::util::UUID& id, const std::map<std::string, std::string>& labels) override;
   Result  UpdatePayload(Transaction&, const model::PayloadRecord&) override;
   Result  DeletePayload(Transaction&, const payload::util::UUID&) override;
   std::vector<model::PayloadRecord> ListExpiredPayloads(Transaction&, uint64_t now_ms) override;

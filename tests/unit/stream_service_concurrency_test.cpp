@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -51,8 +52,11 @@ class HookedRepository : public Repository {
   std::vector<payload::db::model::PayloadRecord> ListPayloads(Transaction& tx, const payload::db::PayloadListQuery& query = {}) override {
     return inner_.ListPayloads(tx, query);
   }
-  int32_t CountPayloads(Transaction& tx, payload::manager::v1::Tier tier_filter = payload::manager::v1::TIER_UNSPECIFIED) override {
-    return inner_.CountPayloads(tx, tier_filter);
+  int32_t CountPayloads(Transaction& tx, const payload::db::PayloadListQuery& query = {}) override {
+    return inner_.CountPayloads(tx, query);
+  }
+  payload::db::Result SetPayloadLabels(Transaction& tx, const payload::util::UUID& id, const std::map<std::string, std::string>& labels) override {
+    return inner_.SetPayloadLabels(tx, id, labels);
   }
 
   Result UpdatePayload(Transaction& tx, const payload::db::model::PayloadRecord& record) override {

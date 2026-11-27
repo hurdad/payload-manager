@@ -1,6 +1,10 @@
 #include "pg_repository.hpp"
 
+#include <google/protobuf/struct.pb.h>
+#include <google/protobuf/util/json_util.h>
+
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -41,9 +45,30 @@ PgTransaction& PgRepository::TX(Transaction& t) {
   return static_cast<PgTransaction&>(t);
 }
 
+// Labels are a flat JSON object of strings in the labels JSONB column. The
+// protobuf JSON codec does the quoting, so no value can break out of it.
+static std::string LabelsToJson(const std::map<std::string, std::string>& labels) {
+  google::protobuf::Struct s;
+  for (const auto& [k, v] : labels) (*s.mutable_fields())[k].set_string_value(v);
+  std::string out;
+  if (!google::protobuf::util::MessageToJsonString(s, &out).ok()) throw std::runtime_error("labels: cannot encode as JSON");
+  return out;
+}
+
+static std::map<std::string, std::string> LabelsFromJson(const std::string& json) {
+  google::protobuf::Struct s;
+  if (!google::protobuf::util::JsonStringToMessage(json, &s).ok()) throw std::runtime_error("labels: stored value is not a JSON object");
+  std::map<std::string, std::string> out;
+  for (const auto& [k, v] : s.fields()) {
+    if (v.kind_case() != google::protobuf::Value::kStringValue) throw std::runtime_error("labels: value for '" + k + "' is not a string");
+    out.emplace(k, v.string_value());
+  }
+  return out;
+}
+
 // One payload row, in the column order every payload SELECT here uses:
 // id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,
-// spill_target,created_at_ms,min_residency_tier,require_durable.
+// spill_target,created_at_ms,min_residency_tier,require_durable,labels::text.
 // GetPayload, ListPayloads and ListExpiredPayloads each had a copy of this.
 template <typename Row>
 model::PayloadRecord PayloadFromRow(const Row& row) {
@@ -60,6 +85,7 @@ model::PayloadRecord PayloadFromRow(const Row& row) {
   r.created_at_ms      = row[9].is_null() ? 0 : row[9].template as<uint64_t>();
   r.min_residency_tier = row[10].is_null() ? 0 : row[10].template as<int>();
   r.require_durable    = row[11].is_null() ? false : (row[11].template as<int>() != 0);
+  r.labels             = LabelsFromJson(row[12].is_null() ? "{}" : row[12].c_str());
   return r;
 }
 
@@ -74,9 +100,10 @@ Result PgRepository::Translate(const std::exception& e) {
 
 Result PgRepository::InsertPayload(Transaction& t, const model::PayloadRecord& r) {
   try {
-    TX(t).Work().exec(pqxx::prepped{"insert_payload"}, pqxx::params{payload::util::ToString(r.id), (int)r.tier, (int)r.state, r.size_bytes, r.version,
-                                                                    r.expires_at_ms, (int)r.no_evict, r.eviction_priority, r.spill_target,
-                                                                    r.created_at_ms, r.min_residency_tier, (int)r.require_durable});
+    TX(t).Work().exec(
+        pqxx::prepped{"insert_payload"},
+        pqxx::params{payload::util::ToString(r.id), (int)r.tier, (int)r.state, r.size_bytes, r.version, r.expires_at_ms, (int)r.no_evict,
+                     r.eviction_priority, r.spill_target, r.created_at_ms, r.min_residency_tier, (int)r.require_durable, LabelsToJson(r.labels)});
     return Result::Ok();
   } catch (const std::exception& e) {
     return Translate(e);
@@ -98,13 +125,18 @@ std::vector<model::PayloadRecord> PgRepository::ListPayloads(Transaction& t, con
   try {
     std::string sql =
         "SELECT "
-        "id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,spill_target,created_at_ms,min_residency_tier,require_durable"
-        " FROM payload WHERE TRUE";
+        "id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,spill_target,created_at_ms,min_residency_tier,require_durable,"
+        "labels::text FROM payload WHERE TRUE";
     pqxx::params params;
     int          n = 0;
     if (q.tier != payload::manager::v1::TIER_UNSPECIFIED) {
       sql += " AND tier=$" + std::to_string(++n);
       params.append(static_cast<int>(q.tier));
+    }
+    if (!q.labels.empty()) {
+      // Containment, served by the GIN (jsonb_path_ops) index on labels.
+      sql += " AND labels @> $" + std::to_string(++n) + "::jsonb";
+      params.append(LabelsToJson(q.labels));
     }
     if (q.after) {
       // A row comparison, so (created_at_ms DESC, id DESC) indexes serve it.
@@ -129,17 +161,34 @@ std::vector<model::PayloadRecord> PgRepository::ListPayloads(Transaction& t, con
   }
 }
 
-int32_t PgRepository::CountPayloads(Transaction& t, payload::manager::v1::Tier tier_filter) {
+int32_t PgRepository::CountPayloads(Transaction& t, const PayloadListQuery& q) {
   try {
-    pqxx::result res;
-    if (tier_filter != payload::manager::v1::TIER_UNSPECIFIED) {
-      res = TX(t).Work().exec("SELECT COUNT(*) FROM payload WHERE tier=$1;", pqxx::params{static_cast<int>(tier_filter)});
-    } else {
-      res = TX(t).Work().exec("SELECT COUNT(*) FROM payload;");
+    std::string  sql = "SELECT COUNT(*) FROM payload WHERE TRUE";
+    pqxx::params params;
+    int          n = 0;
+    if (q.tier != payload::manager::v1::TIER_UNSPECIFIED) {
+      sql += " AND tier=$" + std::to_string(++n);
+      params.append(static_cast<int>(q.tier));
     }
+    if (!q.labels.empty()) {
+      sql += " AND labels @> $" + std::to_string(++n) + "::jsonb";
+      params.append(LabelsToJson(q.labels));
+    }
+    const auto res = TX(t).Work().exec(sql, params);
     return res.empty() ? 0 : res[0][0].as<int32_t>();
   } catch (const std::exception& e) {
     throw std::runtime_error(std::string("CountPayloads failed: ") + e.what());
+  }
+}
+
+Result PgRepository::SetPayloadLabels(Transaction& t, const payload::util::UUID& id, const std::map<std::string, std::string>& labels) {
+  try {
+    const auto res =
+        TX(t).Work().exec("UPDATE payload SET labels=$2::jsonb WHERE id=$1;", pqxx::params{payload::util::ToString(id), LabelsToJson(labels)});
+    if (res.affected_rows() == 0) return Result::Err(ErrorCode::NotFound);
+    return Result::Ok();
+  } catch (const std::exception& e) {
+    return Translate(e);
   }
 }
 Result PgRepository::UpdatePayload(Transaction& t, const model::PayloadRecord& r) {
@@ -157,8 +206,8 @@ std::vector<model::PayloadRecord> PgRepository::ListExpiredPayloads(Transaction&
   try {
     auto res = TX(t).Work().exec(
         "SELECT "
-        "id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,spill_target,created_at_ms,min_residency_tier,require_durable "
-        "FROM payload"
+        "id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,spill_target,created_at_ms,min_residency_tier,require_durable,"
+        "labels::text FROM payload"
         " WHERE expires_at_ms > 0 AND expires_at_ms <= $1;",
         pqxx::params{now_ms});
 

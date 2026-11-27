@@ -6,11 +6,14 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "client/cpp/channel.h"
 #include "payload/manager/services/v1/payload_admin_service.grpc.pb.h"
@@ -22,7 +25,7 @@ using namespace payload::manager::v1;
 
 static void Usage() {
   std::cout << "Usage:\n"
-            << "  payloadctl <addr> allocate <size_bytes> [tier=ram|disk-hot|disk-cold|gpu]\n"
+            << "  payloadctl <addr> allocate <size_bytes> [tier=ram|disk-hot|disk-cold|gpu] [-l key=value]...\n"
             << "  payloadctl <addr> commit <uuid>\n"
             << "  payloadctl <addr> resolve <uuid>\n"
             << "  payloadctl <addr> lease <uuid>\n"
@@ -34,7 +37,11 @@ static void Usage() {
             << "  payloadctl <addr> pin <uuid> [duration_ms]\n"
             << "  payloadctl <addr> unpin <uuid>\n"
             << "  payloadctl <addr> stats\n"
-            << "  payloadctl <addr> list [tier=ram|disk-hot|disk-cold|gpu|object]\n"
+            << "  payloadctl <addr> list [tier=ram|disk-hot|disk-cold|gpu|object] [-l key=value]...\n"
+            << "  payloadctl <addr> label <uuid> [key=value | key-]...   set or remove labels; prints the result\n"
+            << "\n"
+            << "-l/--label key=value attaches a label on allocate, and on list keeps only\n"
+            << "payloads that carry every given label.\n"
             << "\n"
             << "<addr> is a gRPC target:\n"
             << "  host:port                              TCP\n"
@@ -105,6 +112,45 @@ static std::string ToUuidString(const std::string& bytes) {
     out.push_back(kHex[b & 0x0F]);
   }
   return out;
+}
+
+// "key=value" -> {key, value}. The server checks the key's characters and
+// the limits; this only splits.
+static std::optional<std::pair<std::string, std::string>> ParseLabel(const std::string& arg) {
+  const auto eq = arg.find('=');
+  if (eq == std::string::npos || eq == 0) return std::nullopt;
+  return std::make_pair(arg.substr(0, eq), arg.substr(eq + 1));
+}
+
+// Splits the arguments after a command into -l/--label pairs and the rest.
+// Returns false, having said why, on a malformed label.
+static bool SplitLabelArgs(int argc, char** argv, int first, google::protobuf::Map<std::string, std::string>* labels,
+                           std::vector<std::string>* rest) {
+  for (int i = first; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "-l" || arg == "--label") {
+      if (i + 1 >= argc) {
+        std::cerr << arg << " needs a key=value\n";
+        return false;
+      }
+      const auto kv = ParseLabel(argv[++i]);
+      if (!kv) {
+        std::cerr << "invalid label '" << argv[i] << "': expected key=value\n";
+        return false;
+      }
+      (*labels)[kv->first] = kv->second;
+    } else {
+      rest->push_back(arg);
+    }
+  }
+  return true;
+}
+
+static std::string FormatLabels(const google::protobuf::Map<std::string, std::string>& labels) {
+  const std::map<std::string, std::string> sorted(labels.begin(), labels.end());
+  std::string                              out;
+  for (const auto& [k, v] : sorted) out += (out.empty() ? "" : ",") + k + "=" + v;
+  return out.empty() ? "-" : out;
 }
 
 static std::optional<Tier> ParseTier(std::string value) {
@@ -182,17 +228,24 @@ int main(int argc, char** argv) {
       return 1;
     }
 
+    AllocatePayloadRequest   req;
+    std::vector<std::string> rest;
+    if (!SplitLabelArgs(argc, argv, 4, req.mutable_labels(), &rest)) return 1;
+    if (rest.size() > 1) {
+      std::cerr << "unexpected argument: " << rest[1] << "\n";
+      return 1;
+    }
+
     Tier preferred_tier = TIER_RAM;
-    if (argc >= 5) {
-      auto parsed = ParseTier(argv[4]);
+    if (!rest.empty()) {
+      auto parsed = ParseTier(rest[0]);
       if (!parsed.has_value()) {
-        std::cerr << "unsupported tier: " << argv[4] << "\n";
+        std::cerr << "unsupported tier: " << rest[0] << "\n";
         return 1;
       }
       preferred_tier = parsed.value();
     }
 
-    AllocatePayloadRequest req;
     req.set_size_bytes(size_bytes);
     req.set_preferred_tier(preferred_tier);
 
@@ -463,11 +516,17 @@ int main(int argc, char** argv) {
   // ------------------------------------------------------------
 
   if (cmd == "list") {
-    ListPayloadsRequest req;
-    if (argc >= 4) {
-      auto parsed = ParseTier(argv[3]);
+    ListPayloadsRequest      req;
+    std::vector<std::string> rest;
+    if (!SplitLabelArgs(argc, argv, 3, req.mutable_label_selector(), &rest)) return 1;
+    if (rest.size() > 1) {
+      std::cerr << "unexpected argument: " << rest[1] << "\n";
+      return 1;
+    }
+    if (!rest.empty()) {
+      auto parsed = ParseTier(rest[0]);
       if (!parsed.has_value()) {
-        std::cerr << "unsupported tier: " << argv[3] << "\n";
+        std::cerr << "unsupported tier: " << rest[0] << "\n";
         return 1;
       }
       req.set_tier_filter(parsed.value());
@@ -483,7 +542,7 @@ int main(int argc, char** argv) {
     }
 
     std::cout << std::left << std::setw(38) << "UUID" << std::setw(11) << "TIER" << std::setw(12) << "STATE" << std::setw(14) << "SIZE"
-              << std::setw(10) << "AGE(s)" << std::setw(8) << "LEASES" << "\n";
+              << std::setw(10) << "AGE(s)" << std::setw(8) << "LEASES" << "LABELS" << "\n";
 
     const uint64_t now_ms =
         static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
@@ -507,10 +566,42 @@ int main(int argc, char** argv) {
       const std::string age = p.created_at_ms() > 0 ? std::to_string((now_ms - p.created_at_ms()) / 1000) : "?";
 
       std::cout << std::left << std::setw(38) << uuid << std::setw(11) << kTierName[tier_idx] << std::setw(12) << kStateName[state_idx]
-                << std::setw(14) << p.size_bytes() << std::setw(10) << age << std::setw(8) << p.active_leases() << "\n";
+                << std::setw(14) << p.size_bytes() << std::setw(10) << age << std::setw(8) << p.active_leases() << FormatLabels(p.labels()) << "\n";
     }
 
     std::cout << resp.payloads_size() << " payload(s)\n";
+    return 0;
+  }
+
+  // ------------------------------------------------------------
+
+  if (cmd == "label") {
+    if (argc < 4) {
+      Usage();
+      return 1;
+    }
+    UpdatePayloadLabelsRequest req;
+    *req.mutable_id() = MakeID(argv[3]);
+    for (int i = 4; i < argc; ++i) {
+      const std::string arg = argv[i];
+      if (arg.size() > 1 && arg.back() == '-' && arg.find('=') == std::string::npos) {
+        req.add_remove(arg.substr(0, arg.size() - 1));
+      } else if (const auto kv = ParseLabel(arg)) {
+        (*req.mutable_set())[kv->first] = kv->second;
+      } else {
+        std::cerr << "invalid label '" << arg << "': expected key=value to set or key- to remove\n";
+        return 1;
+      }
+    }
+
+    UpdatePayloadLabelsResponse resp;
+    auto                        status = catalog_stub->UpdatePayloadLabels(&ctx, req, &resp);
+    if (!status.ok()) {
+      std::cerr << status.error_message() << "\n";
+      return 2;
+    }
+    const std::map<std::string, std::string> sorted(resp.labels().begin(), resp.labels().end());
+    for (const auto& [k, v] : sorted) std::cout << k << "=" << v << "\n";
     return 0;
   }
 

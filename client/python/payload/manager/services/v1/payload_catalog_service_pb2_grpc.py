@@ -118,6 +118,11 @@ class PayloadCatalogServiceStub(object):
                 request_serializer=payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.ListPayloadsRequest.SerializeToString,
                 response_deserializer=payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.ListPayloadsResponse.FromString,
                 _registered_method=True)
+        self.UpdatePayloadLabels = channel.unary_unary(
+                '/payload.manager.services.v1.PayloadCatalogService/UpdatePayloadLabels',
+                request_serializer=payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.UpdatePayloadLabelsRequest.SerializeToString,
+                response_deserializer=payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.UpdatePayloadLabelsResponse.FromString,
+                _registered_method=True)
         self.ImportPayload = channel.unary_unary(
                 '/payload.manager.services.v1.PayloadCatalogService/ImportPayload',
                 request_serializer=payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.ImportPayloadRequest.SerializeToString,
@@ -276,7 +281,15 @@ class PayloadCatalogServiceServicer(object):
 
 
         Returns a summary row for every payload known to the service.
-        Optionally filtered by tier.
+        Optionally filtered by tier and by label_selector.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def UpdatePayloadLabels(self, request, context):
+        """
+        Set and remove a payload's labels in one atomic change.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -371,6 +384,11 @@ def add_PayloadCatalogServiceServicer_to_server(servicer, server):
                     servicer.ListPayloads,
                     request_deserializer=payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.ListPayloadsRequest.FromString,
                     response_serializer=payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.ListPayloadsResponse.SerializeToString,
+            ),
+            'UpdatePayloadLabels': grpc.unary_unary_rpc_method_handler(
+                    servicer.UpdatePayloadLabels,
+                    request_deserializer=payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.UpdatePayloadLabelsRequest.FromString,
+                    response_serializer=payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.UpdatePayloadLabelsResponse.SerializeToString,
             ),
             'ImportPayload': grpc.unary_unary_rpc_method_handler(
                     servicer.ImportPayload,
@@ -744,6 +762,33 @@ class PayloadCatalogService(object):
             '/payload.manager.services.v1.PayloadCatalogService/ListPayloads',
             payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.ListPayloadsRequest.SerializeToString,
             payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.ListPayloadsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def UpdatePayloadLabels(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/payload.manager.services.v1.PayloadCatalogService/UpdatePayloadLabels',
+            payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.UpdatePayloadLabelsRequest.SerializeToString,
+            payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2.UpdatePayloadLabelsResponse.FromString,
             options,
             channel_credentials,
             insecure,

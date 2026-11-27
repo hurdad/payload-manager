@@ -449,12 +449,14 @@ std::unique_ptr<grpc::ClientContext> PayloadClient::MakeContext() const {
 }
 
 arrow::Result<PayloadClient::WritablePayload> PayloadClient::AllocateWritableBuffer(uint64_t size_bytes, payload::manager::v1::Tier preferred_tier,
-                                                                                    uint64_t ttl_ms, bool no_evict) const {
+                                                                                    uint64_t ttl_ms, bool no_evict,
+                                                                                    const std::map<std::string, std::string>& labels) const {
   payload::manager::v1::AllocatePayloadRequest req;
   req.set_size_bytes(size_bytes);
   req.set_preferred_tier(preferred_tier);
   req.set_ttl_ms(ttl_ms);
   req.set_no_evict(no_evict);
+  req.mutable_labels()->insert(labels.begin(), labels.end());
 
   payload::manager::v1::AllocatePayloadResponse resp;
   auto                                          ctx = MakeContext();
@@ -644,6 +646,14 @@ arrow::Result<payload::manager::v1::ListPayloadsResponse> PayloadClient::ListPay
   payload::manager::v1::ListPayloadsResponse response;
   auto                                       ctx = MakeContext();
   ARROW_RETURN_NOT_OK(GrpcToArrow(catalog_stub_->ListPayloads(ctx.get(), request, &response), "ListPayloads"));
+  return response;
+}
+
+arrow::Result<payload::manager::v1::UpdatePayloadLabelsResponse> PayloadClient::UpdatePayloadLabels(
+    const payload::manager::v1::UpdatePayloadLabelsRequest& request) const {
+  payload::manager::v1::UpdatePayloadLabelsResponse response;
+  auto                                              ctx = MakeContext();
+  ARROW_RETURN_NOT_OK(GrpcToArrow(catalog_stub_->UpdatePayloadLabels(ctx.get(), request, &response), "UpdatePayloadLabels"));
   return response;
 }
 

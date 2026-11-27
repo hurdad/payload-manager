@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 
 #include "internal/util/uuid.hpp"
@@ -49,6 +50,10 @@ struct PayloadRecord {
 
   // If true, spill target must be a durable tier (DISK or OBJECT).
   bool require_durable = false;
+
+  // Catalog labels. Written by InsertPayload and UpdatePayloadLabels only:
+  // UpdatePayload leaves the stored labels alone whatever this holds.
+  std::map<std::string, std::string> labels;
 };
 
 } // namespace payload::db::model

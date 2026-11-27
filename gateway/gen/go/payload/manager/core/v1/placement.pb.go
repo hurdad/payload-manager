@@ -234,8 +234,10 @@ type PayloadDescriptor struct {
 	ExpiresAt *timestamppb.Timestamp       `protobuf:"bytes,9,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	// advisory eviction behavior only
 	EvictionPolicy *EvictionPolicy `protobuf:"bytes,10,opt,name=eviction_policy,json=evictionPolicy,proto3" json:"eviction_policy,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Catalog labels (AllocatePayloadRequest.labels, UpdatePayloadLabels).
+	Labels        map[string]string `protobuf:"bytes,11,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PayloadDescriptor) Reset() {
@@ -351,6 +353,13 @@ func (x *PayloadDescriptor) GetEvictionPolicy() *EvictionPolicy {
 	return nil
 }
 
+func (x *PayloadDescriptor) GetLabels() map[string]string {
+	if x != nil {
+		return x.Labels
+	}
+	return nil
+}
+
 type isPayloadDescriptor_Location interface {
 	isPayloadDescriptor_Location()
 }
@@ -392,7 +401,7 @@ const file_payload_manager_core_v1_placement_proto_rawDesc = "" +
 	"\fDiskLocation\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12!\n" +
 	"\foffset_bytes\x18\x02 \x01(\x04R\voffsetBytes\x12!\n" +
-	"\flength_bytes\x18\x03 \x01(\x04R\vlengthBytes\"\xe5\x04\n" +
+	"\flength_bytes\x18\x03 \x01(\x04R\vlengthBytes\"\xf0\x05\n" +
 	"\x11PayloadDescriptor\x12A\n" +
 	"\n" +
 	"payload_id\x18\x01 \x01(\v2\".payload.manager.core.v1.PayloadIDR\tpayloadId\x121\n" +
@@ -407,7 +416,11 @@ const file_payload_manager_core_v1_placement_proto_rawDesc = "" +
 	"\n" +
 	"expires_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12P\n" +
 	"\x0feviction_policy\x18\n" +
-	" \x01(\v2'.payload.manager.core.v1.EvictionPolicyR\x0eevictionPolicyB\n" +
+	" \x01(\v2'.payload.manager.core.v1.EvictionPolicyR\x0eevictionPolicy\x12N\n" +
+	"\x06labels\x18\v \x03(\v26.payload.manager.core.v1.PayloadDescriptor.LabelsEntryR\x06labels\x1a9\n" +
+	"\vLabelsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\n" +
 	"\n" +
 	"\blocationB\x86\x02\n" +
 	"\x1bcom.payload.manager.core.v1B\x0ePlacementProtoP\x01ZXgithub.com/payload-manager/payload-manager/gateway/gen/go/payload/manager/core/v1;corev1\xa2\x02\x03PMC\xaa\x02\x17Payload.Manager.Core.V1\xca\x02\x17Payload\\Manager\\Core\\V1\xe2\x02#Payload\\Manager\\Core\\V1\\GPBMetadata\xea\x02\x1aPayload::Manager::Core::V1b\x06proto3"
@@ -424,33 +437,35 @@ func file_payload_manager_core_v1_placement_proto_rawDescGZIP() []byte {
 	return file_payload_manager_core_v1_placement_proto_rawDescData
 }
 
-var file_payload_manager_core_v1_placement_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_payload_manager_core_v1_placement_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_payload_manager_core_v1_placement_proto_goTypes = []any{
 	(*GpuLocation)(nil),           // 0: payload.manager.core.v1.GpuLocation
 	(*RamLocation)(nil),           // 1: payload.manager.core.v1.RamLocation
 	(*DiskLocation)(nil),          // 2: payload.manager.core.v1.DiskLocation
 	(*PayloadDescriptor)(nil),     // 3: payload.manager.core.v1.PayloadDescriptor
-	(*PayloadID)(nil),             // 4: payload.manager.core.v1.PayloadID
-	(Tier)(0),                     // 5: payload.manager.core.v1.Tier
-	(PayloadState)(0),             // 6: payload.manager.core.v1.PayloadState
-	(*timestamppb.Timestamp)(nil), // 7: google.protobuf.Timestamp
-	(*EvictionPolicy)(nil),        // 8: payload.manager.core.v1.EvictionPolicy
+	nil,                           // 4: payload.manager.core.v1.PayloadDescriptor.LabelsEntry
+	(*PayloadID)(nil),             // 5: payload.manager.core.v1.PayloadID
+	(Tier)(0),                     // 6: payload.manager.core.v1.Tier
+	(PayloadState)(0),             // 7: payload.manager.core.v1.PayloadState
+	(*timestamppb.Timestamp)(nil), // 8: google.protobuf.Timestamp
+	(*EvictionPolicy)(nil),        // 9: payload.manager.core.v1.EvictionPolicy
 }
 var file_payload_manager_core_v1_placement_proto_depIdxs = []int32{
-	4, // 0: payload.manager.core.v1.PayloadDescriptor.payload_id:type_name -> payload.manager.core.v1.PayloadID
-	5, // 1: payload.manager.core.v1.PayloadDescriptor.tier:type_name -> payload.manager.core.v1.Tier
-	6, // 2: payload.manager.core.v1.PayloadDescriptor.state:type_name -> payload.manager.core.v1.PayloadState
-	0, // 3: payload.manager.core.v1.PayloadDescriptor.gpu:type_name -> payload.manager.core.v1.GpuLocation
-	1, // 4: payload.manager.core.v1.PayloadDescriptor.ram:type_name -> payload.manager.core.v1.RamLocation
-	2, // 5: payload.manager.core.v1.PayloadDescriptor.disk:type_name -> payload.manager.core.v1.DiskLocation
-	7, // 6: payload.manager.core.v1.PayloadDescriptor.created_at:type_name -> google.protobuf.Timestamp
-	7, // 7: payload.manager.core.v1.PayloadDescriptor.expires_at:type_name -> google.protobuf.Timestamp
-	8, // 8: payload.manager.core.v1.PayloadDescriptor.eviction_policy:type_name -> payload.manager.core.v1.EvictionPolicy
-	9, // [9:9] is the sub-list for method output_type
-	9, // [9:9] is the sub-list for method input_type
-	9, // [9:9] is the sub-list for extension type_name
-	9, // [9:9] is the sub-list for extension extendee
-	0, // [0:9] is the sub-list for field type_name
+	5,  // 0: payload.manager.core.v1.PayloadDescriptor.payload_id:type_name -> payload.manager.core.v1.PayloadID
+	6,  // 1: payload.manager.core.v1.PayloadDescriptor.tier:type_name -> payload.manager.core.v1.Tier
+	7,  // 2: payload.manager.core.v1.PayloadDescriptor.state:type_name -> payload.manager.core.v1.PayloadState
+	0,  // 3: payload.manager.core.v1.PayloadDescriptor.gpu:type_name -> payload.manager.core.v1.GpuLocation
+	1,  // 4: payload.manager.core.v1.PayloadDescriptor.ram:type_name -> payload.manager.core.v1.RamLocation
+	2,  // 5: payload.manager.core.v1.PayloadDescriptor.disk:type_name -> payload.manager.core.v1.DiskLocation
+	8,  // 6: payload.manager.core.v1.PayloadDescriptor.created_at:type_name -> google.protobuf.Timestamp
+	8,  // 7: payload.manager.core.v1.PayloadDescriptor.expires_at:type_name -> google.protobuf.Timestamp
+	9,  // 8: payload.manager.core.v1.PayloadDescriptor.eviction_policy:type_name -> payload.manager.core.v1.EvictionPolicy
+	4,  // 9: payload.manager.core.v1.PayloadDescriptor.labels:type_name -> payload.manager.core.v1.PayloadDescriptor.LabelsEntry
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_payload_manager_core_v1_placement_proto_init() }
@@ -472,7 +487,7 @@ func file_payload_manager_core_v1_placement_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_payload_manager_core_v1_placement_proto_rawDesc), len(file_payload_manager_core_v1_placement_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

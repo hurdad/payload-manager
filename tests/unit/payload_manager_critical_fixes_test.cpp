@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -96,8 +97,12 @@ class LoggingRepository final : public payload::db::Repository {
   std::vector<payload::db::model::PayloadRecord> ListPayloads(payload::db::Transaction& t, const payload::db::PayloadListQuery& query = {}) override {
     return inner_->ListPayloads(Unwrap(t), query);
   }
-  int32_t CountPayloads(payload::db::Transaction& t, payload::manager::v1::Tier tier_filter = payload::manager::v1::TIER_UNSPECIFIED) override {
-    return inner_->CountPayloads(Unwrap(t), tier_filter);
+  int32_t CountPayloads(payload::db::Transaction& t, const payload::db::PayloadListQuery& query = {}) override {
+    return inner_->CountPayloads(Unwrap(t), query);
+  }
+  payload::db::Result SetPayloadLabels(payload::db::Transaction& t, const payload::util::UUID& id,
+                                       const std::map<std::string, std::string>& labels) override {
+    return inner_->SetPayloadLabels(Unwrap(t), id, labels);
   }
   payload::db::Result UpdatePayload(payload::db::Transaction& t, const payload::db::model::PayloadRecord& r) override {
     return inner_->UpdatePayload(Unwrap(t), r);

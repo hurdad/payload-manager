@@ -28,31 +28,55 @@ from payload.manager.core.v1 import types_pb2 as payload_dot_manager_dot_core_do
 from payload.manager.core.v1 import policy_pb2 as payload_dot_manager_dot_core_dot_v1_dot_policy__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n*payload/manager/runtime/v1/lifecycle.proto\x12\x1apayload.manager.runtime.v1\x1a\'payload/manager/core/v1/placement.proto\x1a payload/manager/core/v1/id.proto\x1a#payload/manager/core/v1/types.proto\x1a$payload/manager/core/v1/policy.proto\"\xc7\x01\n\x16\x41llocatePayloadRequest\x12\x12\n\nsize_bytes\x18\x01 \x01(\x04\x12\x35\n\x0epreferred_tier\x18\x02 \x01(\x0e\x32\x1d.payload.manager.core.v1.Tier\x12\x0e\n\x06ttl_ms\x18\x03 \x01(\x04\x12\x10\n\x08no_evict\x18\x04 \x01(\x08\x12@\n\x0f\x65viction_policy\x18\x05 \x01(\x0b\x32\'.payload.manager.core.v1.EvictionPolicy\"}\n\x17\x41llocatePayloadResponse\x12\x46\n\x12payload_descriptor\x18\x01 \x01(\x0b\x32*.payload.manager.core.v1.PayloadDescriptor\x12\x1a\n\x12object_upload_path\x18\x02 \x01(\t\"Z\n\x14ImportPayloadRequest\x12.\n\x02id\x18\x01 \x01(\x0b\x32\".payload.manager.core.v1.PayloadID\x12\x12\n\nsize_bytes\x18\x02 \x01(\x04\"\x17\n\x15ImportPayloadResponse\"F\n\x14\x43ommitPayloadRequest\x12.\n\x02id\x18\x01 \x01(\x0b\x32\".payload.manager.core.v1.PayloadID\"_\n\x15\x43ommitPayloadResponse\x12\x46\n\x12payload_descriptor\x18\x01 \x01(\x0b\x32*.payload.manager.core.v1.PayloadDescriptor\"N\n\rDeleteRequest\x12.\n\x02id\x18\x01 \x01(\x0b\x32\".payload.manager.core.v1.PayloadID\x12\r\n\x05\x66orce\x18\x02 \x01(\x08\"\xfc\x01\n\x0ePayloadSummary\x12.\n\x02id\x18\x01 \x01(\x0b\x32\".payload.manager.core.v1.PayloadID\x12+\n\x04tier\x18\x02 \x01(\x0e\x32\x1d.payload.manager.core.v1.Tier\x12\x34\n\x05state\x18\x03 \x01(\x0e\x32%.payload.manager.core.v1.PayloadState\x12\x12\n\nsize_bytes\x18\x04 \x01(\x04\x12\x15\n\rcreated_at_ms\x18\x05 \x01(\x04\x12\x15\n\rexpires_at_ms\x18\x06 \x01(\x04\x12\x15\n\ractive_leases\x18\x07 \x01(\r\"p\n\x13ListPayloadsRequest\x12\x32\n\x0btier_filter\x18\x01 \x01(\x0e\x32\x1d.payload.manager.core.v1.Tier\x12\x11\n\tpage_size\x18\x02 \x01(\x05\x12\x12\n\npage_token\x18\x03 \x01(\t\"\x82\x01\n\x14ListPayloadsResponse\x12<\n\x08payloads\x18\x01 \x03(\x0b\x32*.payload.manager.runtime.v1.PayloadSummary\x12\x17\n\x0fnext_page_token\x18\x02 \x01(\t\x12\x13\n\x0btotal_count\x18\x03 \x01(\x05\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n*payload/manager/runtime/v1/lifecycle.proto\x12\x1apayload.manager.runtime.v1\x1a\'payload/manager/core/v1/placement.proto\x1a payload/manager/core/v1/id.proto\x1a#payload/manager/core/v1/types.proto\x1a$payload/manager/core/v1/policy.proto\"\xc6\x02\n\x16\x41llocatePayloadRequest\x12\x12\n\nsize_bytes\x18\x01 \x01(\x04\x12\x35\n\x0epreferred_tier\x18\x02 \x01(\x0e\x32\x1d.payload.manager.core.v1.Tier\x12\x0e\n\x06ttl_ms\x18\x03 \x01(\x04\x12\x10\n\x08no_evict\x18\x04 \x01(\x08\x12@\n\x0f\x65viction_policy\x18\x05 \x01(\x0b\x32\'.payload.manager.core.v1.EvictionPolicy\x12N\n\x06labels\x18\x06 \x03(\x0b\x32>.payload.manager.runtime.v1.AllocatePayloadRequest.LabelsEntry\x1a-\n\x0bLabelsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"}\n\x17\x41llocatePayloadResponse\x12\x46\n\x12payload_descriptor\x18\x01 \x01(\x0b\x32*.payload.manager.core.v1.PayloadDescriptor\x12\x1a\n\x12object_upload_path\x18\x02 \x01(\t\"Z\n\x14ImportPayloadRequest\x12.\n\x02id\x18\x01 \x01(\x0b\x32\".payload.manager.core.v1.PayloadID\x12\x12\n\nsize_bytes\x18\x02 \x01(\x04\"\x17\n\x15ImportPayloadResponse\"F\n\x14\x43ommitPayloadRequest\x12.\n\x02id\x18\x01 \x01(\x0b\x32\".payload.manager.core.v1.PayloadID\"_\n\x15\x43ommitPayloadResponse\x12\x46\n\x12payload_descriptor\x18\x01 \x01(\x0b\x32*.payload.manager.core.v1.PayloadDescriptor\"N\n\rDeleteRequest\x12.\n\x02id\x18\x01 \x01(\x0b\x32\".payload.manager.core.v1.PayloadID\x12\r\n\x05\x66orce\x18\x02 \x01(\x08\"\xf3\x02\n\x0ePayloadSummary\x12.\n\x02id\x18\x01 \x01(\x0b\x32\".payload.manager.core.v1.PayloadID\x12+\n\x04tier\x18\x02 \x01(\x0e\x32\x1d.payload.manager.core.v1.Tier\x12\x34\n\x05state\x18\x03 \x01(\x0e\x32%.payload.manager.core.v1.PayloadState\x12\x12\n\nsize_bytes\x18\x04 \x01(\x04\x12\x15\n\rcreated_at_ms\x18\x05 \x01(\x04\x12\x15\n\rexpires_at_ms\x18\x06 \x01(\x04\x12\x15\n\ractive_leases\x18\x07 \x01(\r\x12\x46\n\x06labels\x18\x08 \x03(\x0b\x32\x36.payload.manager.runtime.v1.PayloadSummary.LabelsEntry\x1a-\n\x0bLabelsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"\x82\x02\n\x13ListPayloadsRequest\x12\x32\n\x0btier_filter\x18\x01 \x01(\x0e\x32\x1d.payload.manager.core.v1.Tier\x12\x11\n\tpage_size\x18\x02 \x01(\x05\x12\x12\n\npage_token\x18\x03 \x01(\t\x12Z\n\x0elabel_selector\x18\x04 \x03(\x0b\x32\x42.payload.manager.runtime.v1.ListPayloadsRequest.LabelSelectorEntry\x1a\x34\n\x12LabelSelectorEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"\x82\x01\n\x14ListPayloadsResponse\x12<\n\x08payloads\x18\x01 \x03(\x0b\x32*.payload.manager.runtime.v1.PayloadSummary\x12\x17\n\x0fnext_page_token\x18\x02 \x01(\t\x12\x13\n\x0btotal_count\x18\x03 \x01(\x05\"\xd6\x01\n\x1aUpdatePayloadLabelsRequest\x12.\n\x02id\x18\x01 \x01(\x0b\x32\".payload.manager.core.v1.PayloadID\x12L\n\x03set\x18\x02 \x03(\x0b\x32?.payload.manager.runtime.v1.UpdatePayloadLabelsRequest.SetEntry\x12\x0e\n\x06remove\x18\x03 \x03(\t\x1a*\n\x08SetEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"\xd1\x01\n\x1bUpdatePayloadLabelsResponse\x12.\n\x02id\x18\x01 \x01(\x0b\x32\".payload.manager.core.v1.PayloadID\x12S\n\x06labels\x18\x02 \x03(\x0b\x32\x43.payload.manager.runtime.v1.UpdatePayloadLabelsResponse.LabelsEntry\x1a-\n\x0bLabelsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'payload.manager.runtime.v1.lifecycle_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
+  _globals['_ALLOCATEPAYLOADREQUEST_LABELSENTRY']._loaded_options = None
+  _globals['_ALLOCATEPAYLOADREQUEST_LABELSENTRY']._serialized_options = b'8\001'
+  _globals['_PAYLOADSUMMARY_LABELSENTRY']._loaded_options = None
+  _globals['_PAYLOADSUMMARY_LABELSENTRY']._serialized_options = b'8\001'
+  _globals['_LISTPAYLOADSREQUEST_LABELSELECTORENTRY']._loaded_options = None
+  _globals['_LISTPAYLOADSREQUEST_LABELSELECTORENTRY']._serialized_options = b'8\001'
+  _globals['_UPDATEPAYLOADLABELSREQUEST_SETENTRY']._loaded_options = None
+  _globals['_UPDATEPAYLOADLABELSREQUEST_SETENTRY']._serialized_options = b'8\001'
+  _globals['_UPDATEPAYLOADLABELSRESPONSE_LABELSENTRY']._loaded_options = None
+  _globals['_UPDATEPAYLOADLABELSRESPONSE_LABELSENTRY']._serialized_options = b'8\001'
   _globals['_ALLOCATEPAYLOADREQUEST']._serialized_start=225
-  _globals['_ALLOCATEPAYLOADREQUEST']._serialized_end=424
-  _globals['_ALLOCATEPAYLOADRESPONSE']._serialized_start=426
-  _globals['_ALLOCATEPAYLOADRESPONSE']._serialized_end=551
-  _globals['_IMPORTPAYLOADREQUEST']._serialized_start=553
-  _globals['_IMPORTPAYLOADREQUEST']._serialized_end=643
-  _globals['_IMPORTPAYLOADRESPONSE']._serialized_start=645
-  _globals['_IMPORTPAYLOADRESPONSE']._serialized_end=668
-  _globals['_COMMITPAYLOADREQUEST']._serialized_start=670
-  _globals['_COMMITPAYLOADREQUEST']._serialized_end=740
-  _globals['_COMMITPAYLOADRESPONSE']._serialized_start=742
-  _globals['_COMMITPAYLOADRESPONSE']._serialized_end=837
-  _globals['_DELETEREQUEST']._serialized_start=839
-  _globals['_DELETEREQUEST']._serialized_end=917
-  _globals['_PAYLOADSUMMARY']._serialized_start=920
-  _globals['_PAYLOADSUMMARY']._serialized_end=1172
-  _globals['_LISTPAYLOADSREQUEST']._serialized_start=1174
-  _globals['_LISTPAYLOADSREQUEST']._serialized_end=1286
-  _globals['_LISTPAYLOADSRESPONSE']._serialized_start=1289
-  _globals['_LISTPAYLOADSRESPONSE']._serialized_end=1419
+  _globals['_ALLOCATEPAYLOADREQUEST']._serialized_end=551
+  _globals['_ALLOCATEPAYLOADREQUEST_LABELSENTRY']._serialized_start=506
+  _globals['_ALLOCATEPAYLOADREQUEST_LABELSENTRY']._serialized_end=551
+  _globals['_ALLOCATEPAYLOADRESPONSE']._serialized_start=553
+  _globals['_ALLOCATEPAYLOADRESPONSE']._serialized_end=678
+  _globals['_IMPORTPAYLOADREQUEST']._serialized_start=680
+  _globals['_IMPORTPAYLOADREQUEST']._serialized_end=770
+  _globals['_IMPORTPAYLOADRESPONSE']._serialized_start=772
+  _globals['_IMPORTPAYLOADRESPONSE']._serialized_end=795
+  _globals['_COMMITPAYLOADREQUEST']._serialized_start=797
+  _globals['_COMMITPAYLOADREQUEST']._serialized_end=867
+  _globals['_COMMITPAYLOADRESPONSE']._serialized_start=869
+  _globals['_COMMITPAYLOADRESPONSE']._serialized_end=964
+  _globals['_DELETEREQUEST']._serialized_start=966
+  _globals['_DELETEREQUEST']._serialized_end=1044
+  _globals['_PAYLOADSUMMARY']._serialized_start=1047
+  _globals['_PAYLOADSUMMARY']._serialized_end=1418
+  _globals['_PAYLOADSUMMARY_LABELSENTRY']._serialized_start=506
+  _globals['_PAYLOADSUMMARY_LABELSENTRY']._serialized_end=551
+  _globals['_LISTPAYLOADSREQUEST']._serialized_start=1421
+  _globals['_LISTPAYLOADSREQUEST']._serialized_end=1679
+  _globals['_LISTPAYLOADSREQUEST_LABELSELECTORENTRY']._serialized_start=1627
+  _globals['_LISTPAYLOADSREQUEST_LABELSELECTORENTRY']._serialized_end=1679
+  _globals['_LISTPAYLOADSRESPONSE']._serialized_start=1682
+  _globals['_LISTPAYLOADSRESPONSE']._serialized_end=1812
+  _globals['_UPDATEPAYLOADLABELSREQUEST']._serialized_start=1815
+  _globals['_UPDATEPAYLOADLABELSREQUEST']._serialized_end=2029
+  _globals['_UPDATEPAYLOADLABELSREQUEST_SETENTRY']._serialized_start=1987
+  _globals['_UPDATEPAYLOADLABELSREQUEST_SETENTRY']._serialized_end=2029
+  _globals['_UPDATEPAYLOADLABELSRESPONSE']._serialized_start=2032
+  _globals['_UPDATEPAYLOADLABELSRESPONSE']._serialized_end=2241
+  _globals['_UPDATEPAYLOADLABELSRESPONSE_LABELSENTRY']._serialized_start=506
+  _globals['_UPDATEPAYLOADLABELSRESPONSE_LABELSENTRY']._serialized_end=551
 # @@protoc_insertion_point(module_scope)

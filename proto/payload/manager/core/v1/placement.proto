@@ -57,4 +57,7 @@ message PayloadDescriptor {
 
   // advisory eviction behavior only
   EvictionPolicy eviction_policy = 10;
+
+  // Catalog labels (AllocatePayloadRequest.labels, UpdatePayloadLabels).
+  map<string, string> labels = 11;
 }

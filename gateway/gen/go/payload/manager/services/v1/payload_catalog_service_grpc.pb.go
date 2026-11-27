@@ -35,6 +35,7 @@ const (
 	PayloadCatalogService_UpdatePayloadMetadata_FullMethodName      = "/payload.manager.services.v1.PayloadCatalogService/UpdatePayloadMetadata"
 	PayloadCatalogService_AppendPayloadMetadataEvent_FullMethodName = "/payload.manager.services.v1.PayloadCatalogService/AppendPayloadMetadataEvent"
 	PayloadCatalogService_ListPayloads_FullMethodName               = "/payload.manager.services.v1.PayloadCatalogService/ListPayloads"
+	PayloadCatalogService_UpdatePayloadLabels_FullMethodName        = "/payload.manager.services.v1.PayloadCatalogService/UpdatePayloadLabels"
 	PayloadCatalogService_ImportPayload_FullMethodName              = "/payload.manager.services.v1.PayloadCatalogService/ImportPayload"
 )
 
@@ -94,8 +95,11 @@ type PayloadCatalogServiceClient interface {
 	AppendPayloadMetadataEvent(ctx context.Context, in *v11.AppendPayloadMetadataEventRequest, opts ...grpc.CallOption) (*v11.AppendPayloadMetadataEventResponse, error)
 	//
 	//Returns a summary row for every payload known to the service.
-	//Optionally filtered by tier.
+	//Optionally filtered by tier and by label_selector.
 	ListPayloads(ctx context.Context, in *v1.ListPayloadsRequest, opts ...grpc.CallOption) (*v1.ListPayloadsResponse, error)
+	//
+	//Set and remove a payload's labels in one atomic change.
+	UpdatePayloadLabels(ctx context.Context, in *v1.UpdatePayloadLabelsRequest, opts ...grpc.CallOption) (*v1.UpdatePayloadLabelsResponse, error)
 	//
 	//Register an externally-uploaded object-tier payload as DURABLE.
 	//
@@ -249,6 +253,16 @@ func (c *payloadCatalogServiceClient) ListPayloads(ctx context.Context, in *v1.L
 	return out, nil
 }
 
+func (c *payloadCatalogServiceClient) UpdatePayloadLabels(ctx context.Context, in *v1.UpdatePayloadLabelsRequest, opts ...grpc.CallOption) (*v1.UpdatePayloadLabelsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.UpdatePayloadLabelsResponse)
+	err := c.cc.Invoke(ctx, PayloadCatalogService_UpdatePayloadLabels_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *payloadCatalogServiceClient) ImportPayload(ctx context.Context, in *v1.ImportPayloadRequest, opts ...grpc.CallOption) (*v1.ImportPayloadResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(v1.ImportPayloadResponse)
@@ -315,8 +329,11 @@ type PayloadCatalogServiceServer interface {
 	AppendPayloadMetadataEvent(context.Context, *v11.AppendPayloadMetadataEventRequest) (*v11.AppendPayloadMetadataEventResponse, error)
 	//
 	//Returns a summary row for every payload known to the service.
-	//Optionally filtered by tier.
+	//Optionally filtered by tier and by label_selector.
 	ListPayloads(context.Context, *v1.ListPayloadsRequest) (*v1.ListPayloadsResponse, error)
+	//
+	//Set and remove a payload's labels in one atomic change.
+	UpdatePayloadLabels(context.Context, *v1.UpdatePayloadLabelsRequest) (*v1.UpdatePayloadLabelsResponse, error)
 	//
 	//Register an externally-uploaded object-tier payload as DURABLE.
 	//
@@ -378,6 +395,9 @@ func (UnimplementedPayloadCatalogServiceServer) AppendPayloadMetadataEvent(conte
 }
 func (UnimplementedPayloadCatalogServiceServer) ListPayloads(context.Context, *v1.ListPayloadsRequest) (*v1.ListPayloadsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListPayloads not implemented")
+}
+func (UnimplementedPayloadCatalogServiceServer) UpdatePayloadLabels(context.Context, *v1.UpdatePayloadLabelsRequest) (*v1.UpdatePayloadLabelsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdatePayloadLabels not implemented")
 }
 func (UnimplementedPayloadCatalogServiceServer) ImportPayload(context.Context, *v1.ImportPayloadRequest) (*v1.ImportPayloadResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ImportPayload not implemented")
@@ -637,6 +657,24 @@ func _PayloadCatalogService_ListPayloads_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PayloadCatalogService_UpdatePayloadLabels_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.UpdatePayloadLabelsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PayloadCatalogServiceServer).UpdatePayloadLabels(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PayloadCatalogService_UpdatePayloadLabels_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PayloadCatalogServiceServer).UpdatePayloadLabels(ctx, req.(*v1.UpdatePayloadLabelsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PayloadCatalogService_ImportPayload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(v1.ImportPayloadRequest)
 	if err := dec(in); err != nil {
@@ -713,6 +751,10 @@ var PayloadCatalogService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListPayloads",
 			Handler:    _PayloadCatalogService_ListPayloads_Handler,
+		},
+		{
+			MethodName: "UpdatePayloadLabels",
+			Handler:    _PayloadCatalogService_UpdatePayloadLabels_Handler,
 		},
 		{
 			MethodName: "ImportPayload",

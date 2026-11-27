@@ -31,8 +31,13 @@ type AllocatePayloadRequest struct {
 	TtlMs          uint64                 `protobuf:"varint,3,opt,name=ttl_ms,json=ttlMs,proto3" json:"ttl_ms,omitempty"`
 	NoEvict        bool                   `protobuf:"varint,4,opt,name=no_evict,json=noEvict,proto3" json:"no_evict,omitempty"`
 	EvictionPolicy *v1.EvictionPolicy     `protobuf:"bytes,5,opt,name=eviction_policy,json=evictionPolicy,proto3" json:"eviction_policy,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Free-form string labels for finding the payload later with
+	// ListPayloadsRequest.label_selector (producer, run, sensor, ...).
+	// Labels: at most 64; keys 1-63 characters of [a-z0-9._/-]; values at
+	// most 256 bytes. Anything else is INVALID_ARGUMENT.
+	Labels        map[string]string `protobuf:"bytes,6,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AllocatePayloadRequest) Reset() {
@@ -96,6 +101,13 @@ func (x *AllocatePayloadRequest) GetNoEvict() bool {
 func (x *AllocatePayloadRequest) GetEvictionPolicy() *v1.EvictionPolicy {
 	if x != nil {
 		return x.EvictionPolicy
+	}
+	return nil
+}
+
+func (x *AllocatePayloadRequest) GetLabels() map[string]string {
+	if x != nil {
+		return x.Labels
 	}
 	return nil
 }
@@ -397,6 +409,7 @@ type PayloadSummary struct {
 	CreatedAtMs   uint64                 `protobuf:"varint,5,opt,name=created_at_ms,json=createdAtMs,proto3" json:"created_at_ms,omitempty"` // 0 = unknown (legacy row)
 	ExpiresAtMs   uint64                 `protobuf:"varint,6,opt,name=expires_at_ms,json=expiresAtMs,proto3" json:"expires_at_ms,omitempty"` // 0 = no expiration
 	ActiveLeases  uint32                 `protobuf:"varint,7,opt,name=active_leases,json=activeLeases,proto3" json:"active_leases,omitempty"`
+	Labels        map[string]string      `protobuf:"bytes,8,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -480,6 +493,13 @@ func (x *PayloadSummary) GetActiveLeases() uint32 {
 	return 0
 }
 
+func (x *PayloadSummary) GetLabels() map[string]string {
+	if x != nil {
+		return x.Labels
+	}
+	return nil
+}
+
 type ListPayloadsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Optional tier filter; TIER_UNSPECIFIED means return all tiers.
@@ -488,7 +508,10 @@ type ListPayloadsRequest struct {
 	PageSize int32 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Opaque cursor from a previous ListPayloadsResponse.next_page_token.
 	// Omit or leave empty to start from the beginning.
-	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Only payloads that have every one of these labels with exactly these
+	// values. Empty matches every payload. total_count honours it too.
+	LabelSelector map[string]string `protobuf:"bytes,4,rep,name=label_selector,json=labelSelector,proto3" json:"label_selector,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -542,6 +565,13 @@ func (x *ListPayloadsRequest) GetPageToken() string {
 		return x.PageToken
 	}
 	return ""
+}
+
+func (x *ListPayloadsRequest) GetLabelSelector() map[string]string {
+	if x != nil {
+		return x.LabelSelector
+	}
+	return nil
 }
 
 type ListPayloadsResponse struct {
@@ -606,18 +636,137 @@ func (x *ListPayloadsResponse) GetTotalCount() int32 {
 	return 0
 }
 
+// Change a payload's labels: `set` adds or overwrites, `remove` deletes keys
+// (a key in both is set). The response carries the labels as they now are,
+// so an empty request reads them.
+type UpdatePayloadLabelsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            *v1.PayloadID          `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Set           map[string]string      `protobuf:"bytes,2,rep,name=set,proto3" json:"set,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Remove        []string               `protobuf:"bytes,3,rep,name=remove,proto3" json:"remove,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdatePayloadLabelsRequest) Reset() {
+	*x = UpdatePayloadLabelsRequest{}
+	mi := &file_payload_manager_runtime_v1_lifecycle_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdatePayloadLabelsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdatePayloadLabelsRequest) ProtoMessage() {}
+
+func (x *UpdatePayloadLabelsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_payload_manager_runtime_v1_lifecycle_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdatePayloadLabelsRequest.ProtoReflect.Descriptor instead.
+func (*UpdatePayloadLabelsRequest) Descriptor() ([]byte, []int) {
+	return file_payload_manager_runtime_v1_lifecycle_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *UpdatePayloadLabelsRequest) GetId() *v1.PayloadID {
+	if x != nil {
+		return x.Id
+	}
+	return nil
+}
+
+func (x *UpdatePayloadLabelsRequest) GetSet() map[string]string {
+	if x != nil {
+		return x.Set
+	}
+	return nil
+}
+
+func (x *UpdatePayloadLabelsRequest) GetRemove() []string {
+	if x != nil {
+		return x.Remove
+	}
+	return nil
+}
+
+type UpdatePayloadLabelsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            *v1.PayloadID          `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Labels        map[string]string      `protobuf:"bytes,2,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdatePayloadLabelsResponse) Reset() {
+	*x = UpdatePayloadLabelsResponse{}
+	mi := &file_payload_manager_runtime_v1_lifecycle_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdatePayloadLabelsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdatePayloadLabelsResponse) ProtoMessage() {}
+
+func (x *UpdatePayloadLabelsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_payload_manager_runtime_v1_lifecycle_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdatePayloadLabelsResponse.ProtoReflect.Descriptor instead.
+func (*UpdatePayloadLabelsResponse) Descriptor() ([]byte, []int) {
+	return file_payload_manager_runtime_v1_lifecycle_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *UpdatePayloadLabelsResponse) GetId() *v1.PayloadID {
+	if x != nil {
+		return x.Id
+	}
+	return nil
+}
+
+func (x *UpdatePayloadLabelsResponse) GetLabels() map[string]string {
+	if x != nil {
+		return x.Labels
+	}
+	return nil
+}
+
 var File_payload_manager_runtime_v1_lifecycle_proto protoreflect.FileDescriptor
 
 const file_payload_manager_runtime_v1_lifecycle_proto_rawDesc = "" +
 	"\n" +
-	"*payload/manager/runtime/v1/lifecycle.proto\x12\x1apayload.manager.runtime.v1\x1a'payload/manager/core/v1/placement.proto\x1a payload/manager/core/v1/id.proto\x1a#payload/manager/core/v1/types.proto\x1a$payload/manager/core/v1/policy.proto\"\x81\x02\n" +
+	"*payload/manager/runtime/v1/lifecycle.proto\x12\x1apayload.manager.runtime.v1\x1a'payload/manager/core/v1/placement.proto\x1a payload/manager/core/v1/id.proto\x1a#payload/manager/core/v1/types.proto\x1a$payload/manager/core/v1/policy.proto\"\x94\x03\n" +
 	"\x16AllocatePayloadRequest\x12\x1d\n" +
 	"\n" +
 	"size_bytes\x18\x01 \x01(\x04R\tsizeBytes\x12D\n" +
 	"\x0epreferred_tier\x18\x02 \x01(\x0e2\x1d.payload.manager.core.v1.TierR\rpreferredTier\x12\x15\n" +
 	"\x06ttl_ms\x18\x03 \x01(\x04R\x05ttlMs\x12\x19\n" +
 	"\bno_evict\x18\x04 \x01(\bR\anoEvict\x12P\n" +
-	"\x0feviction_policy\x18\x05 \x01(\v2'.payload.manager.core.v1.EvictionPolicyR\x0eevictionPolicy\"\xa2\x01\n" +
+	"\x0feviction_policy\x18\x05 \x01(\v2'.payload.manager.core.v1.EvictionPolicyR\x0eevictionPolicy\x12V\n" +
+	"\x06labels\x18\x06 \x03(\v2>.payload.manager.runtime.v1.AllocatePayloadRequest.LabelsEntryR\x06labels\x1a9\n" +
+	"\vLabelsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa2\x01\n" +
 	"\x17AllocatePayloadResponse\x12Y\n" +
 	"\x12payload_descriptor\x18\x01 \x01(\v2*.payload.manager.core.v1.PayloadDescriptorR\x11payloadDescriptor\x12,\n" +
 	"\x12object_upload_path\x18\x02 \x01(\tR\x10objectUploadPath\"i\n" +
@@ -632,7 +781,7 @@ const file_payload_manager_runtime_v1_lifecycle_proto_rawDesc = "" +
 	"\x12payload_descriptor\x18\x01 \x01(\v2*.payload.manager.core.v1.PayloadDescriptorR\x11payloadDescriptor\"Y\n" +
 	"\rDeleteRequest\x122\n" +
 	"\x02id\x18\x01 \x01(\v2\".payload.manager.core.v1.PayloadIDR\x02id\x12\x14\n" +
-	"\x05force\x18\x02 \x01(\bR\x05force\"\xc0\x02\n" +
+	"\x05force\x18\x02 \x01(\bR\x05force\"\xcb\x03\n" +
 	"\x0ePayloadSummary\x122\n" +
 	"\x02id\x18\x01 \x01(\v2\".payload.manager.core.v1.PayloadIDR\x02id\x121\n" +
 	"\x04tier\x18\x02 \x01(\x0e2\x1d.payload.manager.core.v1.TierR\x04tier\x12;\n" +
@@ -641,18 +790,39 @@ const file_payload_manager_runtime_v1_lifecycle_proto_rawDesc = "" +
 	"size_bytes\x18\x04 \x01(\x04R\tsizeBytes\x12\"\n" +
 	"\rcreated_at_ms\x18\x05 \x01(\x04R\vcreatedAtMs\x12\"\n" +
 	"\rexpires_at_ms\x18\x06 \x01(\x04R\vexpiresAtMs\x12#\n" +
-	"\ractive_leases\x18\a \x01(\rR\factiveLeases\"\x91\x01\n" +
+	"\ractive_leases\x18\a \x01(\rR\factiveLeases\x12N\n" +
+	"\x06labels\x18\b \x03(\v26.payload.manager.runtime.v1.PayloadSummary.LabelsEntryR\x06labels\x1a9\n" +
+	"\vLabelsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbe\x02\n" +
 	"\x13ListPayloadsRequest\x12>\n" +
 	"\vtier_filter\x18\x01 \x01(\x0e2\x1d.payload.manager.core.v1.TierR\n" +
 	"tierFilter\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x05R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\"\xa7\x01\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\x12i\n" +
+	"\x0elabel_selector\x18\x04 \x03(\v2B.payload.manager.runtime.v1.ListPayloadsRequest.LabelSelectorEntryR\rlabelSelector\x1a@\n" +
+	"\x12LabelSelectorEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa7\x01\n" +
 	"\x14ListPayloadsResponse\x12F\n" +
 	"\bpayloads\x18\x01 \x03(\v2*.payload.manager.runtime.v1.PayloadSummaryR\bpayloads\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\x12\x1f\n" +
 	"\vtotal_count\x18\x03 \x01(\x05R\n" +
-	"totalCountB\x9b\x02\n" +
+	"totalCount\"\xf3\x01\n" +
+	"\x1aUpdatePayloadLabelsRequest\x122\n" +
+	"\x02id\x18\x01 \x01(\v2\".payload.manager.core.v1.PayloadIDR\x02id\x12Q\n" +
+	"\x03set\x18\x02 \x03(\v2?.payload.manager.runtime.v1.UpdatePayloadLabelsRequest.SetEntryR\x03set\x12\x16\n" +
+	"\x06remove\x18\x03 \x03(\tR\x06remove\x1a6\n" +
+	"\bSetEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe9\x01\n" +
+	"\x1bUpdatePayloadLabelsResponse\x122\n" +
+	"\x02id\x18\x01 \x01(\v2\".payload.manager.core.v1.PayloadIDR\x02id\x12[\n" +
+	"\x06labels\x18\x02 \x03(\v2C.payload.manager.runtime.v1.UpdatePayloadLabelsResponse.LabelsEntryR\x06labels\x1a9\n" +
+	"\vLabelsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x9b\x02\n" +
 	"\x1ecom.payload.manager.runtime.v1B\x0eLifecycleProtoP\x01Z^github.com/payload-manager/payload-manager/gateway/gen/go/payload/manager/runtime/v1;runtimev1\xa2\x02\x03PMR\xaa\x02\x1aPayload.Manager.Runtime.V1\xca\x02\x1aPayload\\Manager\\Runtime\\V1\xe2\x02&Payload\\Manager\\Runtime\\V1\\GPBMetadata\xea\x02\x1dPayload::Manager::Runtime::V1b\x06proto3"
 
 var (
@@ -667,42 +837,56 @@ func file_payload_manager_runtime_v1_lifecycle_proto_rawDescGZIP() []byte {
 	return file_payload_manager_runtime_v1_lifecycle_proto_rawDescData
 }
 
-var file_payload_manager_runtime_v1_lifecycle_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_payload_manager_runtime_v1_lifecycle_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_payload_manager_runtime_v1_lifecycle_proto_goTypes = []any{
-	(*AllocatePayloadRequest)(nil),  // 0: payload.manager.runtime.v1.AllocatePayloadRequest
-	(*AllocatePayloadResponse)(nil), // 1: payload.manager.runtime.v1.AllocatePayloadResponse
-	(*ImportPayloadRequest)(nil),    // 2: payload.manager.runtime.v1.ImportPayloadRequest
-	(*ImportPayloadResponse)(nil),   // 3: payload.manager.runtime.v1.ImportPayloadResponse
-	(*CommitPayloadRequest)(nil),    // 4: payload.manager.runtime.v1.CommitPayloadRequest
-	(*CommitPayloadResponse)(nil),   // 5: payload.manager.runtime.v1.CommitPayloadResponse
-	(*DeleteRequest)(nil),           // 6: payload.manager.runtime.v1.DeleteRequest
-	(*PayloadSummary)(nil),          // 7: payload.manager.runtime.v1.PayloadSummary
-	(*ListPayloadsRequest)(nil),     // 8: payload.manager.runtime.v1.ListPayloadsRequest
-	(*ListPayloadsResponse)(nil),    // 9: payload.manager.runtime.v1.ListPayloadsResponse
-	(v1.Tier)(0),                    // 10: payload.manager.core.v1.Tier
-	(*v1.EvictionPolicy)(nil),       // 11: payload.manager.core.v1.EvictionPolicy
-	(*v1.PayloadDescriptor)(nil),    // 12: payload.manager.core.v1.PayloadDescriptor
-	(*v1.PayloadID)(nil),            // 13: payload.manager.core.v1.PayloadID
-	(v1.PayloadState)(0),            // 14: payload.manager.core.v1.PayloadState
+	(*AllocatePayloadRequest)(nil),      // 0: payload.manager.runtime.v1.AllocatePayloadRequest
+	(*AllocatePayloadResponse)(nil),     // 1: payload.manager.runtime.v1.AllocatePayloadResponse
+	(*ImportPayloadRequest)(nil),        // 2: payload.manager.runtime.v1.ImportPayloadRequest
+	(*ImportPayloadResponse)(nil),       // 3: payload.manager.runtime.v1.ImportPayloadResponse
+	(*CommitPayloadRequest)(nil),        // 4: payload.manager.runtime.v1.CommitPayloadRequest
+	(*CommitPayloadResponse)(nil),       // 5: payload.manager.runtime.v1.CommitPayloadResponse
+	(*DeleteRequest)(nil),               // 6: payload.manager.runtime.v1.DeleteRequest
+	(*PayloadSummary)(nil),              // 7: payload.manager.runtime.v1.PayloadSummary
+	(*ListPayloadsRequest)(nil),         // 8: payload.manager.runtime.v1.ListPayloadsRequest
+	(*ListPayloadsResponse)(nil),        // 9: payload.manager.runtime.v1.ListPayloadsResponse
+	(*UpdatePayloadLabelsRequest)(nil),  // 10: payload.manager.runtime.v1.UpdatePayloadLabelsRequest
+	(*UpdatePayloadLabelsResponse)(nil), // 11: payload.manager.runtime.v1.UpdatePayloadLabelsResponse
+	nil,                                 // 12: payload.manager.runtime.v1.AllocatePayloadRequest.LabelsEntry
+	nil,                                 // 13: payload.manager.runtime.v1.PayloadSummary.LabelsEntry
+	nil,                                 // 14: payload.manager.runtime.v1.ListPayloadsRequest.LabelSelectorEntry
+	nil,                                 // 15: payload.manager.runtime.v1.UpdatePayloadLabelsRequest.SetEntry
+	nil,                                 // 16: payload.manager.runtime.v1.UpdatePayloadLabelsResponse.LabelsEntry
+	(v1.Tier)(0),                        // 17: payload.manager.core.v1.Tier
+	(*v1.EvictionPolicy)(nil),           // 18: payload.manager.core.v1.EvictionPolicy
+	(*v1.PayloadDescriptor)(nil),        // 19: payload.manager.core.v1.PayloadDescriptor
+	(*v1.PayloadID)(nil),                // 20: payload.manager.core.v1.PayloadID
+	(v1.PayloadState)(0),                // 21: payload.manager.core.v1.PayloadState
 }
 var file_payload_manager_runtime_v1_lifecycle_proto_depIdxs = []int32{
-	10, // 0: payload.manager.runtime.v1.AllocatePayloadRequest.preferred_tier:type_name -> payload.manager.core.v1.Tier
-	11, // 1: payload.manager.runtime.v1.AllocatePayloadRequest.eviction_policy:type_name -> payload.manager.core.v1.EvictionPolicy
-	12, // 2: payload.manager.runtime.v1.AllocatePayloadResponse.payload_descriptor:type_name -> payload.manager.core.v1.PayloadDescriptor
-	13, // 3: payload.manager.runtime.v1.ImportPayloadRequest.id:type_name -> payload.manager.core.v1.PayloadID
-	13, // 4: payload.manager.runtime.v1.CommitPayloadRequest.id:type_name -> payload.manager.core.v1.PayloadID
-	12, // 5: payload.manager.runtime.v1.CommitPayloadResponse.payload_descriptor:type_name -> payload.manager.core.v1.PayloadDescriptor
-	13, // 6: payload.manager.runtime.v1.DeleteRequest.id:type_name -> payload.manager.core.v1.PayloadID
-	13, // 7: payload.manager.runtime.v1.PayloadSummary.id:type_name -> payload.manager.core.v1.PayloadID
-	10, // 8: payload.manager.runtime.v1.PayloadSummary.tier:type_name -> payload.manager.core.v1.Tier
-	14, // 9: payload.manager.runtime.v1.PayloadSummary.state:type_name -> payload.manager.core.v1.PayloadState
-	10, // 10: payload.manager.runtime.v1.ListPayloadsRequest.tier_filter:type_name -> payload.manager.core.v1.Tier
-	7,  // 11: payload.manager.runtime.v1.ListPayloadsResponse.payloads:type_name -> payload.manager.runtime.v1.PayloadSummary
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	17, // 0: payload.manager.runtime.v1.AllocatePayloadRequest.preferred_tier:type_name -> payload.manager.core.v1.Tier
+	18, // 1: payload.manager.runtime.v1.AllocatePayloadRequest.eviction_policy:type_name -> payload.manager.core.v1.EvictionPolicy
+	12, // 2: payload.manager.runtime.v1.AllocatePayloadRequest.labels:type_name -> payload.manager.runtime.v1.AllocatePayloadRequest.LabelsEntry
+	19, // 3: payload.manager.runtime.v1.AllocatePayloadResponse.payload_descriptor:type_name -> payload.manager.core.v1.PayloadDescriptor
+	20, // 4: payload.manager.runtime.v1.ImportPayloadRequest.id:type_name -> payload.manager.core.v1.PayloadID
+	20, // 5: payload.manager.runtime.v1.CommitPayloadRequest.id:type_name -> payload.manager.core.v1.PayloadID
+	19, // 6: payload.manager.runtime.v1.CommitPayloadResponse.payload_descriptor:type_name -> payload.manager.core.v1.PayloadDescriptor
+	20, // 7: payload.manager.runtime.v1.DeleteRequest.id:type_name -> payload.manager.core.v1.PayloadID
+	20, // 8: payload.manager.runtime.v1.PayloadSummary.id:type_name -> payload.manager.core.v1.PayloadID
+	17, // 9: payload.manager.runtime.v1.PayloadSummary.tier:type_name -> payload.manager.core.v1.Tier
+	21, // 10: payload.manager.runtime.v1.PayloadSummary.state:type_name -> payload.manager.core.v1.PayloadState
+	13, // 11: payload.manager.runtime.v1.PayloadSummary.labels:type_name -> payload.manager.runtime.v1.PayloadSummary.LabelsEntry
+	17, // 12: payload.manager.runtime.v1.ListPayloadsRequest.tier_filter:type_name -> payload.manager.core.v1.Tier
+	14, // 13: payload.manager.runtime.v1.ListPayloadsRequest.label_selector:type_name -> payload.manager.runtime.v1.ListPayloadsRequest.LabelSelectorEntry
+	7,  // 14: payload.manager.runtime.v1.ListPayloadsResponse.payloads:type_name -> payload.manager.runtime.v1.PayloadSummary
+	20, // 15: payload.manager.runtime.v1.UpdatePayloadLabelsRequest.id:type_name -> payload.manager.core.v1.PayloadID
+	15, // 16: payload.manager.runtime.v1.UpdatePayloadLabelsRequest.set:type_name -> payload.manager.runtime.v1.UpdatePayloadLabelsRequest.SetEntry
+	20, // 17: payload.manager.runtime.v1.UpdatePayloadLabelsResponse.id:type_name -> payload.manager.core.v1.PayloadID
+	16, // 18: payload.manager.runtime.v1.UpdatePayloadLabelsResponse.labels:type_name -> payload.manager.runtime.v1.UpdatePayloadLabelsResponse.LabelsEntry
+	19, // [19:19] is the sub-list for method output_type
+	19, // [19:19] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_payload_manager_runtime_v1_lifecycle_proto_init() }
@@ -716,7 +900,7 @@ func file_payload_manager_runtime_v1_lifecycle_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_payload_manager_runtime_v1_lifecycle_proto_rawDesc), len(file_payload_manager_runtime_v1_lifecycle_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
