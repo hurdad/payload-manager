@@ -6,10 +6,12 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 
 #include "internal/db/memory/memory_repository.hpp"
 #include "internal/metadata/metadata_cache.hpp"
 #include "internal/service/service_context.hpp"
+#include "internal/util/errors.hpp"
 #include "internal/util/uuid.hpp"
 #include "payload/manager/v1.hpp"
 
@@ -217,4 +219,59 @@ TEST(CatalogService, GetLineageDiamondDagNoDuplicateEdges) {
   const auto resp = service.GetLineage(req);
   // 4 distinct edges in the diamond: D←B, D←C, B←A, C←A.
   EXPECT_EQ(resp.edges_size(), 4) << "diamond DAG must return 4 distinct edges with no duplicates";
+}
+
+// Two merges on one payload at once, one changing the data and the other the
+// schema: both must land. Each used to read the current document, and the
+// later write put back the field the earlier one had just changed.
+TEST(CatalogService, ConcurrentMergesDoNotLoseEachOthersFields) {
+  auto                             ctx = BuildServiceContext(false);
+  payload::service::CatalogService service(ctx);
+  g_ids.clear();
+  g_ctx         = &ctx;
+  const auto id = Id("contended");
+
+  for (int round = 0; round < 200; ++round) {
+    UpdatePayloadMetadataRequest base;
+    base.mutable_id()->set_value(id);
+    base.set_mode(METADATA_UPDATE_MODE_REPLACE);
+    base.mutable_metadata()->set_data("data-0");
+    base.mutable_metadata()->set_schema("schema-0");
+    service.UpdateMetadata(base);
+
+    const auto  data   = "data-" + std::to_string(round + 1);
+    const auto  schema = "schema-" + std::to_string(round + 1);
+    std::thread a([&] {
+      UpdatePayloadMetadataRequest r;
+      r.mutable_id()->set_value(id);
+      r.set_mode(METADATA_UPDATE_MODE_MERGE);
+      r.mutable_metadata()->set_data(data);
+      service.UpdateMetadata(r);
+    });
+    std::thread b([&] {
+      UpdatePayloadMetadataRequest r;
+      r.mutable_id()->set_value(id);
+      r.set_mode(METADATA_UPDATE_MODE_MERGE);
+      r.mutable_metadata()->set_schema(schema);
+      service.UpdateMetadata(r);
+    });
+    a.join();
+    b.join();
+
+    auto       tx     = ctx.repository->Begin();
+    const auto stored = ctx.repository->GetMetadata(*tx, id);
+    ASSERT_TRUE(stored.has_value());
+    ASSERT_EQ(stored->json, data) << "round " << round;
+    ASSERT_EQ(stored->schema, schema) << "round " << round;
+  }
+}
+
+TEST(CatalogService, UpdateMetadataForAnUnknownPayloadIsNotFound) {
+  auto                             ctx = BuildServiceContext(false);
+  payload::service::CatalogService service(ctx);
+  UpdatePayloadMetadataRequest     req;
+  req.mutable_id()->set_value(payload::util::ToString(payload::util::GenerateUUID()));
+  req.set_mode(METADATA_UPDATE_MODE_MERGE);
+  req.mutable_metadata()->set_data("{}");
+  EXPECT_THROW(service.UpdateMetadata(req), payload::util::NotFound);
 }

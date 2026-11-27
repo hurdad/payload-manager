@@ -1,7 +1,9 @@
 #pragma once
 
+#include <condition_variable>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "internal/db/api/repository.hpp"
@@ -24,6 +26,8 @@ class MemoryRepository final : public db::Repository {
   Result  UpdatePayload(Transaction&, const model::PayloadRecord&) override;
   Result  DeletePayload(Transaction&, const payload::util::UUID&) override;
   std::vector<model::PayloadRecord> ListExpiredPayloads(Transaction&, uint64_t now_ms) override;
+
+  Result LockPayload(Transaction&, const std::string& id) override;
 
   Result                               UpsertMetadata(Transaction&, const model::MetadataRecord&) override;
   std::optional<model::MetadataRecord> GetMetadata(Transaction&, const std::string&) override;
@@ -68,10 +72,16 @@ class MemoryRepository final : public db::Repository {
   // Whether `id` (canonical UUID text) names a payload in `s`. The foreign
   // keys Postgres enforces on metadata, events and lineage, checked here.
   static bool PayloadExists(const State& s, const std::string& id);
+  void        ReleaseLocks(std::unordered_set<payload::util::UUID>& held);
 
   std::mutex mutex_;
   State      committed_;
-  uint64_t   committed_version_{0};
+
+  // Payload locks taken by LockPayload, released when the transaction ends.
+  std::mutex                              locks_mutex_;
+  std::condition_variable                 locks_cv_;
+  std::unordered_set<payload::util::UUID> locked_;
+  uint64_t                                committed_version_{0};
 };
 
 } // namespace payload::db::memory

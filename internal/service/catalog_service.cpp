@@ -270,7 +270,10 @@ UpdatePayloadMetadataResponse CatalogService::UpdateMetadata(const UpdatePayload
   return ObserveRpc("CatalogService.UpdateMetadata", &req.id(), [&] {
     UpdatePayloadMetadataResponse resp;
 
-    auto tx             = ctx_.repository->Begin();
+    auto tx = ctx_.repository->Begin();
+    // Hold the payload until commit: two concurrent merges both read the old
+    // document otherwise, and the second write discards the first.
+    ThrowIfDbError(ctx_.repository->LockPayload(*tx, payload::util::PayloadIdToHex(req.id())), "update metadata");
     auto current_record = ctx_.repository->GetMetadata(*tx, payload::util::PayloadIdToHex(req.id()));
 
     payload::db::model::MetadataRecord record;

@@ -21,6 +21,8 @@ class PgRepository final : public db::Repository {
   Result  DeletePayload(Transaction&, const payload::util::UUID&) override;
   std::vector<model::PayloadRecord> ListExpiredPayloads(Transaction&, uint64_t now_ms) override;
 
+  Result                               LockPayload(Transaction&, const std::string& id) override;
+
   Result                               UpsertMetadata(Transaction&, const model::MetadataRecord&) override;
   std::optional<model::MetadataRecord> GetMetadata(Transaction&, const std::string&) override;
   Result                               InsertMetadataEvent(Transaction&, const model::MetadataEventRecord&) override;

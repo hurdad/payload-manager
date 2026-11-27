@@ -82,6 +82,13 @@ class Repository {
   // Metadata (current snapshot)
   // ---------------------------------------------------------------------
 
+  // Lock payload `id` (canonical UUID text) until this transaction commits
+  // or rolls back, waiting for any other holder. Reads of that payload and
+  // its metadata after it return the latest committed state, so a
+  // read-modify-write under the lock cannot lose a concurrent update.
+  // NotFound when there is no such payload.
+  virtual Result LockPayload(Transaction&, const std::string& id) = 0;
+
   virtual Result UpsertMetadata(Transaction&, const model::MetadataRecord&) = 0;
 
   virtual std::optional<model::MetadataRecord> GetMetadata(Transaction&, const std::string& id) = 0;

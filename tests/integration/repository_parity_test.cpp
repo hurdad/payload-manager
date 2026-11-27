@@ -3,6 +3,7 @@
 // suite would pass without checking anything.
 #undef NDEBUG
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cstdlib>
@@ -14,6 +15,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "internal/db/api/repository.hpp"
@@ -693,6 +695,52 @@ void VerifyReferentialIntegrity(Repository& repo) {
   }
 }
 
+// LockPayload serialises read-modify-write on a payload. A second
+// transaction that began before the first committed still sees the first's
+// write once it holds the lock; without it, both read the old metadata and
+// the later write silently discards the earlier one.
+void VerifyPayloadLock(Repository& repo) {
+  const auto id  = payload::util::GenerateUUID();
+  const auto key = payload::util::ToString(id);
+  {
+    auto tx = repo.Begin();
+    assert(repo.InsertPayload(*tx, PayloadRecord{.id = id, .tier = TIER_RAM, .state = PAYLOAD_STATE_ACTIVE, .size_bytes = 1, .version = 1}));
+    tx->Commit();
+  }
+  {
+    auto tx = repo.Begin();
+    assert(repo.LockPayload(*tx, payload::util::ToString(payload::util::GenerateUUID())).code == ErrorCode::NotFound);
+    tx->Rollback();
+  }
+
+  auto first = repo.Begin();
+  assert(repo.LockPayload(*first, key));
+  assert(!repo.GetMetadata(*first, key));
+
+  std::atomic<bool>          second_locked{false};
+  std::optional<std::string> second_saw;
+  std::thread                second([&] {
+    auto tx = repo.Begin();
+    assert(repo.LockPayload(*tx, key));
+    second_locked = true;
+    if (auto m = repo.GetMetadata(*tx, key)) second_saw = m->json;
+    assert(repo.UpsertMetadata(*tx, MetadataRecord{.id = key, .json = R"({"by":"second"})", .schema = "s", .updated_at_ms = 2}));
+    tx->Commit();
+  });
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  assert(!second_locked && "LockPayload did not wait for the holder");
+  assert(repo.UpsertMetadata(*first, MetadataRecord{.id = key, .json = R"({"by":"first"})", .schema = "s", .updated_at_ms = 1}));
+  first->Commit();
+  second.join();
+
+  assert(second_saw && CanonicalJson(*second_saw) == CanonicalJson(R"({"by":"first"})"));
+  auto tx = repo.Begin();
+  assert(CanonicalJson(repo.GetMetadata(*tx, key)->json) == CanonicalJson(R"({"by":"second"})"));
+  assert(repo.DeletePayload(*tx, id));
+  tx->Commit();
+}
+
 void RunBackendSuite(BackendFactory& backend) {
   std::cout << "running backend suite: " << backend.name << "\n";
   auto repo = backend.make_repository();
@@ -703,6 +751,7 @@ void RunBackendSuite(BackendFactory& backend) {
   VerifyRollbackBehavior(*repo, payload::util::GenerateUUID());
   VerifyListingCountingAndExpiry(*repo);
   VerifyReferentialIntegrity(*repo);
+  VerifyPayloadLock(*repo);
   VerifyConcurrentUpdates(*repo, payload::util::GenerateUUID(), backend.supports_parallel_transactions);
   // Unique per run: (namespace, name) is UNIQUE, and a Postgres database
   // outlives the process, so a fixed name makes the second run of the suite

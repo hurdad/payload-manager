@@ -210,6 +210,23 @@ std::optional<model::MetadataRecord> PgRepository::GetMetadata(Transaction& t, c
   }
 }
 
+Result PgRepository::LockPayload(Transaction& t, const std::string& id) {
+  try {
+    (void)payload::util::FromString(id); // not a UUID: there is no such payload
+  } catch (const std::exception&) {
+    return Result::Err(ErrorCode::NotFound, "payload " + id + " does not exist");
+  }
+  try {
+    // The payload row, not the metadata row: it always exists (metadata
+    // references it), so even a first write of metadata is serialised.
+    const auto res = TX(t).Work().exec("SELECT 1 FROM payload WHERE id=$1 FOR UPDATE;", pqxx::params{id});
+    if (res.empty()) return Result::Err(ErrorCode::NotFound, "payload " + id + " does not exist");
+    return Result::Ok();
+  } catch (const std::exception& e) {
+    return Translate(e);
+  }
+}
+
 Result PgRepository::InsertMetadataEvent(Transaction& t, const model::MetadataEventRecord& r) {
   try {
     TX(t).Work().exec("INSERT INTO payload_metadata_events(id,data,schema,source,version,ts_ms) VALUES($1,$2,$3,$4,$5,$6);",

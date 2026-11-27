@@ -17,6 +17,11 @@ MemoryTransaction::~MemoryTransaction() {
 }
 
 void MemoryTransaction::Commit() {
+  CommitLocked();
+  repo_.ReleaseLocks(held_locks_);
+}
+
+void MemoryTransaction::CommitLocked() {
   std::scoped_lock lock(repo_.mutex_);
 
   // Per-key merge for payloads: apply only the keys this transaction touched
@@ -82,6 +87,7 @@ void MemoryTransaction::Commit() {
 
 void MemoryTransaction::Rollback() {
   rolled_back_ = true;
+  repo_.ReleaseLocks(held_locks_);
 }
 
 } // namespace payload::db::memory

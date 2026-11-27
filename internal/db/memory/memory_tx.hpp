@@ -44,8 +44,12 @@ class MemoryTransaction final : public db::Transaction {
   // lineage vectors. Commit appends from here; removals before it move it.
   size_t events_base_  = 0;
   size_t lineage_base_ = 0;
+  // Payloads this transaction holds the LockPayload lock on.
+  std::unordered_set<payload::util::UUID> held_locks_;
 
  private:
+  void CommitLocked();
+
   MemoryRepository&       repo_;
   MemoryRepository::State working_;
   bool                    committed_   = false;

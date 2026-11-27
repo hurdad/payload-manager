@@ -67,6 +67,9 @@ class HookedRepository : public Repository {
     return inner_.ListExpiredPayloads(tx, now_ms);
   }
 
+  Result LockPayload(Transaction& tx, const std::string& id) override {
+    return inner_.LockPayload(tx, id);
+  }
   Result UpsertMetadata(Transaction& tx, const payload::db::model::MetadataRecord& record) override {
     return inner_.UpsertMetadata(tx, record);
   }

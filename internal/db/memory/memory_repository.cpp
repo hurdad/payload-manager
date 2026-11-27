@@ -137,6 +137,54 @@ std::vector<model::PayloadRecord> MemoryRepository::ListExpiredPayloads(Transact
   return out;
 }
 
+Result MemoryRepository::LockPayload(Transaction& t, const std::string& id) {
+  auto&               tx = TX(t);
+  payload::util::UUID uuid;
+  try {
+    uuid = payload::util::FromString(id);
+  } catch (const std::exception&) {
+    return Result::Err(ErrorCode::NotFound, "payload " + id + " does not exist");
+  }
+  if (!tx.held_locks_.contains(uuid)) {
+    std::unique_lock lock(locks_mutex_);
+    locks_cv_.wait(lock, [&] { return !locked_.contains(uuid); });
+    locked_.insert(uuid);
+    tx.held_locks_.insert(uuid);
+  }
+  // The snapshot was taken when the transaction began, possibly before the
+  // previous holder committed. Re-read this payload's rows, as Postgres's
+  // READ COMMITTED does for a statement after SELECT ... FOR UPDATE, unless
+  // this transaction has already written them.
+  std::scoped_lock lock(mutex_);
+  auto&            w = tx.Mutable();
+  if (!tx.modified_payload_ids_.contains(uuid) && !tx.deleted_payload_ids_.contains(uuid)) {
+    if (auto it = committed_.payloads.find(uuid); it != committed_.payloads.end()) {
+      w.payloads[uuid] = it->second;
+    } else {
+      w.payloads.erase(uuid);
+    }
+  }
+  if (!tx.modified_metadata_ids_.contains(id) && !tx.deleted_metadata_ids_.contains(id)) {
+    if (auto it = committed_.metadata.find(id); it != committed_.metadata.end()) {
+      w.metadata[id] = it->second;
+    } else {
+      w.metadata.erase(id);
+    }
+  }
+  if (!w.payloads.contains(uuid)) return Result::Err(ErrorCode::NotFound, "payload " + id + " does not exist");
+  return Result::Ok();
+}
+
+void MemoryRepository::ReleaseLocks(std::unordered_set<payload::util::UUID>& held) {
+  if (held.empty()) return;
+  {
+    std::scoped_lock lock(locks_mutex_);
+    for (const auto& id : held) locked_.erase(id);
+  }
+  held.clear();
+  locks_cv_.notify_all();
+}
+
 Result MemoryRepository::UpsertMetadata(Transaction& t, const model::MetadataRecord& r) {
   auto& tx = TX(t);
   if (!PayloadExists(tx.View(), r.id)) return Result::Err(ErrorCode::NotFound, "payload " + r.id + " does not exist");
