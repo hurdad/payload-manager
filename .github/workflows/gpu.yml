@@ -14,12 +14,16 @@ name: GPU
 # including one still waiting for a runner. Nothing here publishes, so nothing
 # is lost by cancelling.
 
+# Manual-only for now: the self-hosted GPU runner is offline, and a push- or
+# PR-triggered run would only sit queued for 24 hours waiting for it. Run it
+# from the Actions tab when the runner is back. To re-enable, restore:
+#
+#   push:
+#     branches: [main]
+#     tags: ['v*']
+#   pull_request:
+#     branches: [main]
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
