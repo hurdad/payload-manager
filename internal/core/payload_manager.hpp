@@ -95,7 +95,51 @@ class PayloadManager {
   void                                    CacheSnapshot(const payload::manager::v1::PayloadDescriptor& descriptor);
   void                                    PopulateLocation(payload::manager::v1::PayloadDescriptor* descriptor);
   payload::manager::v1::PayloadDescriptor PromoteUnlocked(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier target);
-  std::shared_ptr<std::shared_mutex>      PayloadMutex(const payload::manager::v1::PayloadID& id);
+
+  /*
+    A reference to one payload's mutex that removes the map entry when the last
+    holder lets go.
+
+    The map used to keep an entry for every id ever looked up, and only Delete
+    and the VOID spill path removed one. Every lookup of an id that does not
+    exist (ResolveSnapshot, Delete, Promote, Pin, a lease) therefore added an
+    entry nothing ever removed, so any client could grow the process without
+    bound by sending random ids. The map now holds exactly the payloads some
+    thread is using.
+
+    Every copy and release of the shared_ptr happens under
+    payload_mutexes_guard_, so "am I the last holder" is exact: a thread is
+    either still holding the pointer, or has already dropped it under the
+    guard.
+
+    Declare the lock *after* the handle (`auto m = PayloadMutex(id);
+    std::unique_lock lk(*m);`) so the lock is released before the handle is
+    destroyed.
+  */
+  class PayloadMutexHandle {
+   public:
+    PayloadMutexHandle(PayloadManager* owner, payload::util::UUID key, std::shared_ptr<std::shared_mutex> mutex)
+        : owner_(owner), key_(key), mutex_(std::move(mutex)) {
+    }
+    PayloadMutexHandle(PayloadMutexHandle&& other) noexcept : owner_(other.owner_), key_(other.key_), mutex_(std::move(other.mutex_)) {
+      other.owner_ = nullptr;
+    }
+    PayloadMutexHandle(const PayloadMutexHandle&)            = delete;
+    PayloadMutexHandle& operator=(const PayloadMutexHandle&) = delete;
+    PayloadMutexHandle& operator=(PayloadMutexHandle&&)      = delete;
+    ~PayloadMutexHandle();
+
+    std::shared_mutex& operator*() const {
+      return *mutex_;
+    }
+
+   private:
+    PayloadManager*                    owner_;
+    payload::util::UUID                key_;
+    std::shared_ptr<std::shared_mutex> mutex_;
+  };
+
+  PayloadMutexHandle PayloadMutex(const payload::manager::v1::PayloadID& id);
 
   payload::storage::StorageFactory::TierMap         storage_;
   std::shared_ptr<payload::lease::LeaseManager>     lease_mgr_;

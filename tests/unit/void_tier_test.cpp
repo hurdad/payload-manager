@@ -289,11 +289,12 @@ TEST(VoidTier, SpillToVoidDropsThePerPayloadMutex) {
   const auto baseline = f.manager->TrackedPayloadMutexCount();
 
   auto id = f.AllocateAndCommit(TIER_RAM);
-  // Entries are created lazily on the first operation that locks the payload —
-  // Allocate and Commit do not take the per-payload lock, so read it once to
-  // put the entry in the map before checking that the spill takes it out.
+  // An entry now lives only while an operation holds the payload's mutex, so a
+  // completed read leaves none behind (payload_manager_mutex_map_test covers
+  // that directly). What this pins is that the VOID path, which erases the
+  // entry itself, still ends at the baseline.
   f.manager->ResolveSnapshot(id);
-  ASSERT_GT(f.manager->TrackedPayloadMutexCount(), baseline);
+  ASSERT_EQ(f.manager->TrackedPayloadMutexCount(), baseline);
 
   f.manager->ExecuteSpill(id, TIER_VOID, /*fsync=*/false);
 
@@ -323,7 +324,7 @@ TEST(VoidTier, DeleteAlsoDropsThePerPayloadMutex) {
 
   auto id = f.AllocateAndCommit(TIER_RAM);
   f.manager->ResolveSnapshot(id);
-  ASSERT_GT(f.manager->TrackedPayloadMutexCount(), baseline);
+  ASSERT_EQ(f.manager->TrackedPayloadMutexCount(), baseline); // see above
 
   f.manager->Delete(id, /*force=*/true);
 

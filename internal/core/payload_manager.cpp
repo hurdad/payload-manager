@@ -283,13 +283,30 @@ size_t PayloadManager::TrackedPayloadMutexCount() const {
   return payload_mutexes_.size();
 }
 
-std::shared_ptr<std::shared_mutex> PayloadManager::PayloadMutex(const PayloadID& id) {
+PayloadManager::PayloadMutexHandle PayloadManager::PayloadMutex(const PayloadID& id) {
+  const auto                  key = Key(id);
   std::lock_guard<std::mutex> lock(payload_mutexes_guard_);
-  auto&                       payload_mutex = payload_mutexes_[Key(id)];
+  auto&                       payload_mutex = payload_mutexes_[key];
   if (!payload_mutex) {
     payload_mutex = std::make_shared<std::shared_mutex>();
   }
-  return payload_mutex;
+  return PayloadMutexHandle(this, key, payload_mutex);
+}
+
+PayloadManager::PayloadMutexHandle::~PayloadMutexHandle() {
+  if (owner_ == nullptr) {
+    return; // moved from
+  }
+  std::lock_guard<std::mutex> lock(owner_->payload_mutexes_guard_);
+  const auto                  it = owner_->payload_mutexes_.find(key_);
+  // Two references means the map's and ours: nobody else holds or waits on
+  // this mutex, so the entry can go. If Delete already erased it, or replaced
+  // it after an erase, the pointers differ and there is nothing to do.
+  if (it != owner_->payload_mutexes_.end() && it->second == mutex_ && mutex_.use_count() == 2) {
+    owner_->payload_mutexes_.erase(it);
+  }
+  // Released under the guard, so the next holder's use_count() is exact.
+  mutex_.reset();
 }
 
 bool PayloadManager::IsPinnedLocked(const payload::util::UUID& key, uint64_t now_ms) {
