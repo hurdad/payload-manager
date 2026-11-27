@@ -8,7 +8,9 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "client/cpp/channel.h"
 #include "payload/manager/services/v1/payload_admin_service.grpc.pb.h"
@@ -105,7 +107,14 @@ static std::string ToUuidString(const std::string& bytes) {
   return out;
 }
 
-static std::optional<Tier> ParseTier(const std::string& value) {
+static std::optional<Tier> ParseTier(std::string value) {
+  // The usage text, the README and every example spell this `tier=ram`, but
+  // only the bare name used to parse, so the documented form was rejected
+  // with "unsupported tier: tier=ram". Accept both.
+  constexpr std::string_view kPrefix = "tier=";
+  if (value.rfind(kPrefix, 0) == 0) {
+    value.erase(0, kPrefix.size());
+  }
   if (value == "ram") {
     return TIER_RAM;
   }
@@ -157,7 +166,21 @@ int main(int argc, char** argv) {
   if (cmd == "allocate") {
     if (argc < 4) return 1;
 
-    uint64_t size_bytes = std::stoull(argv[3]);
+    // std::stoull throws on "abc" and accepts "-1" as 2^64-1; both used to
+    // end in an uncaught exception or a nonsense request rather than a usage
+    // error.
+    const std::string size_arg = argv[3];
+    if (size_arg.empty() || size_arg.find_first_not_of("0123456789") != std::string::npos) {
+      std::cerr << "invalid size_bytes: '" << size_arg << "' is not a non-negative integer\n";
+      return 1;
+    }
+    uint64_t size_bytes = 0;
+    try {
+      size_bytes = std::stoull(size_arg);
+    } catch (const std::out_of_range&) {
+      std::cerr << "invalid size_bytes: '" << size_arg << "' is too large\n";
+      return 1;
+    }
 
     Tier preferred_tier = TIER_RAM;
     if (argc >= 5) {

@@ -220,16 +220,16 @@ list is in `payloadctl` with no arguments; the everyday flow is:
 
 ```bash
 # Mint a payload and get its id back, then publish it.
-payloadctl <addr> allocate <size_bytes> [tier=ram|disk|disk-cold|gpu]   # prints id= and tier=
+payloadctl <addr> allocate <size_bytes> [tier=ram|disk-hot|disk-cold|gpu]   # prints id= and tier=
 payloadctl <addr> commit <uuid>
 payloadctl <addr> resolve <uuid>
 
 # Look around.
-payloadctl <addr> list [tier=ram|disk|disk-cold|gpu|object]
+payloadctl <addr> list [tier=ram|disk-hot|disk-cold|gpu|object]
 payloadctl <addr> stats
 
 # Move bytes between tiers, or take a read lease.
-payloadctl <addr> promote <uuid> <tier=ram|disk|disk-cold|gpu|object>
+payloadctl <addr> promote <uuid> <tier=ram|disk-hot|disk-cold|gpu|object>
 payloadctl <addr> spill <uuid>
 payloadctl <addr> lease <uuid>
 payloadctl <addr> release <lease_id>
@@ -241,7 +241,7 @@ control:
 
 ```bash
 # Best-effort hint to stage a payload in a faster tier.
-payloadctl <addr> prefetch <uuid> <tier=ram|disk|gpu>
+payloadctl <addr> prefetch <uuid> <tier=ram|disk-hot|gpu>
 
 # Best-effort advisory pin. duration_ms=0 means "stay pinned until explicit unpin".
 payloadctl <addr> pin <uuid> [duration_ms]
