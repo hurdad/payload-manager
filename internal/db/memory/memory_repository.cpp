@@ -63,10 +63,14 @@ std::vector<model::PayloadRecord> MemoryRepository::ListPayloads(Transaction& t,
   }
   // Sort newest first for stable ordering.
   std::sort(records.begin(), records.end(), [](const auto& a, const auto& b) { return a.created_at_ms > b.created_at_ms; });
-  // Apply offset/limit.
-  const int32_t start = (offset > 0 && offset < static_cast<int32_t>(records.size())) ? offset : 0;
-  const int32_t end   = (limit > 0) ? std::min(start + limit, static_cast<int32_t>(records.size())) : static_cast<int32_t>(records.size());
-  return {records.begin() + start, records.begin() + end};
+  // Apply offset/limit, as Postgres does. An offset at or past the end is an
+  // empty page: this used to reset it to 0 and return the first page, so a
+  // client paging to the end looped back to the start. The arithmetic is in
+  // size_t, because start + limit overflowed int32 for a limit near INT32_MAX.
+  const size_t total = records.size();
+  const size_t start = std::min(static_cast<size_t>(std::max<int32_t>(offset, 0)), total);
+  const size_t count = (limit > 0) ? std::min(static_cast<size_t>(limit), total - start) : total - start;
+  return {records.begin() + static_cast<std::ptrdiff_t>(start), records.begin() + static_cast<std::ptrdiff_t>(start + count)};
 }
 
 int32_t MemoryRepository::CountPayloads(Transaction& t, payload::manager::v1::Tier tier_filter) {

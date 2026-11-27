@@ -41,6 +41,28 @@ PgTransaction& PgRepository::TX(Transaction& t) {
   return static_cast<PgTransaction&>(t);
 }
 
+// One payload row, in the column order every payload SELECT here uses:
+// id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,
+// spill_target,created_at_ms,min_residency_tier,require_durable.
+// GetPayload, ListPayloads and ListExpiredPayloads each had a copy of this.
+template <typename Row>
+model::PayloadRecord PayloadFromRow(const Row& row) {
+  model::PayloadRecord r;
+  r.id         = payload::util::FromString(row[0].c_str());
+  r.tier       = CheckedEnumCast<payload::manager::v1::Tier>(row[1].template as<int>(), payload::manager::v1::Tier_IsValid, "tier");
+  r.state      = CheckedEnumCast<payload::manager::v1::PayloadState>(row[2].template as<int>(), payload::manager::v1::PayloadState_IsValid, "state");
+  r.size_bytes = row[3].template as<uint64_t>();
+  r.version    = row[4].template as<uint64_t>();
+  r.expires_at_ms      = row[5].is_null() ? 0 : row[5].template as<uint64_t>();
+  r.no_evict           = row[6].template as<int>() != 0;
+  r.eviction_priority  = row[7].template as<int>();
+  r.spill_target       = row[8].template as<int>();
+  r.created_at_ms      = row[9].is_null() ? 0 : row[9].template as<uint64_t>();
+  r.min_residency_tier = row[10].is_null() ? 0 : row[10].template as<int>();
+  r.require_durable    = row[11].is_null() ? false : (row[11].template as<int>() != 0);
+  return r;
+}
+
 Result PgRepository::Translate(const std::exception& e) {
   return Result::Err(ErrorCode::InternalError, e.what());
 }
@@ -61,20 +83,7 @@ std::optional<model::PayloadRecord> PgRepository::GetPayload(Transaction& t, con
     auto res = TX(t).Work().exec(pqxx::prepped{"get_payload"}, pqxx::params{payload::util::ToString(id)});
     if (res.empty()) return std::nullopt;
 
-    model::PayloadRecord r;
-    r.id            = payload::util::FromString(res[0][0].c_str());
-    r.tier          = CheckedEnumCast<payload::manager::v1::Tier>(res[0][1].as<int>(), payload::manager::v1::Tier_IsValid, "tier");
-    r.state         = CheckedEnumCast<payload::manager::v1::PayloadState>(res[0][2].as<int>(), payload::manager::v1::PayloadState_IsValid, "state");
-    r.size_bytes    = res[0][3].as<uint64_t>();
-    r.version       = res[0][4].as<uint64_t>();
-    r.expires_at_ms = res[0][5].is_null() ? 0 : res[0][5].as<uint64_t>();
-    r.no_evict      = res[0][6].as<int>() != 0;
-    r.eviction_priority  = res[0][7].as<int>();
-    r.spill_target       = res[0][8].as<int>();
-    r.created_at_ms      = res[0][9].is_null() ? 0 : res[0][9].as<uint64_t>();
-    r.min_residency_tier = res[0][10].is_null() ? 0 : res[0][10].as<int>();
-    r.require_durable    = res[0][11].is_null() ? false : (res[0][11].as<int>() != 0);
-    return r;
+    return PayloadFromRow(res[0]);
   } catch (const std::exception& e) {
     throw std::runtime_error(std::string("GetPayload failed: ") + e.what());
   }
@@ -102,22 +111,7 @@ std::vector<model::PayloadRecord> PgRepository::ListPayloads(Transaction& t, pay
 
     std::vector<model::PayloadRecord> records;
     records.reserve(res.size());
-    for (const auto& row : res) {
-      model::PayloadRecord r;
-      r.id            = payload::util::FromString(row[0].c_str());
-      r.tier          = CheckedEnumCast<payload::manager::v1::Tier>(row[1].as<int>(), payload::manager::v1::Tier_IsValid, "tier");
-      r.state         = CheckedEnumCast<payload::manager::v1::PayloadState>(row[2].as<int>(), payload::manager::v1::PayloadState_IsValid, "state");
-      r.size_bytes    = row[3].as<uint64_t>();
-      r.version       = row[4].as<uint64_t>();
-      r.expires_at_ms = row[5].is_null() ? 0 : row[5].as<uint64_t>();
-      r.no_evict      = row[6].as<int>() != 0;
-      r.eviction_priority  = row[7].as<int>();
-      r.spill_target       = row[8].as<int>();
-      r.created_at_ms      = row[9].is_null() ? 0 : row[9].as<uint64_t>();
-      r.min_residency_tier = row[10].is_null() ? 0 : row[10].as<int>();
-      r.require_durable    = row[11].is_null() ? false : (row[11].as<int>() != 0);
-      records.push_back(std::move(r));
-    }
+    for (const auto& row : res) records.push_back(PayloadFromRow(row));
     return records;
   } catch (const std::exception& e) {
     throw std::runtime_error(std::string("ListPayloads failed: ") + e.what());
@@ -159,22 +153,7 @@ std::vector<model::PayloadRecord> PgRepository::ListExpiredPayloads(Transaction&
 
     std::vector<model::PayloadRecord> records;
     records.reserve(res.size());
-    for (const auto& row : res) {
-      model::PayloadRecord r;
-      r.id            = payload::util::FromString(row[0].c_str());
-      r.tier          = CheckedEnumCast<payload::manager::v1::Tier>(row[1].as<int>(), payload::manager::v1::Tier_IsValid, "tier");
-      r.state         = CheckedEnumCast<payload::manager::v1::PayloadState>(row[2].as<int>(), payload::manager::v1::PayloadState_IsValid, "state");
-      r.size_bytes    = row[3].as<uint64_t>();
-      r.version       = row[4].as<uint64_t>();
-      r.expires_at_ms = row[5].is_null() ? 0 : row[5].as<uint64_t>();
-      r.no_evict      = row[6].as<int>() != 0;
-      r.eviction_priority  = row[7].as<int>();
-      r.spill_target       = row[8].as<int>();
-      r.created_at_ms      = row[9].is_null() ? 0 : row[9].as<uint64_t>();
-      r.min_residency_tier = row[10].is_null() ? 0 : row[10].as<int>();
-      r.require_durable    = row[11].is_null() ? false : (row[11].as<int>() != 0);
-      records.push_back(std::move(r));
-    }
+    for (const auto& row : res) records.push_back(PayloadFromRow(row));
     return records;
   } catch (const std::exception& e) {
     throw std::runtime_error(std::string("ListExpiredPayloads failed: ") + e.what());

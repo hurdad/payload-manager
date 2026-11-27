@@ -1,9 +1,14 @@
+// Every check in this suite is an assert(). Keep them live in any build type:
+// under NDEBUG (Release, RelWithDebInfo) they would compile to nothing and the
+// suite would pass without checking anything.
+#undef NDEBUG
 #include <cassert>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -35,7 +40,11 @@ using payload::db::model::StreamEntryRecord;
 using payload::db::model::StreamRecord;
 using payload::manager::v1::PAYLOAD_STATE_ACTIVE;
 using payload::manager::v1::PAYLOAD_STATE_ALLOCATED;
+using payload::manager::v1::TIER_DISK_COLD;
+using payload::manager::v1::TIER_DISK_HOT;
+using payload::manager::v1::TIER_OBJECT;
 using payload::manager::v1::TIER_RAM;
+using payload::manager::v1::TIER_UNSPECIFIED;
 
 uint64_t NowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -480,6 +489,78 @@ BackendFactory MakePostgresFactory() {
 }
 #endif
 
+// ListPayloads, CountPayloads and ListExpiredPayloads, which back the catalog's
+// listing RPCs and TTL expiry. A Postgres database outlives the process, so
+// everything here is relative: counts are compared against a baseline, the
+// fixtures sort first by having created_at_ms far in the future, expiry
+// results are filtered to these ids, and the transaction is rolled back.
+void VerifyListingCountingAndExpiry(Repository& repo) {
+  auto           tx   = repo.Begin();
+  const uint64_t base = NowMs() + 1'000'000'000'000ull;
+
+  const int32_t all_before  = repo.CountPayloads(*tx);
+  const int32_t cold_before = repo.CountPayloads(*tx, TIER_DISK_COLD);
+
+  // ids[4] is newest. Odd indices are on DISK_COLD; 0 and 1 have expired.
+  std::vector<payload::util::UUID> ids;
+  for (int i = 0; i < 5; ++i) {
+    PayloadRecord r;
+    r.id                 = payload::util::GenerateUUID();
+    r.tier               = (i % 2 == 1) ? TIER_DISK_COLD : TIER_RAM;
+    r.state              = PAYLOAD_STATE_ACTIVE;
+    r.size_bytes         = 100 + i;
+    r.version            = 1;
+    r.created_at_ms      = base + i;
+    r.expires_at_ms      = (i < 2) ? 1'000 + i : (i == 2 ? base * 2 : 0);
+    r.no_evict           = (i == 1);
+    r.eviction_priority  = 2;
+    r.spill_target       = TIER_OBJECT;
+    r.min_residency_tier = (i == 3) ? TIER_DISK_HOT : 0;
+    r.require_durable    = (i == 4);
+    assert(repo.InsertPayload(*tx, r));
+    ids.push_back(r.id);
+  }
+
+  assert(repo.CountPayloads(*tx) == all_before + 5);
+  assert(repo.CountPayloads(*tx, TIER_DISK_COLD) == cold_before + 2);
+
+  // Newest first, paged.
+  const auto page1 = repo.ListPayloads(*tx, TIER_UNSPECIFIED, 2, 0);
+  assert(page1.size() == 2 && page1[0].id == ids[4] && page1[1].id == ids[3]);
+  const auto page2 = repo.ListPayloads(*tx, TIER_UNSPECIFIED, 2, 2);
+  assert(page2.size() == 2 && page2[0].id == ids[2] && page2[1].id == ids[1]);
+
+  // Every field survives the round trip.
+  assert(page1[0].require_durable && page1[0].size_bytes == 104 && page1[0].created_at_ms == base + 4);
+  assert(page1[1].min_residency_tier == TIER_DISK_HOT && page1[1].tier == TIER_DISK_COLD);
+  assert(page2[0].expires_at_ms == base * 2 && page2[0].spill_target == TIER_OBJECT && page2[0].eviction_priority == 2);
+  assert(page2[1].no_evict && page2[1].state == PAYLOAD_STATE_ACTIVE);
+
+  // Tier filter, no limit.
+  const auto cold = repo.ListPayloads(*tx, TIER_DISK_COLD, 0, 0);
+  assert(cold.size() == static_cast<size_t>(cold_before + 2) && cold[0].id == ids[3] && cold[1].id == ids[1]);
+
+  // Past the end is empty. The in-memory backend used to wrap round and
+  // return the first page instead, so a client paging to the end looped.
+  assert(repo.ListPayloads(*tx, TIER_DISK_COLD, 10, cold_before + 2).empty());
+  assert(repo.ListPayloads(*tx, TIER_UNSPECIFIED, 10, all_before + 5).empty());
+
+  // A limit near INT32_MAX must not overflow offset + limit.
+  assert(repo.ListPayloads(*tx, TIER_DISK_COLD, std::numeric_limits<int32_t>::max(), 1).size() == static_cast<size_t>(cold_before + 1));
+
+  // Expiry: only rows with a TTL that has passed, never a zero TTL.
+  std::vector<payload::util::UUID> expired;
+  for (const auto& r : repo.ListExpiredPayloads(*tx, 5'000)) {
+    for (const auto& id : ids) {
+      if (r.id == id) expired.push_back(id);
+    }
+  }
+  assert(expired.size() == 2);
+  assert((expired[0] == ids[0] && expired[1] == ids[1]) || (expired[0] == ids[1] && expired[1] == ids[0]));
+
+  tx->Rollback();
+}
+
 void RunBackendSuite(BackendFactory& backend) {
   std::cout << "running backend suite: " << backend.name << "\n";
   auto repo = backend.make_repository();
@@ -488,6 +569,7 @@ void RunBackendSuite(BackendFactory& backend) {
   VerifyMetadataReadWrite(*repo, payload::util::GenerateUUID());
   VerifyLineageReadWrite(*repo, payload::util::GenerateUUID(), payload::util::GenerateUUID());
   VerifyRollbackBehavior(*repo, payload::util::GenerateUUID());
+  VerifyListingCountingAndExpiry(*repo);
   VerifyConcurrentUpdates(*repo, payload::util::GenerateUUID(), backend.supports_parallel_transactions);
   // Unique per run: (namespace, name) is UNIQUE, and a Postgres database
   // outlives the process, so a fixed name makes the second run of the suite
