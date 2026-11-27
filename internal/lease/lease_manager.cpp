@@ -21,6 +21,13 @@ Lease LeaseManager::Acquire(const payload::manager::v1::PayloadID& id, const pay
   if (max_lease_ms_ > 0 && duration_ms > max_lease_ms_) {
     duration_ms = max_lease_ms_;
   }
+  // And a hard ceiling for when no max is configured: milliseconds() takes a
+  // signed count, so a duration past INT64_MAX went negative and the lease
+  // was born expired. 100 years, as for TTLs and pins.
+  constexpr uint64_t kLongestLeaseMs = uint64_t{100} * 365 * 24 * 3600 * 1000;
+  if (duration_ms > kLongestLeaseMs) {
+    duration_ms = kLongestLeaseMs;
+  }
 
   Lease lease;
   lease.lease_id           = GenerateLeaseID();

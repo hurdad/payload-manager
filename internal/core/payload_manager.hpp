@@ -41,6 +41,11 @@ class PayloadManager {
   using Labels = std::map<std::string, std::string>;
   // Most labels one payload may carry. UpdateLabels enforces it on the result.
   static constexpr size_t kMaxLabels = 64;
+  // Longest TTL or pin duration accepted: 100 years. now + duration used to
+  // be unchecked uint64 addition, so a duration near UINT64_MAX wrapped to a
+  // time in the past and the next sweep expired the payload (or the pin) at
+  // once; anything past INT64_MAX also overflowed Postgres' BIGINT column.
+  static constexpr uint64_t kMaxDurationMs = uint64_t{100} * 365 * 24 * 3600 * 1000;
 
   payload::manager::v1::PayloadDescriptor Allocate(uint64_t size_bytes, payload::manager::v1::Tier preferred, uint64_t ttl_ms = 0,
                                                    bool no_evict = false, const payload::manager::core::v1::EvictionPolicy& eviction_policy = {},
@@ -301,8 +306,12 @@ class PayloadManager {
 
   // Wired by the factory from RuntimeConfig.default_payload_ttl_ms.
   void SetDefaultPayloadTtlMs(uint64_t ttl_ms) {
+    RequireDuration(ttl_ms, "default_payload_ttl_ms");
     default_payload_ttl_ms_ = ttl_ms;
   }
+
+  // InvalidArgument when duration_ms is over kMaxDurationMs.
+  static void RequireDuration(uint64_t duration_ms, const char* what);
 };
 
 } // namespace payload::core

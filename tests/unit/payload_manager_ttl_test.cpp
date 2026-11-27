@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -10,6 +12,7 @@
 #include "internal/db/memory/memory_repository.hpp"
 #include "internal/lease/lease_manager.hpp"
 #include "internal/storage/storage_backend.hpp"
+#include "internal/util/errors.hpp"
 #include "internal/util/uuid.hpp"
 
 namespace {
@@ -319,4 +322,36 @@ TEST(PayloadManagerDefaultTtl, NoEvictStillSuppressesTheDefault) {
   const auto record = f.repo->GetPayload(*tx, payload::util::FromProto(desc.payload_id()));
   ASSERT_TRUE(record.has_value());
   EXPECT_EQ(record->expires_at_ms, 0u) << "no_evict payloads are meant to be permanent; the default must not expire them";
+}
+
+// now + ttl used to be unchecked uint64 addition: a TTL near UINT64_MAX
+// wrapped to a time in the past, and the next sweep deleted the payload.
+TEST(PayloadManagerTTL, HugeTtlIsRefusedRatherThanWrappingIntoThePast) {
+  Fixture f;
+  EXPECT_THROW((void)f.manager.Allocate(128, TIER_RAM, std::numeric_limits<uint64_t>::max()), payload::util::InvalidArgument);
+  EXPECT_THROW((void)f.manager.Allocate(128, TIER_RAM, PayloadManager::kMaxDurationMs + 1), payload::util::InvalidArgument);
+}
+
+TEST(PayloadManagerTTL, TheLongestTtlIsAcceptedAndDoesNotExpire) {
+  Fixture    f;
+  const auto desc = f.manager.Commit(f.manager.Allocate(128, TIER_RAM, PayloadManager::kMaxDurationMs).payload_id());
+  f.manager.ExpireStale();
+  EXPECT_TRUE(f.ram->Has(desc.payload_id()));
+}
+
+TEST(PayloadManagerTTL, HugePinDurationIsRefused) {
+  Fixture    f;
+  const auto desc = f.manager.Commit(f.manager.Allocate(128, TIER_RAM).payload_id());
+  EXPECT_THROW(f.manager.Pin(desc.payload_id(), std::numeric_limits<uint64_t>::max()), payload::util::InvalidArgument);
+
+  // The longest pin is accepted and holds: it blocks a spill, where a wrapped
+  // one would already have expired.
+  f.manager.Pin(desc.payload_id(), PayloadManager::kMaxDurationMs);
+  EXPECT_THROW(f.manager.ExecuteSpill(desc.payload_id(), TIER_DISK_HOT, /*fsync=*/false), std::runtime_error);
+  EXPECT_EQ(f.manager.ResolveSnapshot(desc.payload_id()).tier(), TIER_RAM);
+}
+
+TEST(PayloadManagerDefaultTtl, ADefaultOverTheMaximumIsRefused) {
+  Fixture f;
+  EXPECT_THROW(f.manager.SetDefaultPayloadTtlMs(std::numeric_limits<uint64_t>::max()), payload::util::InvalidArgument);
 }

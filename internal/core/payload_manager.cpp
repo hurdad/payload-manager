@@ -463,6 +463,13 @@ void PayloadManager::RequireConfiguredTier(Tier tier, const char* what) const {
                                        " is not a configured storage tier (configured: " + (configured.empty() ? "none" : configured) + ")");
 }
 
+void PayloadManager::RequireDuration(uint64_t duration_ms, const char* what) {
+  if (duration_ms > kMaxDurationMs) {
+    throw payload::util::InvalidArgument(std::string(what) + " " + std::to_string(duration_ms) + " is longer than the maximum of " +
+                                         std::to_string(kMaxDurationMs) + " (100 years)");
+  }
+}
+
 PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, uint64_t ttl_ms, bool no_evict,
                                            const payload::manager::core::v1::EvictionPolicy& eviction_policy, const Labels& labels) {
   if (size_bytes == 0) {
@@ -472,6 +479,7 @@ PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, 
   if (size_bytes > kMaxPayloadBytes) {
     throw payload::util::InvalidArgument("allocate payload: size_bytes exceeds maximum allowed size (128 GiB)");
   }
+  RequireDuration(ttl_ms, "allocate payload: ttl_ms");
 
   // Only tiers with a store behind them. Anything else used to fall through to
   // a branch that invented a descriptor: TIER_VOID, TIER_RAM_RING, a GPU or
@@ -1002,6 +1010,7 @@ void PayloadManager::Prefetch(const PayloadID& id, Tier target) {
 }
 
 void PayloadManager::Pin(const PayloadID& id, uint64_t duration_ms) {
+  RequireDuration(duration_ms, "pin: duration_ms");
   // Held across the existence check and the insert, so a concurrent Delete
   // (which erases pins under the exclusive lock) cannot leave a pin behind
   // for a payload that no longer exists.

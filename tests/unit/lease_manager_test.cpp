@@ -12,6 +12,8 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdint>
+#include <limits>
 
 #include "payload/manager/v1.hpp"
 
@@ -111,4 +113,15 @@ TEST(LeaseManager, BelowMaxPassesThroughUnchanged) {
   const auto expiry_ms = LeaseExpiryMs(lease);
   EXPECT_GE(expiry_ms, static_cast<int64_t>(kRequested) - 500);
   EXPECT_LE(expiry_ms, static_cast<int64_t>(kRequested) + 500);
+}
+
+// ---------------------------------------------------------------------------
+// With no cap configured, a duration past INT64_MAX went negative in
+// std::chrono::milliseconds and the lease was born expired.
+// ---------------------------------------------------------------------------
+TEST(LeaseManager, HugeDurationWithNoCapIsClampedNotWrapped) {
+  LeaseManager      mgr(20'000, /*max_lease_ms=*/0);
+  const auto        lease       = mgr.Acquire(MakeID("p-huge"), PayloadDescriptor{}, std::numeric_limits<uint64_t>::max());
+  constexpr int64_t kTenYearsMs = int64_t{10} * 365 * 24 * 3600 * 1000;
+  EXPECT_GT(LeaseExpiryMs(lease), kTenYearsMs) << "the lease must expire far in the future, not in the past";
 }
