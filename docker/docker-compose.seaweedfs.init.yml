@@ -25,6 +25,10 @@ services:
         echo 's3.bucket.create -name payloads' |
           weed shell -master=seaweedfs:9333 -filer=seaweedfs:8888
       "
+    environment:
+      # Must match the server's (docker-compose.seaweedfs.yml): the filer
+      # rejects shell writes not signed with it.
+      WEED_JWT_FILER_SIGNING_KEY: payload-dev-signing-key-not-for-production
     restart: "no"
 
   payload-manager:

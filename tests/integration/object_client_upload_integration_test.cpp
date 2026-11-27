@@ -124,7 +124,7 @@ std::string IdToHex(const PayloadID& id) {
 // ---------------------------------------------------------------------------
 
 int main() {
-  const std::string pm_endpoint    = RequireEnv("PAYLOAD_MANAGER_ENDPOINT");
+  const std::string pm_endpoint = RequireEnv("PAYLOAD_MANAGER_ENDPOINT");
   const std::string s3_endpoint = RequireEnv("S3_ENDPOINT");
   const std::string s3_bucket   = RequireEnv("S3_BUCKET");
 

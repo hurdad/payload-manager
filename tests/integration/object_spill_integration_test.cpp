@@ -342,14 +342,14 @@ int main(int argc, char** argv) {
   const char*       env_bucket = std::getenv("S3_BUCKET");
   const std::string endpoint   = (argc > 1) ? argv[1] : (env_ep ? env_ep : "");
 
-  if (endpoint.empty() || !env_s3    || !env_bucket) {
+  if (endpoint.empty() || !env_s3 || !env_bucket) {
     std::cout << "object_spill_integration_test: skip\n"
               << "  Set PAYLOAD_MANAGER_ENDPOINT, S3_ENDPOINT, and S3_BUCKET to run.\n";
     return 0;
   }
 
   const std::string s3_endpoint = env_s3;
-  const std::string bucket         = env_bucket;
+  const std::string bucket      = env_bucket;
 
   std::cout << "object_spill_integration_test: connecting to " << endpoint << '\n';
   std::cout << "  S3: " << s3_endpoint << "  bucket: " << bucket << '\n';

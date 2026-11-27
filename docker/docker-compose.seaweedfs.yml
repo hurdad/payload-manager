@@ -28,8 +28,17 @@ services:
     # All-in-one: master, volume, filer and the S3 gateway in one process.
     # -s3.config turns on signature checking; without it SeaweedFS accepts any
     # request, and a client sending wrong credentials would still pass.
+    #
+    # -ip.bind: SeaweedFS otherwise binds to the container's own address only,
+    # so the healthcheck's localhost request is refused and the service never
+    # turns healthy.
     command: >
-      server -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+      server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    environment:
+      # Without a signing key 4.x refuses the IAM config ("no signing key found
+      # for STS service") and the identities in s3.json are never loaded.
+      # Development value only, like the credentials in s3.json.
+      WEED_JWT_FILER_SIGNING_KEY: payload-dev-signing-key-not-for-production
     ports:
       - "8333:8333"
     volumes:
