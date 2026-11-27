@@ -345,7 +345,12 @@ arrow::Status UploadToObjectPath(const std::string& upload_uri, const std::share
     if (upload_uri.starts_with("s3://") || upload_uri.starts_with("S3://")) {
       ARROW_RETURN_NOT_OK(arrow::fs::EnsureS3Initialized());
     }
-    ARROW_ASSIGN_OR_RAISE(effective_fs, arrow::fs::FileSystemFromUri(upload_uri, &path));
+    // FromUriOrPath, not FromUri: for any object store other than S3 the
+    // service hands out a plain path (ObjectArrowStore::GetUploadUri adds a
+    // scheme only for S3), which FileSystemFromUri rejects with "URI has empty
+    // scheme". Every upload to a local or NFS-backed object tier failed unless
+    // the caller injected a filesystem.
+    ARROW_ASSIGN_OR_RAISE(effective_fs, arrow::fs::FileSystemFromUriOrPath(upload_uri, &path));
   }
 
   ARROW_ASSIGN_OR_RAISE(auto out, effective_fs->OpenOutputStream(path));
@@ -363,11 +368,13 @@ void BestEffortDeleteObject(const std::string& upload_uri, const std::shared_ptr
       path                  = (scheme_end != std::string::npos) ? upload_uri.substr(scheme_end + 3) : upload_uri;
       effective_fs          = fs;
     } else {
-      if (arrow::fs::EnsureS3Initialized().ok()) {
-        auto result = arrow::fs::FileSystemFromUri(upload_uri, &path);
-        if (!result.ok()) return;
-        effective_fs = *result;
-      }
+      // As in UploadToObjectPath: S3 is initialised only for an s3:// URI.
+      // This used to resolve a filesystem only when S3 initialised, so on an
+      // Arrow built without S3 a local object store's orphan was never removed.
+      if ((upload_uri.starts_with("s3://") || upload_uri.starts_with("S3://")) && !arrow::fs::EnsureS3Initialized().ok()) return;
+      auto result = arrow::fs::FileSystemFromUriOrPath(upload_uri, &path); // see UploadToObjectPath
+      if (!result.ok()) return;
+      effective_fs = *result;
     }
     if (effective_fs) (void)effective_fs->DeleteFile(path);
   } catch (...) {

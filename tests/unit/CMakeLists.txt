@@ -82,6 +82,11 @@ if(TARGET payload_manager::client)
   # channel, so it needs the server side too.
   payload_manager_add_unit_test(payload_manager_unit_client_rpc client/client_rpc_test.cpp "client;rpc")
   target_link_libraries(payload_manager_unit_client_rpc PRIVATE payload_manager::client)
+
+  # The data path: maps real RAM (shm) and disk payloads and uploads to an
+  # object store in a temp directory, all from one process.
+  payload_manager_add_unit_test(payload_manager_unit_client_data_path client/client_data_path_test.cpp "client;rpc")
+  target_link_libraries(payload_manager_unit_client_data_path PRIVATE payload_manager::client)
 endif()
 
 if(PAYLOAD_MANAGER_ENABLE_OTEL)
