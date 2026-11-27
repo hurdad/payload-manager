@@ -199,9 +199,13 @@ jobs:
           fi
           # gotestsum wraps `go test` and writes JUnit for the Codecov
           # test-results upload below; the pass/fail verdict is go test's own.
+          # ./... rather than ./middleware/...: the narrower pattern left the
+          # main package's nine tests (download credential propagation, the
+          # header matcher, backend TLS dial options) out of CI entirely.
+          # gen/ has no tests, so widening it costs nothing.
           go run gotest.tools/gotestsum@v1.13.0 \
             --junitfile ../go-test-results.xml --format testname \
-            -- ./middleware/...
+            -- ./...
           # Known-vulnerability check on what the gateway actually calls. The
           # second audit found grpc 1.83.0, x/net 0.57.0 and x/text 0.40.0 still
           # pinned weeks after fixes existed, because the only thing watching
