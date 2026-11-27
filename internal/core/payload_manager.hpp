@@ -92,8 +92,12 @@ class PayloadManager {
  private:
   static payload::util::UUID Key(const payload::manager::v1::PayloadID& id);
 
-  void                                    CacheSnapshot(const payload::manager::v1::PayloadDescriptor& descriptor);
-  void                                    PopulateLocation(payload::manager::v1::PayloadDescriptor* descriptor);
+  void CacheSnapshot(const payload::manager::v1::PayloadDescriptor& descriptor);
+  void PopulateLocation(payload::manager::v1::PayloadDescriptor* descriptor);
+  // ResolveSnapshot for a caller already holding the payload's lock.
+  payload::manager::v1::PayloadDescriptor ResolveSnapshotLocked(const payload::manager::v1::PayloadID& id);
+  // Takes the payload's exclusive lock itself; the name predates the removal
+  // of the global delete_mutex_ its callers used to hold.
   payload::manager::v1::PayloadDescriptor PromoteUnlocked(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier target);
 
   /*
@@ -147,8 +151,25 @@ class PayloadManager {
   std::shared_ptr<payload::metadata::MetadataCache> metadata_cache_;
   std::string                                       shm_prefix_{"pm"};
 
-  // Serializes Delete with AcquireReadLease to prevent TOCTOU on lease checks.
-  mutable std::mutex delete_mutex_;
+  // Payloads a force Delete is waiting to remove; AcquireReadLease refuses
+  // them. A count, because two force deletes of one id can overlap.
+  mutable std::mutex                           deleting_guard_;
+  std::unordered_map<payload::util::UUID, int> deleting_;
+
+  class DeletingMark {
+   public:
+    DeletingMark(PayloadManager* owner, payload::util::UUID key);
+    ~DeletingMark();
+    DeletingMark(const DeletingMark&)            = delete;
+    DeletingMark& operator=(const DeletingMark&) = delete;
+
+   private:
+    PayloadManager*     owner_;
+    payload::util::UUID key_;
+  };
+
+  // Throws NotFound while a force Delete of this id is in progress.
+  void ThrowIfDeleting(const payload::manager::v1::PayloadID& id) const;
 
   // Snapshot cache consistency model:
   // - ResolveSnapshot first serves reads from this cache.

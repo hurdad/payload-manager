@@ -293,6 +293,26 @@ PayloadManager::PayloadMutexHandle PayloadManager::PayloadMutex(const PayloadID&
   return PayloadMutexHandle(this, key, payload_mutex);
 }
 
+PayloadManager::DeletingMark::DeletingMark(PayloadManager* owner, payload::util::UUID key) : owner_(owner), key_(key) {
+  std::lock_guard<std::mutex> lock(owner_->deleting_guard_);
+  ++owner_->deleting_[key_];
+}
+
+PayloadManager::DeletingMark::~DeletingMark() {
+  std::lock_guard<std::mutex> lock(owner_->deleting_guard_);
+  const auto                  it = owner_->deleting_.find(key_);
+  if (it != owner_->deleting_.end() && --it->second == 0) {
+    owner_->deleting_.erase(it);
+  }
+}
+
+void PayloadManager::ThrowIfDeleting(const PayloadID& id) const {
+  std::lock_guard<std::mutex> lock(deleting_guard_);
+  if (deleting_.count(Key(id)) != 0) {
+    throw payload::util::NotFound("payload is being deleted");
+  }
+}
+
 PayloadManager::PayloadMutexHandle::~PayloadMutexHandle() {
   if (owner_ == nullptr) {
     return; // moved from
@@ -720,29 +740,47 @@ void PayloadManager::Import(const PayloadID& id, uint64_t size_bytes) {
 }
 
 void PayloadManager::Delete(const PayloadID& id, bool force) {
-  // Hold delete_mutex_ to prevent new leases from being acquired between the check and the DB mutation.
-  std::lock_guard<std::mutex> delete_lock(delete_mutex_);
-
+  // Leases and Delete are serialised per payload, not globally: AcquireReadLease
+  // grants under this payload's shared lock, and the check-and-delete below runs
+  // under its exclusive lock, so no lease can appear between the two.
+  //
+  // A force delete first waits (up to 5s) for in-flight holders to release.
+  // That wait cannot hold the payload lock, since a holder may call
+  // ResolveSnapshot (shared lock) before ReleaseLease and would deadlock. It
+  // used to hold the global delete_mutex_ instead, which stalled every lease,
+  // promote and pin on every payload for the length of the wait. Now the
+  // payload is marked as being deleted, which refuses new leases on it alone.
+  constexpr auto              kForceDeleteLeaseWaitMs = 5'000u;
+  const auto                  deadline                = std::chrono::steady_clock::now() + std::chrono::milliseconds(kForceDeleteLeaseWaitMs);
+  std::optional<DeletingMark> deleting;
   if (force) {
-    // Invalidate active leases: marks them as invalid so HasActiveLeases
-    // returns false immediately, but keeps entries in the table until holders
-    // call ReleaseLease().
-    lease_mgr_->InvalidateAll(id);
-    // Wait for in-flight holders to finish and call ReleaseLease() BEFORE
-    // acquiring payload_lock below.  ResolveSnapshot() also acquires
-    // payload_lock (shared), so waiting inside payload_lock would deadlock
-    // with a lease holder that calls ResolveSnapshot() before ReleaseLease().
-    // AcquireReadLease() holds delete_mutex_, so no new leases can be granted
-    // while we wait here, making the window safe.
-    constexpr auto kForceDeleteLeaseWaitMs = 5'000u;
-    lease_mgr_->WaitUntilNoLeases(id, std::chrono::steady_clock::now() + std::chrono::milliseconds(kForceDeleteLeaseWaitMs));
+    deleting.emplace(this, Key(id));
   }
 
-  {
+  // At most two rounds. A lease that passed AcquireReadLease's deleting check
+  // just before the mark went up can be granted after the first wait has
+  // already returned. Once this thread holds the exclusive lock, every such
+  // grant has finished, so if one is in the table it is the last: go back and
+  // wait for it too.
+  for (;;) {
+    if (force) {
+      // Invalidate active leases: marks them as invalid so HasActiveLeases
+      // returns false immediately, but keeps entries in the table until
+      // holders call ReleaseLease().
+      lease_mgr_->InvalidateAll(id);
+      lease_mgr_->WaitUntilNoLeases(id, deadline);
+    }
+
     auto                                payload_mutex = PayloadMutex(id);
     std::unique_lock<std::shared_mutex> payload_lock(*payload_mutex);
 
-    if (!force && lease_mgr_->HasActiveLeases(id)) {
+    if (force) {
+      const bool holders_remain = !lease_mgr_->WaitUntilNoLeases(id, std::chrono::steady_clock::now());
+      if (holders_remain && std::chrono::steady_clock::now() < deadline) {
+        continue; // releases the lock; wait without it
+      }
+      lease_mgr_->InvalidateAll(id); // past the deadline: proceed regardless, as before
+    } else if (lease_mgr_->HasActiveLeases(id)) {
       throw payload::util::LeaseConflict("delete payload: active lease present; release leases or set force=true");
     }
 
@@ -796,19 +834,17 @@ void PayloadManager::Delete(const PayloadID& id, bool force) {
     if (metadata_cache_) {
       metadata_cache_->Remove(id);
     }
-  } // payload_lock released
-
-  // Prune the per-payload mutex now that the payload is fully deleted.
-  {
-    std::lock_guard<std::mutex> guard(payload_mutexes_guard_);
-    payload_mutexes_.erase(Key(id));
+    return; // the handle drops the map entry if nobody else holds it
   }
 }
 
 PayloadDescriptor PayloadManager::ResolveSnapshot(const PayloadID& id) {
   auto                                payload_mutex = PayloadMutex(id);
   std::shared_lock<std::shared_mutex> payload_lock(*payload_mutex);
+  return ResolveSnapshotLocked(id);
+}
 
+PayloadDescriptor PayloadManager::ResolveSnapshotLocked(const PayloadID& id) {
   {
     std::shared_lock lock(snapshot_cache_mutex_);
     const auto       cached = snapshot_cache_.find(Key(id));
@@ -831,15 +867,30 @@ PayloadDescriptor PayloadManager::ResolveSnapshot(const PayloadID& id) {
 
 AcquireReadLeaseResponse PayloadManager::AcquireReadLease(const PayloadID& id, Tier min_tier, uint64_t min_duration_ms,
                                                           payload::manager::core::v1::PromotionPolicy promotion_policy) {
-  std::lock_guard<std::mutex> delete_lock(delete_mutex_);
+  // This payload's shared lock, held from the existence check to the grant,
+  // is what keeps Delete out (see Delete). Readers of the same payload still
+  // proceed in parallel, and nothing else waits on a lease at all.
+  auto                                payload_mutex = PayloadMutex(id);
+  std::shared_lock<std::shared_mutex> payload_lock(*payload_mutex);
+  ThrowIfDeleting(id);
 
-  auto desc = ResolveSnapshot(id);
+  auto desc = ResolveSnapshotLocked(id);
   if (min_tier != TIER_UNSPECIFIED && PlacementEngine::IsHigherTier(min_tier, desc.tier())) {
     if (promotion_policy == payload::manager::core::v1::PROMOTION_POLICY_BEST_EFFORT) {
       throw payload::util::InvalidState(
           "acquire lease: best-effort promotion cannot satisfy min_tier; lower min_tier or change promotion policy to BLOCKING");
     }
-    desc = PromoteUnlocked(id, min_tier);
+    // The tier copy takes the exclusive lock, so drop ours for it rather than
+    // holding anything across the copy, then check again: the payload may
+    // have been deleted or moved back down in between.
+    payload_lock.unlock();
+    (void)PromoteUnlocked(id, min_tier);
+    payload_lock.lock();
+    ThrowIfDeleting(id);
+    desc = ResolveSnapshotLocked(id);
+    if (PlacementEngine::IsHigherTier(min_tier, desc.tier())) {
+      throw payload::util::LeaseConflict("acquire lease: payload was moved below min_tier during promotion; retry");
+    }
   }
   if (!IsReadableState(desc.state())) {
     throw payload::util::InvalidState("acquire lease: payload is not readable; commit or promote payload before leasing");
@@ -847,9 +898,9 @@ AcquireReadLeaseResponse PayloadManager::AcquireReadLease(const PayloadID& id, T
   auto lease = lease_mgr_->Acquire(id, desc, min_duration_ms);
 
   // Post-acquire re-check: verify the payload was not deleted between
-  // ResolveSnapshot and Acquire. Both operations hold delete_mutex_ so a
-  // concurrent Delete cannot slip in, but this guard makes the invariant
-  // explicit and protects against future code paths that may skip the lock.
+  // ResolveSnapshot and Acquire. The payload lock already keeps Delete out,
+  // but this guard makes the invariant explicit and protects against future
+  // code paths that may skip the lock.
   {
     std::shared_lock cache_lock(snapshot_cache_mutex_);
     if (snapshot_cache_.find(Key(id)) == snapshot_cache_.end()) {
@@ -869,21 +920,25 @@ void PayloadManager::ReleaseLease(const payload::manager::v1::LeaseID& lease_id)
   lease_mgr_->Release(lease_id);
 }
 
+// Promote and Prefetch used to hold the global delete_mutex_ around the tier
+// copy, so one large promotion stalled every lease, promote, pin and delete in
+// the process. PromoteUnlocked takes the payload's own exclusive lock, which is
+// all a copy needs to exclude.
 PayloadDescriptor PayloadManager::Promote(const PayloadID& id, Tier target) {
-  std::lock_guard<std::mutex> delete_lock(delete_mutex_);
-
   return PromoteUnlocked(id, target);
 }
 
 void PayloadManager::Prefetch(const PayloadID& id, Tier target) {
-  std::lock_guard<std::mutex> delete_lock(delete_mutex_);
   (void)PromoteUnlocked(id, target);
 }
 
 void PayloadManager::Pin(const PayloadID& id, uint64_t duration_ms) {
-  std::lock_guard<std::mutex> delete_lock(delete_mutex_);
-
-  (void)ResolveSnapshot(id);
+  // Held across the existence check and the insert, so a concurrent Delete
+  // (which erases pins under the exclusive lock) cannot leave a pin behind
+  // for a payload that no longer exists.
+  auto                                payload_mutex = PayloadMutex(id);
+  std::shared_lock<std::shared_mutex> payload_lock(*payload_mutex);
+  (void)ResolveSnapshotLocked(id);
 
   std::lock_guard<std::mutex> pins_lock(pins_guard_);
   PinState                    state;
@@ -1200,20 +1255,10 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
         metadata_cache_->Remove(id);
       }
 
-      // The payload is gone, exactly as after Delete, so its per-payload mutex
-      // has to go too. Without this the map grows by one entry per voided
-      // payload for the life of the process, and TIER_VOID is reached from the
-      // background eviction path (TieringManager::GetDiskHotSpillTarget), so on a
-      // VOID-terminated tier that is every evicted payload, forever.
-      //
-      // Unlock first: erasing the map entry drops the last reference the map
-      // holds, and the lock must be released before that happens. payload_mutex
-      // keeps the object alive across the erase either way.
-      payload_lock.unlock();
-      {
-        std::lock_guard<std::mutex> guard(payload_mutexes_guard_);
-        payload_mutexes_.erase(Key(id));
-      }
+      // The payload is gone, exactly as after Delete. The map entry for its
+      // mutex is dropped by the handle when the last holder lets go; erasing it
+      // here, while other threads could still be waiting on this mutex, would
+      // let a later arrival get a different mutex for the same id.
       return;
     }
 
