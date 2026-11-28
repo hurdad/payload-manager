@@ -1,10 +1,16 @@
 # Codecov configuration.
 #
-# Coverage is collected by the build-test job in .github/workflows/ci.yml,
-# which builds with -DPAYLOAD_MANAGER_ENABLE_COVERAGE=ON and runs the unit
-# lane plus the Postgres repository-parity suite. The remaining integration
-# suites and the end-to-end stack run in their own jobs against compose
-# stacks, uninstrumented, so they contribute no coverage.
+# Three uploads, one flag each, from .github/workflows/ci.yml:
+#   cpp      build-test: gcovr over a -DPAYLOAD_MANAGER_ENABLE_COVERAGE=ON build,
+#            running the unit lane and the Postgres repository-parity suite
+#   python   python: pytest-cov over client/python/payload_manager_client.py
+#   gateway  go: go test -coverprofile over the gateway, excluding gen/
+# The remaining integration suites and the end-to-end stack run in their own
+# jobs against compose stacks, uninstrumented, so they contribute no coverage.
+#
+# carryforward keeps a flag's last figure on commits where its job did not
+# run or upload (a docs-only change, a cancelled job), so the project total
+# does not swing on which jobs happened to report.
 
 coverage:
   precision: 1
@@ -25,6 +31,40 @@ coverage:
         target: 70%
         threshold: 0%
 
+flags:
+  cpp:
+    paths: [internal/, client/cpp/, cmd/]
+    carryforward: true
+  python:
+    paths: [client/python/]
+    carryforward: true
+  gateway:
+    paths: [gateway/]
+    carryforward: true
+
+# Per-language status alongside the project-wide one, so a drop in the
+# smaller codebases is not hidden by the C++ total.
+component_management:
+  default_rules:
+    statuses:
+      - type: project
+        target: auto
+        threshold: 1%
+  individual_components:
+    - component_id: cpp
+      name: C++ service and client
+      paths: [internal/**, client/cpp/**, cmd/**]
+    - component_id: python
+      name: Python client
+      paths: [client/python/**]
+    - component_id: gateway
+      name: HTTP gateway
+      paths: [gateway/**]
+
+# go test writes module import paths; map them back onto the repository.
+fixes:
+  - "github.com/payload-manager/payload-manager/::"
+
 comment:
   layout: "reach, diff, flags, files"
   behavior: default
@@ -40,5 +80,6 @@ ignore:
   - "**/*.pb.cc"
   - "**/*.grpc.pb.h"
   - "**/*.grpc.pb.cc"
-  - "gateway/**"              # Go, covered separately if at all
+  - "gateway/gen/**"          # generated Go stubs
+  - "client/python/payload/**" # generated Python stubs
   - "ui/**"

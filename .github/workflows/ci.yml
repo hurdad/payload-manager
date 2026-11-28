@@ -205,9 +205,13 @@ jobs:
           # gen/ has no tests, so widening it costs nothing.
           # -race: the gateway's handlers run concurrently and share the
           # backend connection and the download path's lease client.
+          # -coverpkg limits coverage to hand-written code: gen/ is generated
+          # stubs, and counting it would bury the gateway's own figure.
           go run gotest.tools/gotestsum@v1.13.0 \
             --junitfile ../go-test-results.xml --format testname \
-            -- -race ./...
+            -- -race -covermode=atomic -coverprofile=../go-coverage.out \
+               -coverpkg="$(go list ./... | grep -v /gen/ | paste -sd, -)" ./...
+          go tool cover -func=../go-coverage.out | tail -1
           # staticcheck finds what vet does not: unused results, deprecated
           # calls, impossible conditions. Generated stubs are excluded.
           go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 . ./middleware/...
@@ -233,6 +237,15 @@ jobs:
           report_type: test_results
           files: go-test-results.xml
           flags: gateway
+
+      - name: Upload Go coverage to Codecov
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
+        uses: codecov/codecov-action@v6
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: go-coverage.out
+          flags: gateway
+          fail_ci_if_error: true
 
   # ---------------------------------------------------------------------------
   # Build, unit tests, coverage, repository parity
@@ -413,6 +426,7 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.xml
+          flags: cpp
           fail_ci_if_error: true
 
   # ---------------------------------------------------------------------------
@@ -602,8 +616,12 @@ jobs:
       # for it) and, unlike `unittest discover`, can write JUnit.
       - name: Run tests
         run: |
-          pip install 'pytest==9.2.0'
-          python -m pytest tests/unit/python -v --junitxml=python-test-results.xml
+          pip install 'pytest==9.2.0' 'pytest-cov==7.1.0'
+          # conftest.py puts client/python first on sys.path, so this measures
+          # the source file. Naming the module rather than a directory leaves
+          # the generated *_pb2 stubs out of the figure.
+          python -m pytest tests/unit/python -v --junitxml=python-test-results.xml \
+            --cov=payload_manager_client --cov-report=xml:python-coverage.xml --cov-report=term
 
       - name: Upload Python test results to Codecov
         if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
@@ -613,6 +631,15 @@ jobs:
           report_type: test_results
           files: python-test-results.xml
           flags: python
+
+      - name: Upload Python coverage to Codecov
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
+        uses: codecov/codecov-action@v6
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: python-coverage.xml
+          flags: python
+          fail_ci_if_error: true
 
   # Lint, types and known vulnerabilities for the hand-written Python (the
   # client, its tests, the examples and scripts; ruff.toml and mypy.ini at the

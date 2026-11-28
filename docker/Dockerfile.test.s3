@@ -69,7 +69,7 @@ RUN cmake -S ./src -B /workspace/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DPAYLOAD_MANAGER_BUILD_CLIENT=ON \
     -DPAYLOAD_MANAGER_BUILD_EXAMPLES=OFF \
     -DPAYLOAD_MANAGER_BUILD_PAYLOADCTL=OFF \
-    && cmake --build /workspace/build --target payload_manager_integration_object_spill
+    && cmake --build /workspace/build --target payload_manager_integration_object_spill payload_manager_integration_object_client_upload
 
 
 FROM ubuntu:26.04 AS runtime
@@ -113,7 +113,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /workspace/build/tests/integration/payload_manager_integration_object_spill ./payload_manager_integration_object_spill
+COPY --from=builder /workspace/build/tests/integration/payload_manager_integration_object_client_upload ./payload_manager_integration_object_client_upload
 
 HEALTHCHECK NONE
 
-ENTRYPOINT ["./payload_manager_integration_object_spill"]
+# Both object-tier suites against the one stack: the service spilling to the
+# store, and a client writing straight into it. The first failure fails the
+# container.
+ENTRYPOINT ["/bin/sh", "-c", "./payload_manager_integration_object_spill && ./payload_manager_integration_object_client_upload"]

@@ -1,8 +1,10 @@
 # Object-spill integration test overlay.
 #
 # Layers on top of docker-compose.postgres.yml + docker-compose.seaweedfs.yml.
-# Runs the object_spill_integration_test against a live payload-manager that
-# has SeaweedFS object storage configured.
+# Runs object_spill_integration_test (the service spilling to the store) and
+# then object_client_upload_integration_test (a client writing a TIER_OBJECT
+# payload straight into it) against a live payload-manager that has SeaweedFS
+# object storage configured.
 #
 # payload-manager uses allow_bucket_creation: true so it creates the 'payloads'
 # bucket on first use — no seaweedfs-init one-shot container is needed.  This
