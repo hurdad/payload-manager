@@ -258,6 +258,34 @@ else()
   set(ENABLE_PYTHON_PROTO OFF)
 endif()
 
+# The *_pb2.pyi type stubs need protoc's pyi generator, which pip's
+# grpcio-tools bundles and Ubuntu's python3-grpc-tools does not ("protoc-gen-pyi:
+# program not found"). Probe for it rather than guess from a version. Where it
+# is missing, a build that only wants the stubs for its own use (the test images)
+# goes without; the explicit ON that scripts/codegen.sh uses to produce the
+# committed client/python/payload/ refuses, because syncing a generation without
+# the .pyi files would delete the committed ones.
+set(ENABLE_PYTHON_PYI OFF)
+if(ENABLE_PYTHON_PROTO)
+  set(_pyi_probe ${CMAKE_CURRENT_BINARY_DIR}/pyi-probe)
+  file(MAKE_DIRECTORY ${_pyi_probe}/out)
+  file(WRITE ${_pyi_probe}/probe.proto "syntax = \"proto3\";\nmessage Probe {}\n")
+  execute_process(
+          COMMAND ${Python3_EXECUTABLE} -m grpc_tools.protoc -I ${_pyi_probe} --pyi_out=${_pyi_probe}/out ${_pyi_probe}/probe.proto
+          RESULT_VARIABLE _pyi_rc
+          OUTPUT_QUIET ERROR_QUIET
+  )
+  if(_pyi_rc EQUAL 0)
+    set(ENABLE_PYTHON_PYI ON)
+  elseif(PAYLOAD_MANAGER_ENABLE_PYTHON_PROTO)
+    message(FATAL_ERROR
+            "PAYLOAD_MANAGER_ENABLE_PYTHON_PROTO=ON but this grpcio-tools cannot generate .pyi stubs.\n"
+            "The committed stubs include them; install the pinned one with: pip install grpcio-tools")
+  else()
+    message(STATUS "grpc_tools has no .pyi generator — Python stubs generated without type stubs")
+  endif()
+endif()
+
 set(PY_PROTO_SRCS)
 set(PY_GRPC_SRCS)
 
@@ -269,11 +297,14 @@ if(ENABLE_PYTHON_PROTO)
     get_filename_component(PROTO_WE ${PROTO_FILE} NAME_WE)
     get_filename_component(PROTO_DIR ${PROTO_FILE} DIRECTORY)
 
+    list(APPEND PY_PROTO_SRCS
+            ${PYTHON_OUT_DIR}/${PROTO_DIR}/${PROTO_WE}_pb2.py)
     # The .pyi type stubs alongside, so the client type-checks (mypy, IDEs)
     # against the real message fields rather than Any.
-    list(APPEND PY_PROTO_SRCS
-            ${PYTHON_OUT_DIR}/${PROTO_DIR}/${PROTO_WE}_pb2.py
-            ${PYTHON_OUT_DIR}/${PROTO_DIR}/${PROTO_WE}_pb2.pyi)
+    if(ENABLE_PYTHON_PYI)
+      list(APPEND PY_PROTO_SRCS
+              ${PYTHON_OUT_DIR}/${PROTO_DIR}/${PROTO_WE}_pb2.pyi)
+    endif()
   endforeach()
 
   foreach(PROTO_FILE IN LISTS SERVICE_PROTO_FILES)
@@ -390,6 +421,11 @@ add_custom_command(
 # ------------------------------------------------------------------------------
 
 if(ENABLE_PYTHON_PROTO)
+  set(_PYI_OUT_ARG)
+  if(ENABLE_PYTHON_PYI)
+    set(_PYI_OUT_ARG --pyi_out=${PYTHON_OUT_DIR})
+  endif()
+
   # Pass 1: generate *_pb2.py for every proto (schema + service).
   add_custom_command(
           OUTPUT ${PY_PROTO_SRCS}
@@ -397,7 +433,7 @@ if(ENABLE_PYTHON_PROTO)
           -I ${PROTO_ROOT}
           -I ${GOOGLEAPIS_PROTO_ROOT}
           --python_out=${PYTHON_OUT_DIR}
-          --pyi_out=${PYTHON_OUT_DIR}
+          ${_PYI_OUT_ARG}
           ${PY_DEP_PROTOS}
           WORKING_DIRECTORY ${PROTO_ROOT}
           DEPENDS ${PROTO_ABS_FILES}
