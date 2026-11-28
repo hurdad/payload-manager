@@ -24,6 +24,9 @@ using namespace payload::manager::v1;
 
 namespace {
 
+// Most entries one Read, Subscribe batch or GetRange returns.
+constexpr uint64_t kMaxStreamReadBatch = 10'000;
+
 bool IsTimestampSet(const google::protobuf::Timestamp& ts) {
   return ts.seconds() != 0 || ts.nanos() != 0;
 }
@@ -89,6 +92,11 @@ void DeserializeTags(const std::string& raw, google::protobuf::Map<std::string, 
 }
 
 payload::db::model::StreamEntryRecord ToRecord(const AppendItem& item) {
+  // A malformed id is the caller's mistake. FromProto would throw a plain
+  // runtime_error for it, which reached the client as INTERNAL.
+  if (item.payload_id().value().size() != 16) {
+    throw payload::util::InvalidArgument("append: payload_id must be 16 bytes, got " + std::to_string(item.payload_id().value().size()));
+  }
   payload::db::model::StreamEntryRecord record;
   record.payload_uuid = payload::util::ToString(payload::util::FromProto(item.payload_id()));
   if (item.has_event_time()) {
@@ -226,10 +234,9 @@ ReadResponse StreamService::Read(const ReadRequest& req) {
     std::shared_lock<std::shared_mutex> stream_lock(StreamShard(req.stream()));
     auto                                tx = ctx_.repository->Begin();
 
-    const auto     stream              = GetStreamOrThrow(*ctx_.repository, *tx, req.stream(), "read");
-    constexpr auto kMaxStreamReadBatch = uint64_t{10'000};
-    const auto     max_entries         = req.max_entries() == 0 ? std::make_optional<uint64_t>(kMaxStreamReadBatch)
-                                                                : std::make_optional<uint64_t>(std::min<uint64_t>(req.max_entries(), kMaxStreamReadBatch));
+    const auto stream      = GetStreamOrThrow(*ctx_.repository, *tx, req.stream(), "read");
+    const auto max_entries = req.max_entries() == 0 ? std::make_optional<uint64_t>(kMaxStreamReadBatch)
+                                                    : std::make_optional<uint64_t>(std::min<uint64_t>(req.max_entries(), kMaxStreamReadBatch));
 
     const auto min_append_time =
         IsTimestampSet(req.not_before()) ? std::make_optional<uint64_t>(ToMillis(req.not_before())) : std::optional<uint64_t>{};
@@ -264,8 +271,7 @@ StreamService::SubscribeBatch StreamService::Subscribe(const SubscribeRequest& r
       // subscriber will block until the first entry is appended.
     }
 
-    constexpr auto kMaxStreamReadBatch = uint64_t{10'000};
-    const auto     entries =
+    const auto entries =
         ctx_.repository->ReadStreamEntries(*tx, stream.stream_id, start_offset, std::make_optional<uint64_t>(kMaxStreamReadBatch), std::nullopt);
 
     SubscribeBatch batch;
@@ -324,6 +330,15 @@ GetRangeResponse StreamService::GetRange(const GetRangeRequest& req) {
 
     const auto stream = GetStreamOrThrow(*ctx_.repository, *tx, req.stream(), "get range");
 
+    // The same ceiling Read applies. GetRange(0, UINT64_MAX) used to load the
+    // whole stream into memory before gRPC refused the response as too big.
+    if (req.end_offset() < req.start_offset()) {
+      throw payload::util::InvalidArgument("get range: end_offset is before start_offset");
+    }
+    if (req.end_offset() - req.start_offset() >= kMaxStreamReadBatch) {
+      throw payload::util::InvalidArgument("get range: at most " + std::to_string(kMaxStreamReadBatch) +
+                                           " entries per request; split the range or use Read");
+    }
     const auto entries = ctx_.repository->ReadStreamEntriesRange(*tx, stream.stream_id, req.start_offset(), req.end_offset());
 
     GetRangeResponse resp;

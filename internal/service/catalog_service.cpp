@@ -33,6 +33,9 @@ using namespace payload::manager::v1;
 
 namespace {
 
+// Most payload ids one Spill request may name.
+constexpr int kMaxSpillIdsPerRequest = 512;
+
 std::map<std::string, std::string> ToMap(const google::protobuf::Map<std::string, std::string>& m) {
   return {m.begin(), m.end()};
 }
@@ -111,6 +114,15 @@ SpillResponse CatalogService::Spill(const SpillRequest& req) {
 
     const bool best_effort = (req.policy() == SPILL_POLICY_BEST_EFFORT) && ctx_.spill_scheduler;
 
+    // One request used to take any number of ids and, with wait_for_leases,
+    // wait up to max_lease for each in turn, holding a server thread for hours.
+    if (req.ids_size() > kMaxSpillIdsPerRequest) {
+      throw payload::util::InvalidArgument("spill: at most " + std::to_string(kMaxSpillIdsPerRequest) + " ids per request, got " +
+                                           std::to_string(req.ids_size()));
+    }
+    // One lease-wait deadline for the whole request, not one per id.
+    const auto lease_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ctx_.spill_wait_timeout_ms);
+
     for (const auto& id : req.ids()) {
       auto* result          = resp.add_results();
       *result->mutable_id() = id;
@@ -120,7 +132,7 @@ SpillResponse CatalogService::Spill(const SpillRequest& req) {
         // Leases will naturally expire; we wait up to max_lease_ms rather than
         // spinning indefinitely.
         if (req.wait_for_leases() && ctx_.lease_mgr) {
-          const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ctx_.spill_wait_timeout_ms);
+          const auto deadline = lease_deadline;
           if (!ctx_.lease_mgr->WaitUntilNoLeases(id, deadline)) {
             throw payload::util::LeaseConflict("spill: active leases remain after wait timeout; release leases or retry without wait_for_leases");
           }

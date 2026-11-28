@@ -37,6 +37,7 @@ class TieringManager {
 
   std::thread             thread_;
   std::atomic<bool>       running_{false};
+  std::uint64_t           ticks_ = 0; // loop iterations, touched only by the loop thread
   std::mutex              mu_;
   std::condition_variable cv_;
 };

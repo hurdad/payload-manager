@@ -72,7 +72,7 @@ void TieringManager::Loop() {
     if (auto victim = policy_->ChooseRamEviction(*state_)) {
       spill::SpillTask task;
       task.id          = *victim;
-      task.target_tier = manager_->GetSpillTarget(*victim);
+      task.target_tier = manager_->EvictionTarget(*victim, payload::manager::v1::TIER_RAM);
       scheduler_->Enqueue(task);
       payload::observability::Metrics::Instance().SetSpillQueueDepth(scheduler_->QueueDepth());
     }
@@ -80,7 +80,7 @@ void TieringManager::Loop() {
     if (auto victim = policy_->ChooseGpuEviction(*state_)) {
       spill::SpillTask task;
       task.id          = *victim;
-      task.target_tier = payload::manager::v1::TIER_RAM;
+      task.target_tier = manager_->EvictionTarget(*victim, payload::manager::v1::TIER_GPU);
       scheduler_->Enqueue(task);
       payload::observability::Metrics::Instance().SetSpillQueueDepth(scheduler_->QueueDepth());
     }
@@ -88,7 +88,7 @@ void TieringManager::Loop() {
     if (auto victim = policy_->ChooseDiskHotEviction(*state_)) {
       spill::SpillTask task;
       task.id          = *victim;
-      task.target_tier = manager_->GetDiskHotSpillTarget(*victim);
+      task.target_tier = manager_->EvictionTarget(*victim, payload::manager::v1::TIER_DISK_HOT);
       scheduler_->Enqueue(task);
       payload::observability::Metrics::Instance().SetSpillQueueDepth(scheduler_->QueueDepth());
     }
@@ -100,9 +100,14 @@ void TieringManager::Loop() {
     if (auto victim = policy_->ChooseDiskColdEviction(*state_)) {
       spill::SpillTask task;
       task.id          = *victim;
-      task.target_tier = manager_->GetDiskColdSpillTarget(*victim);
+      task.target_tier = manager_->EvictionTarget(*victim, payload::manager::v1::TIER_DISK_COLD);
       scheduler_->Enqueue(task);
       payload::observability::Metrics::Instance().SetSpillQueueDepth(scheduler_->QueueDepth());
+    }
+
+    // Once a second rather than every tick: it walks every lease.
+    if (++ticks_ % 10 == 0) {
+      (void)manager_->SweepExpiredLeases();
     }
 
     try {

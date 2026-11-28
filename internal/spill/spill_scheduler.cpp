@@ -2,12 +2,19 @@
 
 namespace payload::spill {
 
-void SpillScheduler::Enqueue(const SpillTask& task) {
+bool SpillScheduler::Enqueue(const SpillTask& task) {
   {
     std::lock_guard lock(mutex_);
+    if (!scheduled_.insert(task.id.value()).second) return false;
     queue_.push(task);
   }
   cv_.notify_one();
+  return true;
+}
+
+void SpillScheduler::Done(const payload::manager::v1::PayloadID& id) {
+  std::lock_guard lock(mutex_);
+  scheduled_.erase(id.value());
 }
 
 std::optional<SpillTask> SpillScheduler::Dequeue(const std::atomic<bool>& running) {

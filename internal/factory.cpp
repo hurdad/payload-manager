@@ -335,44 +335,16 @@ Application Build(const payload::runtime::config::RuntimeConfig& config) {
                     payload::observability::IntField("gpu_evict_at_bytes", static_cast<int64_t>(pressure_state->GpuEvictThreshold())),
                     payload::observability::IntField("ring_reserved_bytes", static_cast<int64_t>(ring_total_bytes))});
 
-  auto tiering_policy = std::make_shared<tiering::TieringPolicy>(
-      metadata_cache,
-      // RAM eviction: only consider payloads currently resident in RAM.
-      [pm = payload_manager.get()](const manager::v1::PayloadID& id) {
-        if (pm->IsEvictionExempt(id)) return false;
-        try {
-          return pm->ResolveSnapshot(id).tier() == manager::v1::TIER_RAM;
-        } catch (...) {
-          return false;
-        }
-      },
-      // GPU eviction: only consider payloads currently resident on GPU.
-      [pm = payload_manager.get()](const manager::v1::PayloadID& id) {
-        if (pm->IsEvictionExempt(id)) return false;
-        try {
-          return pm->ResolveSnapshot(id).tier() == manager::v1::TIER_GPU;
-        } catch (...) {
-          return false;
-        }
-      },
-      // Disk eviction: only consider payloads currently resident on disk.
-      [pm = payload_manager.get()](const manager::v1::PayloadID& id) {
-        if (pm->IsEvictionExempt(id)) return false;
-        try {
-          return pm->ResolveSnapshot(id).tier() == manager::v1::TIER_DISK_HOT;
-        } catch (...) {
-          return false;
-        }
-      },
-      // Cold-disk eviction: only consider payloads currently on the cold level.
-      [pm = payload_manager.get()](const manager::v1::PayloadID& id) {
-        if (pm->IsEvictionExempt(id)) return false;
-        try {
-          return pm->ResolveSnapshot(id).tier() == manager::v1::TIER_DISK_COLD;
-        } catch (...) {
-          return false;
-        }
-      });
+  // A candidate is skipped unless it can actually move now: committed, not
+  // pinned or leased, and allowed to go where this tier sends it. Choosing on
+  // tier alone retried a pinned or leased LRU head on every tick and evicted
+  // nothing behind it.
+  auto evictable_from = [pm = payload_manager.get()](manager::v1::Tier tier) {
+    return [pm, tier](const manager::v1::PayloadID& id) { return pm->EvictionSkipReason(id, tier).empty(); };
+  };
+  auto tiering_policy =
+      std::make_shared<tiering::TieringPolicy>(metadata_cache, evictable_from(manager::v1::TIER_RAM), evictable_from(manager::v1::TIER_GPU),
+                                               evictable_from(manager::v1::TIER_DISK_HOT), evictable_from(manager::v1::TIER_DISK_COLD));
 
   auto tiering_manager = std::make_shared<tiering::TieringManager>(tiering_policy, spill_scheduler, payload_manager, pressure_state);
   tiering_manager->Start();

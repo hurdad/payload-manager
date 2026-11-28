@@ -58,4 +58,8 @@ bool LeaseManager::WaitUntilNoLeases(const payload::manager::v1::PayloadID& id, 
   return table_.WaitUntilNoLeases(id, deadline);
 }
 
+LeaseTable::SweepResult LeaseManager::SweepExpired() {
+  return table_.SweepExpired();
+}
+
 } // namespace payload::lease

@@ -31,6 +31,16 @@ class LeaseTable {
   // Returns true on success (no leases remain), false on timeout.
   bool WaitUntilNoLeases(const payload::manager::v1::PayloadID& id, std::chrono::steady_clock::time_point deadline);
 
+  struct SweepResult {
+    std::size_t expired   = 0; // leases dropped because they ran out unreleased
+    std::size_t remaining = 0; // leases still in the table
+  };
+  // Drop every expired lease, on every payload. The per-payload sweeps only
+  // run when that payload is touched again, so a reader that died holding a
+  // lease on a payload nobody read afterwards left the lease, and a copy of
+  // its descriptor, in the table until restart.
+  SweepResult SweepExpired();
+
  private:
   using Clock = std::chrono::system_clock;
 
@@ -47,6 +57,8 @@ class LeaseTable {
   static bool        IsExpired(const Lease& lease, Clock::time_point now);
   bool               HasActiveLocked(const std::string& payload_key, Clock::time_point now);
   bool               HasAnyLocked(const std::string& payload_key) const;
+  // Erase a lease from leases_ and invalidated_leases_ (not by_payload_).
+  void EraseLeaseLocked(std::unordered_map<std::string, Lease>::iterator it);
 };
 
 } // namespace payload::lease

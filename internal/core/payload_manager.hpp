@@ -7,11 +7,13 @@
 #include <optional>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "internal/db/api/repository.hpp"
+#include "internal/lease/lease_table.hpp"
 #include "internal/metadata/metadata_cache.hpp"
 #include "internal/storage/storage_factory.hpp"
 #include "internal/tiering/pressure_state.hpp"
@@ -78,6 +80,27 @@ class PayloadManager {
   // the last local stop, so this is TIER_OBJECT unless the payload explicitly
   // asked to be discarded.
   payload::manager::v1::Tier GetDiskColdSpillTarget(const payload::manager::v1::PayloadID& id) const;
+
+  // Where the tiering loop moves a payload that lives on `tier`: the payload's
+  // own spill target from RAM, RAM from GPU, and the next level down from the
+  // two disk levels. TIER_UNSPECIFIED for a tier nothing is evicted from.
+  payload::manager::v1::Tier EvictionTarget(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier tier) const;
+
+  // Empty when the tiering loop may evict this payload from `tier` right now.
+  // Otherwise why not, as a bounded label:
+  //   exempt | gone | wrong_tier      the payload is not a candidate at all
+  //   busy                            not committed, or mid-spill
+  //   pinned | leased                 held in place by a pin or a read lease
+  //   policy                          require_durable or min_residency_tier
+  //                                   forbids the target
+  //   target_unavailable | target_full
+  // Without this the loop picked the least recently used payload whatever its
+  // state, so one pinned or leased payload at the head of the LRU was retried
+  // every tick and nothing behind it was ever evicted.
+  std::string_view EvictionSkipReason(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier tier);
+
+  // Drop leases that expired without being released; run by the tiering loop.
+  payload::lease::LeaseTable::SweepResult SweepExpiredLeases();
 
   // Returns a snapshot of per-tier byte totals (keyed by Tier enum int value).
   std::unordered_map<int, uint64_t> GetTierBytes() const;

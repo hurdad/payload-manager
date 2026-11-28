@@ -84,6 +84,16 @@ Scopes belonging to other services are ignored. The check runs before
 dispatch, on the method path, so a refused call never reaches a service. It
 fails with `PERMISSION_DENIED`, naming the scope the call needs.
 
+Reading can move data up a tier. A read lease asked for with a `min_tier`
+and `PROMOTION_POLICY_BLOCKING` copies the payload up to that tier first, and
+the gateway's `GET /v1/payloads/{id}/download` does this for payloads on the
+cold disk or in object storage. So `payload:read` can use the faster tiers'
+capacity, though only by moving payloads up, never down, and only within the
+tier caps admission control enforces. That is deliberate: a reader of a cold
+payload has no other way to reach its bytes. If that capacity must be
+reserved for writers, give readers tokens for a gateway that is not exposed,
+or keep cold payloads out of their reach with labels and a filtering proxy.
+
 `server.auth.require_scopes` decides what a token carrying none of the three
 may do. It defaults to `false`: such a token may call everything, as before
 scopes existed, so existing tokens keep working, and the service warns at every

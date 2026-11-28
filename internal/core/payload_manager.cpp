@@ -642,6 +642,13 @@ PayloadDescriptor PayloadManager::Commit(const PayloadID& id) {
   if (record->state != PAYLOAD_STATE_ALLOCATED) {
     throw payload::util::InvalidState("commit payload: payload must be in allocated state before commit");
   }
+  // An object payload's bytes are uploaded by the client, so only Import, which
+  // checks the upload is there and records its real size, may finish one.
+  // Commit used to mark it DURABLE with nothing behind it.
+  if (static_cast<Tier>(record->tier) == TIER_OBJECT) {
+    throw payload::util::InvalidState(
+        "commit payload: TIER_OBJECT payloads are finished with ImportPayload once the upload is done, not CommitPayload");
+  }
   record->state = IsDurableTier(static_cast<Tier>(record->tier)) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
   record->version++;
   ThrowIfDbError(repository_->UpdatePayload(*tx, *record), "commit payload");
@@ -1268,6 +1275,11 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
   if (record->state == PAYLOAD_STATE_DELETED) {
     throw payload::util::InvalidState("spill payload: payload is deleted and cannot be spilled");
   }
+  // As in PromoteUnlocked: the producer may still be writing. Spilling used to
+  // copy the partial bytes, mark them DURABLE and unlink the producer's segment.
+  if (record->state == PAYLOAD_STATE_ALLOCATED) {
+    throw payload::util::InvalidState("spill payload: payload is not committed; commit it before moving it between tiers");
+  }
 
   const Tier source_tier = record->tier;
 
@@ -1359,6 +1371,12 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
       throw payload::util::InvalidState("spill payload: target storage tier is not available");
     }
 
+    // Admission control on the target, as Promote applies. Spills used to add
+    // their bytes to the target only after copying, so a burst of them could
+    // push the hot disk past its configured capacity. Released unless the
+    // move commits.
+    auto reservation = ReserveTierBytes(target, record->size_bytes);
+
     // --- Phase 1: mark SPILLING before touching bytes ---
     record->state = PAYLOAD_STATE_SPILLING;
     record->version++;
@@ -1370,11 +1388,35 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
       CacheSnapshot(spilling_descriptor);
     }
 
-    // --- Copy bytes; revert to ACTIVE/DURABLE on failure ---
+    // --- Copy, then commit the new tier; revert to ACTIVE/DURABLE if either fails ---
+    bool copied = false;
     try {
       auto buffer = src_it->second->Read(id);
       dst_it->second->Write(id, buffer, fsync);
+      copied = true;
+
+      // --- Phase 2: commit new tier + DURABLE/ACTIVE state ---
+      // Inside the revert's scope: a failed commit here used to leave the
+      // record SPILLING on the source tier, with a second copy on the target
+      // that nothing referred to.
+      auto tx2        = repository_->Begin();
+      auto committed  = *record;
+      committed.tier  = target;
+      committed.state = IsDurableTier(target) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
+      committed.version += 1;
+      ThrowIfDbError(repository_->UpdatePayload(*tx2, committed), "spill payload: phase 2");
+      tx2->Commit();
+      *record = committed;
     } catch (...) {
+      if (copied) {
+        try {
+          dst_it->second->Remove(id);
+        } catch (const std::exception& remove_err) {
+          PAYLOAD_LOG_WARN("spill: could not remove the target copy after a failed commit (orphaned target bytes)",
+                           {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
+                            payload::observability::StringField("error", remove_err.what())});
+        }
+      }
       try {
         auto tx_revert  = repository_->Begin();
         auto revert_rec = repository_->GetPayload(*tx_revert, payload::util::FromProto(id));
@@ -1394,15 +1436,7 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
       }
       throw;
     }
-
-    // --- Phase 2: commit new tier + DURABLE/ACTIVE state ---
-    // Re-use the in-memory record; no re-read needed since payload_lock is held throughout.
-    auto tx2      = repository_->Begin();
-    record->tier  = target;
-    record->state = IsDurableTier(target) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
-    record->version++;
-    ThrowIfDbError(repository_->UpdatePayload(*tx2, *record), "spill payload: phase 2");
-    tx2->Commit();
+    reservation.Commit(); // the target's bytes were reserved up front; keep them
   } else {
     // No-op tier change: just commit without altering state.
     tx1->Commit();
@@ -1442,11 +1476,76 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
   }
   if (source_tier != target) {
     payload::observability::Metrics::Instance().RecordSpillBytes("background", record->size_bytes);
+    // The target's bytes were reserved up front and kept at the commit.
     UpdateTierBytes(source_tier, -static_cast<int64_t>(record->size_bytes));
-    UpdateTierBytes(target, static_cast<int64_t>(record->size_bytes));
     UpdateTierCount(source_tier, -1);
     UpdateTierCount(target, 1);
   }
+}
+
+Tier PayloadManager::EvictionTarget(const PayloadID& id, Tier tier) const {
+  switch (tier) {
+    case TIER_RAM:
+      return GetSpillTarget(id);
+    case TIER_GPU:
+      return TIER_RAM;
+    case TIER_DISK_HOT:
+      return GetDiskHotSpillTarget(id);
+    case TIER_DISK_COLD:
+      return GetDiskColdSpillTarget(id);
+    default:
+      return TIER_UNSPECIFIED;
+  }
+}
+
+std::string_view PayloadManager::EvictionSkipReason(const PayloadID& id, Tier tier) {
+  if (IsEvictionExempt(id)) return "exempt";
+
+  PayloadDescriptor desc;
+  try {
+    desc = ResolveSnapshot(id);
+  } catch (const std::exception&) {
+    return "gone";
+  }
+  if (desc.tier() != tier) return "wrong_tier";
+  if (desc.state() != PAYLOAD_STATE_ACTIVE && desc.state() != PAYLOAD_STATE_DURABLE) return "busy";
+
+  {
+    std::lock_guard<std::mutex> pins_lock(pins_guard_);
+    if (IsPinnedLocked(Key(id), payload::util::ToUnixMillis(payload::util::Now()))) return "pinned";
+  }
+  if (lease_mgr_->HasActiveLeases(id)) return "leased";
+
+  const Tier target = EvictionTarget(id, tier);
+  if (target == TIER_VOID) return {};
+  if (target == TIER_UNSPECIFIED || storage_.find(target) == storage_.end()) return "target_unavailable";
+
+  // The eviction policy lives on the record. One read, and only for the
+  // candidate that got this far, which is normally the first one.
+  std::optional<db::model::PayloadRecord> record;
+  try {
+    auto tx = repository_->Begin();
+    record  = repository_->GetPayload(*tx, Key(id));
+    tx->Commit();
+  } catch (const std::exception&) {
+    return "gone";
+  }
+  if (!record) return "gone";
+  if (record->require_durable && !IsDurableTier(target)) return "policy";
+  if (record->min_residency_tier != 0 && PlacementEngine::IsHigherTier(static_cast<Tier>(record->min_residency_tier), target)) return "policy";
+
+  const uint64_t limit = TierLimit(target);
+  if (limit != std::numeric_limits<uint64_t>::max()) {
+    std::lock_guard<std::mutex> lock(tier_bytes_guard_);
+    const auto                  it      = tier_bytes_.find(static_cast<int>(target));
+    const uint64_t              current = it == tier_bytes_.end() ? 0 : it->second;
+    if (current > limit || record->size_bytes > limit - current) return "target_full";
+  }
+  return {};
+}
+
+payload::lease::LeaseTable::SweepResult PayloadManager::SweepExpiredLeases() {
+  return lease_mgr_->SweepExpired();
 }
 
 std::unordered_map<int, uint64_t> PayloadManager::GetTierBytes() const {

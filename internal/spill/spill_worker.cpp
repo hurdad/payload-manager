@@ -74,6 +74,7 @@ void SpillWorker::Run() {
                          payload::observability::StringField("reason", std::string(reason)), payload::observability::StringField("error", e.what())});
       payload::observability::Metrics::Instance().RecordSpillFailure(reason);
     }
+    scheduler_->Done(task->id);
   }
 }
 

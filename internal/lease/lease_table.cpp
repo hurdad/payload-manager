@@ -38,7 +38,7 @@ Lease LeaseTable::Insert(const Lease& lease) {
   for (auto it = range.first; it != range.second;) {
     auto lease_it = leases_.find(it->second);
     if (lease_it == leases_.end() || IsExpired(lease_it->second, now) || Key(lease_it->second.payload_id) != payload_key) {
-      if (lease_it != leases_.end()) leases_.erase(lease_it);
+      if (lease_it != leases_.end()) EraseLeaseLocked(lease_it);
       it = by_payload_.erase(it);
       continue;
     }
@@ -89,7 +89,7 @@ uint32_t LeaseTable::CountActive(const payload::manager::v1::PayloadID& id) {
   for (auto it = range.first; it != range.second;) {
     auto lease_it = leases_.find(it->second);
     if (lease_it == leases_.end() || IsExpired(lease_it->second, now) || Key(lease_it->second.payload_id) != payload_key) {
-      if (lease_it != leases_.end()) leases_.erase(lease_it);
+      if (lease_it != leases_.end()) EraseLeaseLocked(lease_it);
       it = by_payload_.erase(it);
       continue;
     }
@@ -128,7 +128,7 @@ bool LeaseTable::HasActiveLocked(const std::string& payload_key, Clock::time_poi
   for (auto it = range.first; it != range.second;) {
     auto lease_it = leases_.find(it->second);
     if (lease_it == leases_.end() || IsExpired(lease_it->second, now) || Key(lease_it->second.payload_id) != payload_key) {
-      if (lease_it != leases_.end()) leases_.erase(lease_it);
+      if (lease_it != leases_.end()) EraseLeaseLocked(lease_it);
       it = by_payload_.erase(it);
       continue;
     }
@@ -142,6 +142,38 @@ bool LeaseTable::HasActiveLocked(const std::string& payload_key, Clock::time_poi
     return true;
   }
   return false;
+}
+
+void LeaseTable::EraseLeaseLocked(std::unordered_map<std::string, Lease>::iterator it) {
+  invalidated_leases_.erase(it->first);
+  leases_.erase(it);
+}
+
+LeaseTable::SweepResult LeaseTable::SweepExpired() {
+  SweepResult result;
+  {
+    std::lock_guard lock(mutex_);
+    const auto      now = Clock::now();
+    for (auto it = by_payload_.begin(); it != by_payload_.end();) {
+      auto lease_it = leases_.find(it->second);
+      if (lease_it == leases_.end() || IsExpired(lease_it->second, now)) {
+        if (lease_it != leases_.end()) {
+          EraseLeaseLocked(lease_it);
+          ++result.expired;
+        }
+        it = by_payload_.erase(it);
+        continue;
+      }
+      ++it;
+    }
+    // Marks whose lease is already gone.
+    for (auto it = invalidated_leases_.begin(); it != invalidated_leases_.end();) {
+      it = leases_.count(*it) ? std::next(it) : invalidated_leases_.erase(it);
+    }
+    result.remaining = leases_.size();
+  }
+  if (result.expired > 0) release_cv_.notify_all();
+  return result;
 }
 
 bool LeaseTable::HasAnyLocked(const std::string& payload_key) const {
