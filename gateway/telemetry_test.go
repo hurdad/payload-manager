@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel"
@@ -82,5 +84,26 @@ func TestRouteNamesAreBounded(t *testing.T) {
 		if got := routeOf(httptest.NewRequest(http.MethodGet, path, nil)); got != want {
 			t.Errorf("routeOf(%q) = %q, want %q", path, got, want)
 		}
+	}
+}
+
+// The wrapper must not hide the ResponseWriter's ReaderFrom, which is how a
+// download reaches sendfile, and must still count what passes through it.
+func TestCountingWriterKeepsReaderFrom(t *testing.T) {
+	rec := httptest.NewRecorder()
+	var w http.ResponseWriter = &countingResponseWriter{ResponseWriter: rec}
+	rf, ok := w.(io.ReaderFrom)
+	if !ok {
+		t.Fatal("countingResponseWriter does not implement io.ReaderFrom")
+	}
+	n, err := rf.ReadFrom(io.LimitReader(strings.NewReader(strings.Repeat("x", 100000)), 70000))
+	if err != nil || n != 70000 {
+		t.Fatalf("ReadFrom = %d, %v", n, err)
+	}
+	if got := w.(*countingResponseWriter).n; got != 70000 {
+		t.Fatalf("counted %d, want 70000", got)
+	}
+	if rec.Body.Len() != 70000 {
+		t.Fatalf("wrote %d bytes, want 70000", rec.Body.Len())
 	}
 }

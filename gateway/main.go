@@ -581,6 +581,22 @@ func (c *countingResponseWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// ReadFrom keeps the underlying writer's io.ReaderFrom reachable. Embedding
+// http.ResponseWriter hides it, and io.CopyN then copied every download
+// through 32 KiB user-space buffers instead of handing the file to the
+// kernel's sendfile.
+func (c *countingResponseWriter) ReadFrom(r io.Reader) (int64, error) {
+	var n int64
+	var err error
+	if rf, ok := c.ResponseWriter.(io.ReaderFrom); ok {
+		n, err = rf.ReadFrom(r)
+	} else {
+		n, err = io.Copy(struct{ io.Writer }{c.ResponseWriter}, r)
+	}
+	c.n += n
+	return n, err
+}
+
 func safePayloadIDForFilename(encodedID string) string {
 	idBytes, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(encodedID, "="))
 	if err == nil && len(idBytes) == 16 {
