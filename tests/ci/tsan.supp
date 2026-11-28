@@ -22,6 +22,9 @@ called_from_lib:libabsl_cord.so
 called_from_lib:libabsl_cord_internal.so
 called_from_lib:libabsl_cordz_info.so
 called_from_lib:libabsl_strings.so
+# absl::Status refcounting: payloadctl copies a gRPC status on its own thread
+# while a gRPC thread drops the last reference (StatusRep::Unref).
+called_from_lib:libabsl_status.so
 # Arrow's memory pool (libarrow) initialises and locks its own mutexes in
 # uninstrumented code, which TSan reports against PayloadManager::Allocate.
 # A race suppression, not called_from_lib: the latter also hides the lock
