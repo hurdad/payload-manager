@@ -8,8 +8,10 @@
 // is also what lets tests hand it insecure credentials without a config.
 
 #include <grpcpp/grpcpp.h>
+#include <sys/types.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,6 +45,39 @@ bool AuthEnabled(const payload::runtime::config::ServerConfig& config);
 /// left behind by a previous process, so this creates the former and unlinks
 /// the latter. Anything that is not a unix: target passes through untouched.
 std::vector<std::string> ResolveBindAddresses(const payload::runtime::config::ServerConfig& config);
+
+/// server.socket_mode and server.socket_group, parsed.
+struct SocketPermissions {
+  std::optional<mode_t> mode;
+  std::optional<gid_t>  gid;
+};
+
+/// Parses socket_mode and socket_group, throwing std::runtime_error on a mode
+/// that is not octal within 0777 or a group that does not exist. Called before
+/// anything binds, so a typo is a startup failure rather than a socket left
+/// at the wrong mode.
+SocketPermissions ResolveSocketPermissions(const payload::runtime::config::ServerConfig& config);
+
+/// chmod and chown each Unix socket in `addresses` (other targets are
+/// skipped). Throws when the kernel refuses, naming the socket: a socket
+/// whose access control did not take effect is not one to serve on.
+void ApplySocketPermissions(const std::vector<std::string>& addresses, const SocketPermissions& permissions);
+
+/// Holds the umask at 0177 for its lifetime when a socket mode is configured,
+/// and does nothing otherwise. Wrapped around the bind, so a socket is born
+/// owner-only and only ever loosened to the configured mode afterwards:
+/// without it, a permissive umask would leave a window between bind and
+/// chmod in which anyone could connect.
+class SocketUmaskGuard {
+ public:
+  explicit SocketUmaskGuard(const SocketPermissions& permissions);
+  ~SocketUmaskGuard();
+  SocketUmaskGuard(const SocketUmaskGuard&)            = delete;
+  SocketUmaskGuard& operator=(const SocketUmaskGuard&) = delete;
+
+ private:
+  std::optional<mode_t> previous_;
+};
 
 /// Filesystem path of a "unix:" gRPC target, or empty for any other target.
 /// Exposed for tests; the three accepted spellings are unix:path,

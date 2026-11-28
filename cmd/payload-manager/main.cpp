@@ -95,6 +95,19 @@ int main(int argc, char** argv) {
     payload::observability::InitializeLogging(config);
 
     // ------------------------------------------------------------
+    // Check how to listen, before building anything
+    // ------------------------------------------------------------
+    // All three throw rather than start wrong: a tls block that is present but
+    // unusable, a Unix socket another instance is listening on, a socket mode
+    // or group that does not parse. They run before Build because Build is not
+    // side-effect free — it opens the shm prefix and disk root and purges
+    // orphaned segments — so a second instance started by mistake must be
+    // turned away before it touches the first one's storage.
+    auto bind_addresses     = payload::runtime::ResolveBindAddresses(config.server());
+    auto credentials        = payload::runtime::BuildServerCredentials(config.server());
+    auto socket_permissions = payload::runtime::ResolveSocketPermissions(config.server());
+
+    // ------------------------------------------------------------
     // Build application (dependency graph)
     // ------------------------------------------------------------
     auto app = payload::factory::Build(config);
@@ -102,11 +115,6 @@ int main(int argc, char** argv) {
     // ------------------------------------------------------------
     // Start server
     // ------------------------------------------------------------
-    // Throws on a tls block that is present but unusable, rather than falling
-    // back to plaintext: a deployment that asked for TLS and silently did not
-    // get it is worse than one that refuses to start.
-    auto bind_addresses = payload::runtime::ResolveBindAddresses(config.server());
-    auto credentials    = payload::runtime::BuildServerCredentials(config.server());
 
     Server server(bind_addresses, std::move(credentials), std::move(app.grpc_services));
 
@@ -115,7 +123,11 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, HandleSignal);
     std::signal(SIGSEGV, HandleSigsegv);
 
-    server.Start();
+    {
+      payload::runtime::SocketUmaskGuard umask_guard(socket_permissions);
+      server.Start();
+    }
+    payload::runtime::ApplySocketPermissions(bind_addresses, socket_permissions);
     {
       std::string listening;
       for (const auto& address : bind_addresses) {

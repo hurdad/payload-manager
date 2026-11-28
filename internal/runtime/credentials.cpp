@@ -1,5 +1,6 @@
 #include "internal/runtime/credentials.hpp"
 
+#include <grp.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -246,6 +247,69 @@ std::vector<std::string> ResolveBindAddresses(const cfg::ServerConfig& config) {
   }
 
   return addresses;
+}
+
+SocketPermissions ResolveSocketPermissions(const cfg::ServerConfig& config) {
+  SocketPermissions out;
+
+  if (const auto& text = config.socket_mode(); !text.empty()) {
+    if (text.size() > 4 || text.find_first_not_of("01234567") != std::string::npos) {
+      throw std::runtime_error("server.socket_mode '" + text + "' is not an octal mode such as \"0660\"");
+    }
+    const auto mode = static_cast<mode_t>(std::stoul(text, nullptr, 8));
+    if (mode & ~mode_t{0777}) {
+      throw std::runtime_error("server.socket_mode '" + text + "' sets bits beyond 0777; a socket needs only read/write permissions");
+    }
+    out.mode = mode;
+  }
+
+  if (const auto& group_name = config.socket_group(); !group_name.empty()) {
+    if (group_name.find_first_not_of("0123456789") == std::string::npos) {
+      out.gid = static_cast<gid_t>(std::stoul(group_name));
+    } else {
+      std::vector<char> buf(16384);
+      struct group      grp{};
+      struct group*     found = nullptr;
+      const int         err   = ::getgrnam_r(group_name.c_str(), &grp, buf.data(), buf.size(), &found);
+      if (err != 0 || found == nullptr) {
+        throw std::runtime_error("server.socket_group '" + group_name + "' is not a known group" +
+                                 (err != 0 ? std::string(": ") + std::strerror(err) : ""));
+      }
+      out.gid = found->gr_gid;
+    }
+  }
+
+  if ((out.mode || out.gid) &&
+      std::none_of(config.extra_bind_addresses().begin(), config.extra_bind_addresses().end(),
+                   [](const std::string& a) { return !UnixSocketPath(a).empty(); }) &&
+      UnixSocketPath(config.bind_address()).empty()) {
+    PAYLOAD_LOG_WARN("server.socket_mode/socket_group are set but no bind address is a Unix socket; they have no effect", {});
+  }
+  return out;
+}
+
+void ApplySocketPermissions(const std::vector<std::string>& addresses, const SocketPermissions& permissions) {
+  for (const auto& addr : addresses) {
+    const std::string path = UnixSocketPath(addr);
+    if (path.empty()) continue;
+    // Group first: until it is right, a group-only mode would admit no one,
+    // which is the safe order.
+    if (permissions.gid && ::chown(path.c_str(), static_cast<uid_t>(-1), *permissions.gid) != 0) {
+      throw std::runtime_error("cannot give socket '" + path + "' group " + std::to_string(*permissions.gid) + ": " + std::strerror(errno) +
+                               " (the process must belong to the group)");
+    }
+    if (permissions.mode && ::chmod(path.c_str(), *permissions.mode) != 0) {
+      throw std::runtime_error("cannot set mode of socket '" + path + "': " + std::strerror(errno));
+    }
+  }
+}
+
+SocketUmaskGuard::SocketUmaskGuard(const SocketPermissions& permissions) {
+  if (permissions.mode) previous_ = ::umask(0177);
+}
+
+SocketUmaskGuard::~SocketUmaskGuard() {
+  if (previous_) ::umask(*previous_);
 }
 
 } // namespace payload::runtime

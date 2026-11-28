@@ -92,6 +92,20 @@ client on another host cannot use those tiers at all. In that deployment a TCP
 port is reachable surface that buys nothing, and the socket's file mode becomes
 the access control.
 
+Set that mode explicitly rather than inheriting the umask:
+
+```yaml
+server:
+  bind_address: "unix:///run/payload-manager/pm.sock"
+  socket_mode: "0660"        # octal, as a string
+  socket_group: "payload"    # name or gid; the process must belong to it
+```
+
+Connecting needs write permission on the socket, so `0660` with a group admits
+exactly that group. The socket is bound under a `0177` umask and loosened to
+`socket_mode` afterwards, so it is never wider than configured, even briefly. A
+malformed mode or unknown group is a startup failure.
+
 Note the URI form: `unix:///absolute/path` with three slashes, or
 `unix:relative/path`. `unix://host/path` is an authority form the scheme
 rejects.

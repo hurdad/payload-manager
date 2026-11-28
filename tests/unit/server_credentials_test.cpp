@@ -9,6 +9,7 @@
 // and gRPC neither creates the socket's parent directory nor clears a socket
 // file left by a crashed process.
 
+#include <grp.h>
 #include <gtest/gtest.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -24,8 +25,11 @@
 
 namespace {
 
+using payload::runtime::ApplySocketPermissions;
 using payload::runtime::BuildServerCredentials;
 using payload::runtime::ResolveBindAddresses;
+using payload::runtime::ResolveSocketPermissions;
+using payload::runtime::SocketUmaskGuard;
 using payload::runtime::UnixSocketPath;
 using payload::runtime::config::ServerConfig;
 
@@ -341,3 +345,105 @@ TEST_F(CredentialsTest, TlsBlockWithNoCertFieldIsAStartupFailure) {
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// server.socket_mode / server.socket_group
+// ---------------------------------------------------------------------------
+
+namespace {
+mode_t ModeOf(const std::string& path) {
+  struct stat st{};
+  EXPECT_EQ(::stat(path.c_str(), &st), 0) << path;
+  return st.st_mode & 0777;
+}
+
+// A listening socket bound at `path`, as gRPC would bind it.
+int BindSocket(const std::string& path) {
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  EXPECT_GE(fd, 0);
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path.c_str());
+  EXPECT_EQ(::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+  EXPECT_EQ(::listen(fd, 4), 0);
+  return fd;
+}
+} // namespace
+
+TEST(SocketPermissions, UnsetMeansLeaveAlone) {
+  const auto p = ResolveSocketPermissions(ServerConfig{});
+  EXPECT_FALSE(p.mode.has_value());
+  EXPECT_FALSE(p.gid.has_value());
+}
+
+TEST(SocketPermissions, ModeIsOctal) {
+  ServerConfig c;
+  c.set_bind_address("unix:/tmp/x.sock");
+  c.set_socket_mode("0660");
+  EXPECT_EQ(ResolveSocketPermissions(c).mode, mode_t{0660});
+  c.set_socket_mode("600");
+  EXPECT_EQ(ResolveSocketPermissions(c).mode, mode_t{0600});
+}
+
+TEST(SocketPermissions, BadModesAreRefused) {
+  for (const char* bad : {"660x", "0888", "rw-rw----", "04660", "12345", "-1"}) {
+    ServerConfig c;
+    c.set_socket_mode(bad);
+    EXPECT_THROW(ResolveSocketPermissions(c), std::runtime_error) << bad;
+  }
+}
+
+TEST(SocketPermissions, GroupByNameOrNumber) {
+  const gid_t  mine = ::getegid();
+  ServerConfig c;
+  c.set_socket_group(std::to_string(mine));
+  EXPECT_EQ(ResolveSocketPermissions(c).gid, mine);
+
+  if (const struct group* g = ::getgrgid(mine)) {
+    c.set_socket_group(g->gr_name);
+    EXPECT_EQ(ResolveSocketPermissions(c).gid, mine);
+  }
+  c.set_socket_group("no-such-group-pm-test");
+  EXPECT_THROW(ResolveSocketPermissions(c), std::runtime_error);
+}
+
+TEST_F(CredentialsTest, TheUmaskGuardMakesASocketOwnerOnlyUntilItIsApplied) {
+  const auto   path     = (dir_ / "pm.sock").string();
+  const mode_t previous = ::umask(0); // the most permissive umask there is
+  ServerConfig c;
+  c.set_bind_address("unix:" + path);
+  c.set_socket_mode("0660");
+  c.set_socket_group(std::to_string(::getegid()));
+  const auto perms = ResolveSocketPermissions(c);
+
+  int fd = -1;
+  {
+    SocketUmaskGuard guard(perms);
+    fd = BindSocket(path);
+  }
+  EXPECT_EQ(ModeOf(path), mode_t{0600}) << "born wider than owner-only";
+  const mode_t restored = ::umask(previous);
+  EXPECT_EQ(restored, mode_t{0}) << "the guard did not restore the umask";
+
+  ApplySocketPermissions({"unix:" + path, "127.0.0.1:1"}, perms);
+  EXPECT_EQ(ModeOf(path), mode_t{0660});
+  struct stat st{};
+  ASSERT_EQ(::stat(path.c_str(), &st), 0);
+  EXPECT_EQ(st.st_gid, ::getegid());
+  ::close(fd);
+}
+
+TEST_F(CredentialsTest, WithoutAModeTheGuardLeavesTheUmaskAlone) {
+  const mode_t previous = ::umask(022);
+  {
+    SocketUmaskGuard guard(ResolveSocketPermissions(ServerConfig{}));
+    EXPECT_EQ(::umask(022), mode_t{022});
+  }
+  ::umask(previous);
+}
+
+TEST_F(CredentialsTest, ApplyingToAMissingSocketFails) {
+  ServerConfig c;
+  c.set_socket_mode("0660");
+  EXPECT_THROW(ApplySocketPermissions({"unix:" + (dir_ / "gone.sock").string()}, ResolveSocketPermissions(c)), std::runtime_error);
+}

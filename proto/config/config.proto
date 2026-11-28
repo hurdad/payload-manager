@@ -39,6 +39,18 @@ message ServerConfig {
   // to remote clients, rather than choosing.
   repeated string extra_bind_addresses = 4;
 
+  // File mode for every Unix socket this process listens on, as an octal
+  // string ("0660"; a string because YAML versions disagree on what a bare
+  // 0660 means). Connecting needs write permission on the socket, so this is
+  // the access control for a socket-only deployment. Empty leaves the mode
+  // the umask produces. Only the 0777 bits are accepted.
+  string socket_mode = 5;
+
+  // Group to give every Unix socket: a name or a numeric gid. Pair with a
+  // socket_mode of 0660 to admit exactly that group. The process must belong
+  // to the group (or be root). Empty leaves the group unchanged.
+  string socket_group = 6;
+
   // Absent, or present with enabled=false => the server binds with insecure
   // credentials, which is the historic behaviour and remains the default.
   // Otherwise TLS, and a malformed or unreadable cert is a startup failure

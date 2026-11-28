@@ -87,6 +87,7 @@ contains "payload-manager with a missing config file" "Failed to load YAML confi
 cat >"$WORK/config.yaml" <<EOF
 server:
   bind_address: "$ADDR"
+  socket_mode: "0660"
 database:
   memory: {}
 storage:
@@ -124,6 +125,27 @@ if [ ! -S "$SOCK" ]; then
   cat "$WORK/server.log" >&2
   exit 1
 fi
+
+# server.socket_mode is applied just after the bind, so poll for it.
+MODE=""
+for _ in $(seq 1 50); do
+  MODE="$(stat -c %a "$SOCK")"
+  [ "$MODE" = "660" ] && break
+  sleep 0.1
+done
+[ "$MODE" = "660" ] || fail "server.socket_mode 0660 left the socket at mode $MODE"
+
+# A second instance on the same socket is refused, and is refused before it
+# builds anything: it shares the first one's shm prefix and disk root.
+expect 2 "a second payload-manager on a live socket" -- "$PM_BIN" --config "$WORK/config.yaml"
+contains "a second payload-manager on a live socket" "already listening"
+[ -S "$SOCK" ] || fail "the second instance removed the live socket"
+
+# A mode that is not octal is a startup failure, before anything binds.
+sed 's/socket_mode: "0660"/socket_mode: "rw-rw----"/; s#'"$SOCK"'#'"$WORK/bad.sock"'#' "$WORK/config.yaml" >"$WORK/bad-mode.yaml"
+expect 2 "payload-manager with a malformed socket_mode" -- "$PM_BIN" --config "$WORK/bad-mode.yaml"
+contains "payload-manager with a malformed socket_mode" "socket_mode"
+[ -e "$WORK/bad.sock" ] && fail "a malformed socket_mode still bound $WORK/bad.sock"
 
 # ---------------------------------------------------------------------------
 # payloadctl usage errors (exit 1): no RPC is attempted
