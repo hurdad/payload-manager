@@ -1,0 +1,20 @@
+# Gateway companion to docker-compose.otel.yml: points payload-gateway's
+# OpenTelemetry export at Alloy. A separate file because compose refuses an
+# overlay naming a service the stack does not have, and most stacks have no
+# gateway.
+#
+#   docker compose -f docker/docker-compose.postgres.yml \
+#                  -f docker/docker-compose.gateway.yml \
+#                  -f docker/docker-compose.otel.yml \
+#                  -f docker/docker-compose.otel.gateway.yml \
+#                  -f docker/docker-compose.observability.yml up --build
+#
+# Without this the gateway still forwards a caller's traceparent to the server;
+# it just reports no spans or metrics of its own.
+
+services:
+  payload-gateway:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4317
+      OTEL_EXPORTER_OTLP_INSECURE: "true"
+      OTEL_SERVICE_NAME: payload-gateway

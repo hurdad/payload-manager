@@ -265,6 +265,7 @@ Layered onto a base stack with repeated `-f`, left to right.
 | Overlay | Effect |
 |---|---|
 | `docker-compose.otel.yml` | Swaps in a config with metrics and tracing enabled |
+| `docker-compose.otel.gateway.yml` | Points the gateway's OpenTelemetry export at Alloy; add it with `docker-compose.otel.yml` when the stack has a gateway |
 | `docker-compose.observability.yml` | Adds Alloy (OTLP on 4317), Prometheus, Grafana (`:3000`) and Tempo to receive it |
 | `docker-compose.seaweedfs.yml` | Adds SeaweedFS (S3-compatible, `:8333`) and points the object tier at it |
 | `docker-compose.seaweedfs.init.yml` | One-shot container that pre-creates the `payloads` bucket; layered on `seaweedfs.yml` |

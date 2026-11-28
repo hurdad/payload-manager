@@ -18,7 +18,9 @@ WORKDIR /src/gateway
 # CGO_ENABLED=0 so the binary has no libc dependency at all, and -trimpath so
 # the build is not stamped with /src paths. -w -s drops DWARF and the symbol
 # table, which this image has no debugger to use.
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-w -s" -o /out/gateway .
+# Reported as service.version in the gateway's telemetry; CI passes the commit.
+ARG GIT_SHA=""
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-w -s -X main.version=${GIT_SHA:-dev}" -o /out/gateway .
 
 # Stage 3: Minimal runtime image
 #

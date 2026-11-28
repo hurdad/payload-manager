@@ -67,6 +67,11 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	shutdownTelemetry, err := setupTelemetry(ctx)
+	if err != nil {
+		log.Fatalf("gateway: telemetry: %v", err)
+	}
+
 	// Without this, grpc-gateway's DefaultHeaderMatcher treats Authorization as
 	// a permanent HTTP header and forwards it renamed to the metadata key
 	// "grpcgateway-authorization". The server's AuthMetadataProcessor reads
@@ -78,6 +83,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("gateway: %v", err)
 	}
+	dialOpts = append(dialOpts, backendTelemetryOptions()...)
 
 	register := []func(context.Context, *runtime.ServeMux, string, []grpc.DialOption) error{
 		adminv1.RegisterPayloadAdminServiceHandlerFromEndpoint,
@@ -117,7 +123,7 @@ func main() {
 	} else {
 		log.Printf("CORS enabled for %v", origins)
 	}
-	handler := middleware.WithUUIDPathRewrite(middleware.WithCORS(middleware.WithBodyLimit(rootMux, *maxBodyBytes), origins))
+	handler := instrumentHandler(middleware.WithUUIDPathRewrite(middleware.WithCORS(middleware.WithBodyLimit(rootMux, *maxBodyBytes), origins)))
 
 	// ReadTimeout bounds reading the whole request, body included, so a client
 	// trickling a body cannot hold a connection open indefinitely. There is
@@ -163,6 +169,11 @@ func main() {
 		log.Fatal(listenErr)
 	}
 	<-idle
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer flushCancel()
+	if err := shutdownTelemetry(flushCtx); err != nil {
+		log.Printf("telemetry shutdown: %v", err)
+	}
 }
 
 // backendDialOptions builds the dial options for the payload-manager
@@ -182,9 +193,19 @@ func main() {
 // "authorization", so with the default matcher every request arriving through
 // the gateway fails authentication while direct gRPC clients succeed — with
 // nothing on either side to suggest why.
+//
+// traceparent and tracestate are forwarded under their own names for the same
+// reason: the default matcher drops them, so a trace started by the caller
+// ended at the gateway. With telemetry on, otelgrpc replaces them with the
+// gateway's own span as the parent; with it off they pass through unchanged.
 func incomingHeaderMatcher(key string) (string, bool) {
-	if strings.EqualFold(key, "authorization") {
+	switch {
+	case strings.EqualFold(key, "authorization"):
 		return "authorization", true
+	case strings.EqualFold(key, "traceparent"):
+		return "traceparent", true
+	case strings.EqualFold(key, "tracestate"):
+		return "tracestate", true
 	}
 	return runtime.DefaultHeaderMatcher(key)
 }
@@ -402,7 +423,14 @@ func withPayloadDownload(next http.Handler, diskRoot, shmRoot string) http.Handl
 			return
 		}
 		defer f.Close()
-		if err := streamPayloadBytes(w, payloadID, f, offset, length); err != nil {
+		source := "disk"
+		if desc.Ram != nil {
+			source = "shm"
+		}
+		counted := &countingResponseWriter{ResponseWriter: w}
+		err = streamPayloadBytes(counted, payloadID, f, offset, length)
+		recordDownloadBytes(r.Context(), counted.n, source)
+		if err != nil {
 			// Headers may already be out, so the client sees a short body;
 			// the log is where the cause goes.
 			log.Printf("download %s: stream %s: %v", payloadID, filePath, err)
@@ -538,6 +566,19 @@ func streamPayloadBytes(w http.ResponseWriter, payloadID string, f *os.File, off
 		return err
 	}
 	return nil
+}
+
+// countingResponseWriter counts the body bytes written through it, for the
+// download metric.
+type countingResponseWriter struct {
+	http.ResponseWriter
+	n int64
+}
+
+func (c *countingResponseWriter) Write(b []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(b)
+	c.n += int64(n)
+	return n, err
 }
 
 func safePayloadIDForFilename(encodedID string) string {

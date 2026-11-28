@@ -56,6 +56,28 @@ Every flag also reads from an environment variable. An explicit flag wins.
 
 The gateway holds no credentials of its own. It forwards the caller's `Authorization` header to the server, so on an authenticated deployment every HTTP client, the UI included, supplies a bearer token.
 
+## Telemetry
+
+The gateway continues a caller's W3C trace context, from the `traceparent` and `tracestate` headers, into its call to payload-manager. This always happens: a trace started in a browser or by `curl` reaches the server's spans whether or not the gateway exports anything itself.
+
+To export its own spans and metrics, give it an OTLP/gRPC endpoint through the standard OpenTelemetry variables, as the server takes them:
+
+| Variable | Meaning |
+|----------|---------|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Collector address, e.g. `http://alloy:4317`. Export is off when no endpoint variable is set |
+| `OTEL_EXPORTER_OTLP_INSECURE` | `true` for a plaintext collector |
+| `OTEL_SERVICE_NAME` | Defaults to `payload-gateway` |
+| `OTEL_RESOURCE_ATTRIBUTES` | Extra resource attributes; wins over the defaults |
+| `PAYLOAD_DEPLOYMENT_ENV` | `deployment.environment`, default `unknown` |
+| `OTEL_SDK_DISABLED` | `true` turns export off even with an endpoint |
+
+With export on, the gateway reports:
+
+- a server span per HTTP request (except `/healthz`), named by method and route, with a client span for each call to payload-manager under it;
+- `http.server.request.duration` (Prometheus `http_server_request_duration_seconds`), by method, route and status;
+- `rpc.client.call.duration` for its calls to payload-manager;
+- `payload.gateway.download.bytes` (`payload_gateway_download_bytes_total`), the payload bytes served by the download endpoint, by `source` (`disk` or `shm`).
+
 ## How a request is handled
 
 From the outside in:
