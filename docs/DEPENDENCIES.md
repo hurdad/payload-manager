@@ -73,6 +73,13 @@ rewriting `Components:` in `/etc/apt/sources.list.d/ubuntu.sources`.
 `libarrow-s3-dev=${ARROW_VERSION}-1` (runtime: `libarrow2600`,
 `libarrow-s3-2600`).
 
+The version appears in twelve places: every Dockerfile's `ARG` default, the
+`ARROW_VERSION` env of `ci.yml` and `codeql.yml`, and the `setup-cpp-deps`
+action's default. `scripts/check-arrow-version.sh` fails CI unless they all
+agree, and `scripts/check-arrow-version.sh --set X.Y.Z` bumps them together.
+The runtime package names carry the SO version (`2600`), so a major bump also
+means renaming those in the Dockerfiles.
+
 Arrow 26 moved the S3 filesystem out of `libarrow` into `libarrow_s3`, its own
 package and CMake package (`ArrowS3`). `ArrowOptions.cmake` still reports
 `ARROW_S3=ON`, but `libarrow.so.2600` exports no S3 symbols, so without the

@@ -1,0 +1,18 @@
+# Python tools CI installs, pinned here rather than inline in the workflow so
+# Dependabot (the pip entry in .github/dependabot.yml) can see and bump them.
+# The client's own dependencies are floors in client/python/setup.py.
+#
+# grpcio-tools is deliberately not here: it must match the version that
+# generated the committed client/python/payload/ stubs, and is pinned in
+# scripts/codegen.sh with them.
+
+# tests
+pytest==9.2.0
+pytest-cov==7.1.0
+
+# lint, types, audit
+ruff==0.17.6
+mypy==2.4.1
+pip-audit==2.10.1
+pyarrow-stubs==20.0.0.20260819
+types-protobuf==7.35.1.20261122

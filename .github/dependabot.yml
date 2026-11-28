@@ -25,6 +25,18 @@ updates:
       ui-dependencies:
         patterns: ["*"]
 
+  # The CI Python tools in requirements-dev.txt. The client's setup.py floors
+  # are left alone: they track the generated stubs, not the latest release.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      python-tools:
+        patterns: ["*"]
+
+  # Actions are pinned to commit SHAs with the version in a comment; Dependabot
+  # updates both.
   - package-ecosystem: github-actions
     directory: /
     schedule:
