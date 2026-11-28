@@ -27,28 +27,27 @@ using namespace payload::manager::v1;
 
 // ---------------------------------------------------------------------------
 // ShmBuffer — Arrow buffer backed by a POSIX shm mmap.
-// Closes fd and munmaps on destruction; does NOT unlink (caller's job).
+// Munmaps on destruction; does NOT unlink (caller's job). It holds no file
+// descriptor: a mapping outlives the fd it was made from, and the store keeps
+// one of these per RAM payload, so holding the fd as well ran the process
+// into RLIMIT_NOFILE at about a thousand payloads.
 // ---------------------------------------------------------------------------
 namespace {
 
 class ShmBuffer final : public arrow::MutableBuffer {
  public:
-  ShmBuffer(void* ptr, int64_t size, int fd) : arrow::MutableBuffer(static_cast<uint8_t*>(ptr), size), ptr_(ptr), size_(size), fd_(fd) {
+  ShmBuffer(void* ptr, int64_t size) : arrow::MutableBuffer(static_cast<uint8_t*>(ptr), size), ptr_(ptr), size_(size) {
   }
 
   ~ShmBuffer() override {
     if (ptr_ && ptr_ != MAP_FAILED) {
       munmap(ptr_, static_cast<size_t>(size_));
     }
-    if (fd_ >= 0) {
-      close(fd_);
-    }
   }
 
  private:
   void*   ptr_;
   int64_t size_;
-  int     fd_;
 };
 
 } // namespace
@@ -106,6 +105,7 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, s
     if (ftruncate(fd, static_cast<off_t>(size_bytes)) != 0) {
       const int saved = errno;
       close(fd);
+      shm_unlink(name.c_str());
       throw std::runtime_error("ftruncate failed for " + name + ": " + strerror(saved));
     }
   } else {
@@ -134,7 +134,8 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, s
     throw std::runtime_error("mmap failed for " + name + ": " + strerror(saved));
   }
 
-  return std::make_shared<ShmBuffer>(ptr, static_cast<int64_t>(size_bytes), fd);
+  close(fd);
+  return std::make_shared<ShmBuffer>(ptr, static_cast<int64_t>(size_bytes));
 }
 
 // ---------------------------------------------------------------------------
