@@ -110,14 +110,14 @@ base image.
 
 | Module | Version |
 |---|---|
-| `github.com/grpc-ecosystem/grpc-gateway/v2` | v2.30.0 |
+| `github.com/grpc-ecosystem/grpc-gateway/v2` | v2.34.0 |
 | `google.golang.org/grpc` | v1.85.0 |
 | `google.golang.org/protobuf` | v1.36.12 |
-| `google.golang.org/genproto/googleapis/api` | v0.0.0-20260817212433-ac3dfec99bb1 |
+| `google.golang.org/genproto/googleapis/api` | v0.0.0-20261123191846-1e707ab9fbc2 |
 | `golang.org/x/net` (indirect) | v0.63.0 |
 | `golang.org/x/sys` (indirect) | v0.50.0 |
 | `golang.org/x/text` (indirect) | v0.44.0 |
-| `google.golang.org/genproto/googleapis/rpc` (indirect) | v0.0.0-20260817212433-ac3dfec99bb1 |
+| `google.golang.org/genproto/googleapis/rpc` (indirect) | v0.0.0-20261123191846-1e707ab9fbc2 |
 
 CI resolves the compiler through `setup-go`'s `go-version-file: gateway/go.mod`,
 so it builds on the `toolchain` line — 1.27.4, which `scripts/codegen.sh` also
@@ -162,17 +162,17 @@ CI's Python job runs on **3.14**, matching the example image's base.
 
 | Package | Version |
 |---|---|
-| `svelte` | ^5.57.0 |
-| `vite` | ^8.3.0 |
-| `@sveltejs/vite-plugin-svelte` | ^7.3.0 |
-| `@playwright/test` | ^1.63.0 |
-| `orval` | ^8.32.0 |
-| `typescript` | ^7.0.2 |
+| `svelte` | ^5.59.2 |
+| `vite` | ^8.4.0 |
+| `@sveltejs/vite-plugin-svelte` | ^7.3.2 |
+| `@playwright/test` | ^1.65.1 |
+| `svelte-check` | ^4.7.8 |
+| `typescript` | ^6.0.3 |
 
-There is no `tsconfig.json` and no typecheck script; TypeScript is a transitive
-build-time dependency, and `.svelte`/`.ts` are transpiled by Vite without type
-checking. `orval` regenerates a client into `src/lib/client/` on `npm run
-generate`; that output is not committed and the app uses the hand-written
+`npm run check` runs `svelte-check`, which CI makes blocking. TypeScript stays
+on 6.x: TypeScript 7 is out, but svelte-check 4.7.8 (the latest) declares
+`typescript: ^5 || ^6` and crashes on 7. Move both together once svelte-check
+supports 7. The app talks to the gateway through the hand-written
 `src/lib/api.js`.
 
 ## 7. Container base images
@@ -188,7 +188,7 @@ Bumped by hand, like everything else here.
 | `Dockerfile.cuda`, `Dockerfile.examples.cuda`, `Dockerfile.examples.python.cuda` | `nvidia/cuda:13.5.0-{devel,runtime}-ubuntu26.04` | GPU builds |
 | `Dockerfile.examples.python` | `python:3.14-slim` | Python examples |
 | `Dockerfile.gateway` | `node:26-alpine` → `golang:1.27-bookworm` → `gcr.io/distroless/static-debian13:nonroot` | gateway + UI |
-| `Dockerfile.e2e` | `mcr.microsoft.com/playwright:v1.63.0-noble` | Playwright |
+| `Dockerfile.e2e` | `mcr.microsoft.com/playwright:v1.65.1-noble` | Playwright |
 
 `ARROW_VERSION` is an `ARG`, not a `FROM`, so Dependabot does not track it. Eight
 Dockerfiles declare `ARG ARROW_VERSION=26.0.1`; `Dockerfile.examples.python`
@@ -218,10 +218,10 @@ every input, because CI fails when regenerating produces a diff:
 
 | Tool | Pin |
 |---|---|
-| `buf` | v1.73.0 |
-| `protoc-gen-go` | v1.36.11 |
-| `protoc-gen-go-grpc` | v1.6.1 |
-| `protoc-gen-grpc-gateway` / `protoc-gen-openapiv2` | v2.28.0 |
+| `buf` | v1.75.0 |
+| `protoc-gen-go` | v1.36.12 |
+| `protoc-gen-go-grpc` | v1.6.2 |
+| `protoc-gen-grpc-gateway` / `protoc-gen-openapiv2` | v2.34.0 |
 | `grpcio-tools` | 1.75.1 |
 
 The Go toolchain that *compiles* those plugins is read out of `gateway/go.mod`
@@ -239,6 +239,10 @@ These couplings are not enforced by any tool. Each has already broken once:
   regenerating and committing the result in the same change.
 - **`Dockerfile.e2e`'s Playwright tag ↔ `@playwright/test`.** The image bundles
   browsers matched to one Playwright version.
+- **grpc-gateway's runtime ↔ `gateway/main_test.go`.** Since v2.33 its
+  `DefaultHeaderMatcher` no longer forwards `Grpc-Metadata-*` headers, a
+  security fix the gateway keeps. The header tests pin which headers do and
+  do not reach the server, so read the release notes when bumping it.
 - **`ci.yml`'s `python-version` ↔ `Dockerfile.examples.python`'s base.** Testing
   the client on a different interpreter than the image ships is how a
   version-specific failure reaches a published image.

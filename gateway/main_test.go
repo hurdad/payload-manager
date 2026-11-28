@@ -347,8 +347,14 @@ func TestDefaultMatcherWouldRenameAuthorization(t *testing.T) {
 
 func TestOtherHeadersKeepTheDefaultBehaviour(t *testing.T) {
 	// The override must not otherwise replace grpc-gateway's own policy.
-	if key, ok := incomingHeaderMatcher("Grpc-Metadata-X-Thing"); !ok || key != "X-Thing" {
-		t.Errorf("Grpc-Metadata- prefix handling changed: got %q, %v", key, ok)
+	// Since v2.33 that policy no longer forwards Grpc-Metadata-* headers: they
+	// let any HTTP client set any gRPC metadata key the server reads. Nothing
+	// here sends them, so the gateway keeps that safer default.
+	if key, ok := incomingHeaderMatcher("Grpc-Metadata-X-Thing"); ok {
+		t.Errorf("a client-chosen Grpc-Metadata- header is forwarded again, as %q", key)
+	}
+	if key, ok := incomingHeaderMatcher("Content-Type"); !ok || !strings.HasPrefix(strings.ToLower(key), "grpcgateway-") {
+		t.Errorf("permanent headers no longer reach the server: got %q, %v", key, ok)
 	}
 	if _, ok := incomingHeaderMatcher("X-Not-Forwarded"); ok {
 		t.Error("an arbitrary header is now forwarded; the default matcher was bypassed")

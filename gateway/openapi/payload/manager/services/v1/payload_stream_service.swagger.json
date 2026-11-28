@@ -6,7 +6,8 @@
   },
   "tags": [
     {
-      "name": "PayloadStreamService"
+      "name": "PayloadStreamService",
+      "description": "Service-level contract:\n- CreateStream/DeleteStream manage stream lifecycle and retention state.\n- Append writes ordered records; Read and Subscribe consume records by offset.\n- Commit/GetCommitted persist and resolve consumer checkpoint positions.\n- GetRange materializes a stable range view for recording/snapshot use cases.\nFor message-level semantics, ordering, and field guarantees, see\npayload/manager/runtime/v1/stream.proto."
     }
   ],
   "consumes": [
@@ -424,10 +425,6 @@
     "PayloadStreamServiceAppendBody": {
       "type": "object",
       "properties": {
-        "stream": {
-          "type": "object",
-          "title": "============================================================================\nSTREAM IDENTITY\n----------------------------------------------------------------------------\nA logical name that remains stable across restarts.\nNamespace allows multi-tenant or multi-system isolation.\nTogether they uniquely identify a stream.\n============================================================================"
-        },
         "items": {
           "type": "array",
           "items": {
@@ -441,10 +438,6 @@
     "PayloadStreamServiceCommitBody": {
       "type": "object",
       "properties": {
-        "stream": {
-          "type": "object",
-          "title": "============================================================================\nSTREAM IDENTITY\n----------------------------------------------------------------------------\nA logical name that remains stable across restarts.\nNamespace allows multi-tenant or multi-system isolation.\nTogether they uniquely identify a stream.\n============================================================================"
-        },
         "consumerGroup": {
           "type": "string"
         },
@@ -462,7 +455,7 @@
           "type": "string"
         }
       },
-      "additionalProperties": {}
+      "additionalProperties": true
     },
     "rpcStatus": {
       "type": "object",

@@ -69,7 +69,7 @@
             "type": "string"
           },
           {
-            "name": "labelSelector",
+            "name": "labelSelector[string]",
             "description": "Only payloads that have every one of these labels with exactly these\nvalues. Empty matches every payload. total_count honours it too.",
             "in": "query",
             "required": false,
@@ -636,10 +636,6 @@
     "PayloadCatalogServiceAddLineageBody": {
       "type": "object",
       "properties": {
-        "child": {
-          "type": "object",
-          "description": "Canonical payload identifier.\n\nMUST contain exactly 16 bytes (binary RFC4122 UUID).\nThe server rejects any other length.\n\nThis is intentionally NOT a string to avoid formatting ambiguity."
-        },
         "parents": {
           "type": "array",
           "items": {
@@ -652,10 +648,6 @@
     "PayloadCatalogServiceAppendPayloadMetadataEventBody": {
       "type": "object",
       "properties": {
-        "id": {
-          "type": "object",
-          "description": "Canonical payload identifier.\n\nMUST contain exactly 16 bytes (binary RFC4122 UUID).\nThe server rejects any other length.\n\nThis is intentionally NOT a string to avoid formatting ambiguity."
-        },
         "metadata": {
           "$ref": "#/definitions/v1PayloadMetadata"
         },
@@ -669,21 +661,11 @@
       "description": "Append-only history event.\n\nUsed for provenance tracking, reproducibility, and lineage context."
     },
     "PayloadCatalogServiceCommitPayloadBody": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "object",
-          "description": "Canonical payload identifier.\n\nMUST contain exactly 16 bytes (binary RFC4122 UUID).\nThe server rejects any other length.\n\nThis is intentionally NOT a string to avoid formatting ambiguity."
-        }
-      }
+      "type": "object"
     },
     "PayloadCatalogServiceImportPayloadBody": {
       "type": "object",
       "properties": {
-        "id": {
-          "type": "object",
-          "description": "Canonical payload identifier.\n\nMUST contain exactly 16 bytes (binary RFC4122 UUID).\nThe server rejects any other length.\n\nThis is intentionally NOT a string to avoid formatting ambiguity."
-        },
         "sizeBytes": {
           "type": "string",
           "format": "uint64"
@@ -694,10 +676,6 @@
     "PayloadCatalogServicePinBody": {
       "type": "object",
       "properties": {
-        "id": {
-          "type": "object",
-          "description": "Canonical payload identifier.\n\nMUST contain exactly 16 bytes (binary RFC4122 UUID).\nThe server rejects any other length.\n\nThis is intentionally NOT a string to avoid formatting ambiguity."
-        },
         "durationMs": {
           "type": "string",
           "format": "uint64"
@@ -708,10 +686,6 @@
     "PayloadCatalogServicePrefetchBody": {
       "type": "object",
       "properties": {
-        "id": {
-          "type": "object",
-          "description": "Canonical payload identifier.\n\nMUST contain exactly 16 bytes (binary RFC4122 UUID).\nThe server rejects any other length.\n\nThis is intentionally NOT a string to avoid formatting ambiguity."
-        },
         "targetTier": {
           "$ref": "#/definitions/v1Tier"
         }
@@ -721,10 +695,6 @@
     "PayloadCatalogServicePromoteBody": {
       "type": "object",
       "properties": {
-        "id": {
-          "type": "object",
-          "description": "Canonical payload identifier.\n\nMUST contain exactly 16 bytes (binary RFC4122 UUID).\nThe server rejects any other length.\n\nThis is intentionally NOT a string to avoid formatting ambiguity."
-        },
         "targetTier": {
           "$ref": "#/definitions/v1Tier"
         },
@@ -737,10 +707,6 @@
     "PayloadCatalogServiceUpdatePayloadLabelsBody": {
       "type": "object",
       "properties": {
-        "id": {
-          "type": "object",
-          "description": "Canonical payload identifier.\n\nMUST contain exactly 16 bytes (binary RFC4122 UUID).\nThe server rejects any other length.\n\nThis is intentionally NOT a string to avoid formatting ambiguity."
-        },
         "set": {
           "type": "object",
           "additionalProperties": {
@@ -759,10 +725,6 @@
     "PayloadCatalogServiceUpdatePayloadMetadataBody": {
       "type": "object",
       "properties": {
-        "id": {
-          "type": "object",
-          "title": "Target payload"
-        },
         "mode": {
           "$ref": "#/definitions/v1MetadataUpdateMode",
           "title": "How to apply update"
@@ -805,7 +767,7 @@
           "type": "string"
         }
       },
-      "additionalProperties": {}
+      "additionalProperties": true
     },
     "rpcStatus": {
       "type": "object",

@@ -6,7 +6,8 @@
   },
   "tags": [
     {
-      "name": "PayloadAdminService"
+      "name": "PayloadAdminService",
+      "description": "Operational inspection API."
     }
   ],
   "consumes": [
@@ -47,7 +48,7 @@
           "type": "string"
         }
       },
-      "additionalProperties": {}
+      "additionalProperties": true
     },
     "rpcStatus": {
       "type": "object",

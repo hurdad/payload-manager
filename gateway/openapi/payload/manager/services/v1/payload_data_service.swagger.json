@@ -6,7 +6,8 @@
   },
   "tags": [
     {
-      "name": "PayloadDataService"
+      "name": "PayloadDataService",
+      "description": "High-frequency runtime data-plane operations.\n\nResolveSnapshot: Returns the current placement descriptor for a payload\n(tier, location, state). This is an ADVISORY snapshot — the payload may\nmove to a different tier or be deleted between this call and any subsequent\nread. Do NOT use this descriptor to access payload data directly. Use\nAcquireReadLease to obtain a stable, lease-protected descriptor.\n\nAcquireReadLease: Atomically resolves the payload snapshot and acquires a\ntime-bounded read lease. The lease prevents the payload from being evicted\nor deleted until it expires or is explicitly released. Clients SHOULD call\nReleaseLease when done to unblock pending spill or delete operations.\n\nReleaseLease: Explicitly releases a lease before its expiry."
     }
   ],
   "consumes": [
@@ -123,10 +124,6 @@
     "PayloadDataServiceAcquireReadLeaseBody": {
       "type": "object",
       "properties": {
-        "id": {
-          "type": "object",
-          "description": "Canonical payload identifier.\n\nMUST contain exactly 16 bytes (binary RFC4122 UUID).\nThe server rejects any other length.\n\nThis is intentionally NOT a string to avoid formatting ambiguity."
-        },
         "minTier": {
           "$ref": "#/definitions/v1Tier"
         },
@@ -150,7 +147,7 @@
           "type": "string"
         }
       },
-      "additionalProperties": {}
+      "additionalProperties": true
     },
     "rpcStatus": {
       "type": "object",

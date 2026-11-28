@@ -6,7 +6,8 @@
   },
   "tags": [
     {
-      "name": "PayloadRingService"
+      "name": "PayloadRingService",
+      "description": "--- Producer ---"
     }
   ],
   "consumes": [
@@ -248,7 +249,7 @@
           "type": "string"
         }
       },
-      "additionalProperties": {}
+      "additionalProperties": true
     },
     "rpcStatus": {
       "type": "object",
