@@ -211,6 +211,14 @@ jobs:
           # staticcheck finds what vet does not: unused results, deprecated
           # calls, impossible conditions. Generated stubs are excluded.
           go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 . ./middleware/...
+          # Short fuzz runs on what the gateway parses from requests: the UUID
+          # path rewrite, the download filename, uint64 fields of the lease
+          # response, -cors-origins. The seeds already ran in go test above;
+          # these look for new inputs. go test -fuzz takes one target at a time.
+          for spec in middleware:FuzzUUIDPathRewrite middleware:FuzzParseOrigins \
+                      .:FuzzSafePayloadIDForFilename .:FuzzDecodeJSONUint64; do
+            go test "./${spec%%:*}" -run='^$' -fuzz="^${spec#*:}\$" -fuzztime=20s
+          done
           # Known-vulnerability check on what the gateway actually calls. The
           # second audit found grpc 1.83.0, x/net 0.57.0 and x/text 0.40.0 still
           # pinned weeks after fixes existed, because the only thing watching
