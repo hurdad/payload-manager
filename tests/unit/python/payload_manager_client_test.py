@@ -3,43 +3,42 @@
 All gRPC stubs are mocked so no server or network is required.
 """
 
-import importlib
-import mmap
 import os
 import sys
 import tempfile
 import types
 import unittest
 import uuid
-from unittest.mock import MagicMock, patch, call
 
 # Make the client importable from the repo layout.
 # tests/unit/python -> tests/unit -> tests -> repo root
 from pathlib import Path
+from unittest.mock import MagicMock, patch
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_REPO_ROOT / "client" / "python"))
 
+import pyarrow as pa
+
 import payload_manager_client as _mod
+from payload.manager.admin.v1 import stats_pb2
+from payload.manager.core.v1 import id_pb2, placement_pb2, types_pb2
+from payload.manager.runtime.v1 import lease_pb2, lifecycle_pb2, stream_pb2
 from payload_manager_client import (
     PayloadClient,
-    WritablePayload,
     ReadablePayload,
+    WritablePayload,
     _shm_path,
     _trace_metadata,
     _uuid_bytes,
-    validate_payload_id,
     payload_id_from_uuid,
+    validate_payload_id,
 )
-
-import pyarrow as pa
-from payload.manager.core.v1 import id_pb2, placement_pb2, policy_pb2, types_pb2
-from payload.manager.runtime.v1 import lease_pb2, lifecycle_pb2, stream_pb2
-from payload.manager.admin.v1 import stats_pb2
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _make_payload_id(value: bytes | None = None) -> id_pb2.PayloadID:
     if value is None:
@@ -101,6 +100,7 @@ def _make_client() -> tuple[PayloadClient, MagicMock]:
 # validate_payload_id / _uuid_bytes / payload_id_from_uuid
 # ---------------------------------------------------------------------------
 
+
 class TestValidatePayloadId(unittest.TestCase):
     def test_valid_16_bytes(self):
         pid = _make_payload_id(b"\x00" * 16)
@@ -161,6 +161,7 @@ class TestPayloadIdFromUuid(unittest.TestCase):
 # _shm_path
 # ---------------------------------------------------------------------------
 
+
 class TestShmPath(unittest.TestCase):
     def test_strips_leading_slash(self):
         self.assertEqual(_shm_path("/my_shm"), "/dev/shm/my_shm")
@@ -172,6 +173,7 @@ class TestShmPath(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # _trace_metadata
 # ---------------------------------------------------------------------------
+
 
 class TestTraceMetadata(unittest.TestCase):
     def test_returns_list_of_tuples_when_otel_present(self):
@@ -201,6 +203,7 @@ class TestTraceMetadata(unittest.TestCase):
 # _ValidateHasLocation
 # ---------------------------------------------------------------------------
 
+
 class TestValidateHasLocation(unittest.TestCase):
     def test_passes_for_ram(self):
         desc = _make_ram_descriptor()
@@ -224,6 +227,7 @@ class TestValidateHasLocation(unittest.TestCase):
 # AllocateWritableBuffer
 # ---------------------------------------------------------------------------
 
+
 class TestAllocateWritableBuffer(unittest.TestCase):
     def test_calls_allocate_payload_and_returns_writable(self):
         client, _ = _make_client()
@@ -233,11 +237,13 @@ class TestAllocateWritableBuffer(unittest.TestCase):
         resp = lifecycle_pb2.AllocatePayloadResponse(payload_descriptor=desc)
         client._catalog_stub.AllocatePayload.return_value = resp
 
-        with patch("os.open", return_value=3), \
-             patch("os.ftruncate"), \
-             patch("os.close"), \
-             patch("payload_manager_client.mmap.mmap", return_value=MagicMock()), \
-             patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()):
+        with (
+            patch("os.open", return_value=3),
+            patch("os.ftruncate"),
+            patch("os.close"),
+            patch("payload_manager_client.mmap.mmap", return_value=MagicMock()),
+            patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()),
+        ):
             result = client.AllocateWritableBuffer(64)
 
         self.assertIsInstance(result, WritablePayload)
@@ -251,15 +257,15 @@ class TestAllocateWritableBuffer(unittest.TestCase):
 
         pid = _make_payload_id()
         desc = _make_ram_descriptor(payload_id=pid)
-        client._catalog_stub.AllocatePayload.return_value = lifecycle_pb2.AllocatePayloadResponse(
-            payload_descriptor=desc
-        )
+        client._catalog_stub.AllocatePayload.return_value = lifecycle_pb2.AllocatePayloadResponse(payload_descriptor=desc)
 
-        with patch("os.open", return_value=3), \
-             patch("os.ftruncate"), \
-             patch("os.close"), \
-             patch("payload_manager_client.mmap.mmap", return_value=MagicMock()), \
-             patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()):
+        with (
+            patch("os.open", return_value=3),
+            patch("os.ftruncate"),
+            patch("os.close"),
+            patch("payload_manager_client.mmap.mmap", return_value=MagicMock()),
+            patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()),
+        ):
             client.AllocateWritableBuffer(32, ttl_ms=5000, no_evict=True)
 
         req = client._catalog_stub.AllocatePayload.call_args[0][0]
@@ -270,9 +276,7 @@ class TestAllocateWritableBuffer(unittest.TestCase):
         client, _ = _make_client()
 
         desc = placement_pb2.PayloadDescriptor(tier=types_pb2.TIER_RAM)  # no location set
-        client._catalog_stub.AllocatePayload.return_value = lifecycle_pb2.AllocatePayloadResponse(
-            payload_descriptor=desc
-        )
+        client._catalog_stub.AllocatePayload.return_value = lifecycle_pb2.AllocatePayloadResponse(payload_descriptor=desc)
 
         with self.assertRaises(ValueError):
             client.AllocateWritableBuffer(64)
@@ -281,6 +285,7 @@ class TestAllocateWritableBuffer(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # CommitPayload
 # ---------------------------------------------------------------------------
+
 
 class TestCommitPayload(unittest.TestCase):
     def test_sends_correct_request(self):
@@ -298,6 +303,7 @@ class TestCommitPayload(unittest.TestCase):
 # AcquireReadableBuffer
 # ---------------------------------------------------------------------------
 
+
 class TestAcquireReadableBuffer(unittest.TestCase):
     def test_returns_readable_payload(self):
         client, _ = _make_client()
@@ -311,10 +317,12 @@ class TestAcquireReadableBuffer(unittest.TestCase):
         )
         client._data_stub.AcquireReadLease.return_value = resp
 
-        with patch("os.open", return_value=5), \
-             patch("os.close"), \
-             patch("payload_manager_client.mmap.mmap", return_value=MagicMock()), \
-             patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()):
+        with (
+            patch("os.open", return_value=5),
+            patch("os.close"),
+            patch("payload_manager_client.mmap.mmap", return_value=MagicMock()),
+            patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()),
+        ):
             result = client.AcquireReadableBuffer(pid)
 
         self.assertIsInstance(result, ReadablePayload)
@@ -338,6 +346,7 @@ class TestAcquireReadableBuffer(unittest.TestCase):
 # Release
 # ---------------------------------------------------------------------------
 
+
 class TestRelease(unittest.TestCase):
     def test_calls_release_lease_with_uuid(self):
         client, _ = _make_client()
@@ -353,6 +362,7 @@ class TestRelease(unittest.TestCase):
 # Disk buffer paths
 # ---------------------------------------------------------------------------
 
+
 class TestDiskBuffer(unittest.TestCase):
     def test_open_mutable_disk_buffer(self):
         client, _ = _make_client()
@@ -360,12 +370,14 @@ class TestDiskBuffer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "payload_data")
             desc = _make_disk_descriptor(path=path, length_bytes=64)
-            with patch("os.open", return_value=4) as mock_open, \
-                 patch("os.ftruncate") as mock_ftruncate, \
-                 patch("os.close"), \
-                 patch("os.makedirs"), \
-                 patch("payload_manager_client.mmap.mmap", return_value=MagicMock()), \
-                 patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()):
+            with (
+                patch("os.open", return_value=4) as mock_open,
+                patch("os.ftruncate") as mock_ftruncate,
+                patch("os.close"),
+                patch("os.makedirs"),
+                patch("payload_manager_client.mmap.mmap", return_value=MagicMock()),
+                patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()),
+            ):
                 client._OpenMutableBuffer(desc)
 
             mock_open.assert_called_once()
@@ -377,10 +389,12 @@ class TestDiskBuffer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "payload_data")
             desc = _make_disk_descriptor(path=path, length_bytes=64)
-            with patch("os.open", return_value=4) as mock_open, \
-                 patch("os.close"), \
-                 patch("payload_manager_client.mmap.mmap", return_value=MagicMock()), \
-                 patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()):
+            with (
+                patch("os.open", return_value=4) as mock_open,
+                patch("os.close"),
+                patch("payload_manager_client.mmap.mmap", return_value=MagicMock()),
+                patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()),
+            ):
                 client._OpenReadableBuffer(desc)
 
             mock_open.assert_called_once_with(path, os.O_RDONLY)
@@ -398,6 +412,7 @@ class TestDiskBuffer(unittest.TestCase):
 # Object buffer reads
 # ---------------------------------------------------------------------------
 
+
 class TestObjectBuffer(unittest.TestCase):
     def _make_mock_fs(self):
         mock_file = MagicMock()
@@ -414,7 +429,7 @@ class TestObjectBuffer(unittest.TestCase):
         mock_fs, mock_file = self._make_mock_fs()
 
         with patch("payload_manager_client._fs_from_uri", return_value=(mock_fs, "bucket/payloads/test.bin")):
-            mmap_obj, buf = client._OpenReadableBuffer(desc)
+            mmap_obj, _buf = client._OpenReadableBuffer(desc)
 
         self.assertIsNone(mmap_obj)
         mock_fs.open_input_file.assert_called_once_with("bucket/payloads/test.bin")
@@ -462,7 +477,7 @@ class TestObjectBuffer(unittest.TestCase):
             lease_id=id_pb2.LeaseID(value=lease_id_bytes),
         )
 
-        mock_fs, mock_file = self._make_mock_fs()
+        mock_fs, _mock_file = self._make_mock_fs()
         with patch("payload_manager_client._fs_from_uri", return_value=(mock_fs, "bucket/payloads/test.bin")):
             result = client.AcquireReadableBuffer(pid, min_tier=types_pb2.TIER_OBJECT)
 
@@ -509,6 +524,7 @@ class TestCompressedObjectBuffer(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Lease cleanup on read error
 # ---------------------------------------------------------------------------
+
 
 class TestLeaseCleanupOnError(unittest.TestCase):
     """AcquireReadableBuffer must release the lease if _OpenReadableBuffer raises."""
@@ -566,6 +582,7 @@ class TestLeaseCleanupOnError(unittest.TestCase):
 # Trace metadata is forwarded on every RPC
 # ---------------------------------------------------------------------------
 
+
 class TestTraceMetadataForwarding(unittest.TestCase):
     """Every stub call must forward the result of _trace_metadata() as metadata."""
 
@@ -583,23 +600,28 @@ class TestTraceMetadataForwarding(unittest.TestCase):
 
     def test_allocate_payload(self):
         from payload.manager.runtime.v1 import lifecycle_pb2
+
         self._check_metadata_forwarded(
-            "_catalog_stub", "AllocatePayload",
+            "_catalog_stub",
+            "AllocatePayload",
             lifecycle_pb2.AllocatePayloadRequest(size_bytes=8),
             lambda c, r: c.AllocatePayload(r),
         )
 
     def test_stats(self):
         from payload.manager.admin.v1 import stats_pb2
+
         self._check_metadata_forwarded(
-            "_admin_stub", "Stats",
+            "_admin_stub",
+            "Stats",
             stats_pb2.StatsRequest(),
             lambda c, r: c.Stats(r),
         )
 
     def test_acquire_read_lease(self):
         self._check_metadata_forwarded(
-            "_data_stub", "AcquireReadLease",
+            "_data_stub",
+            "AcquireReadLease",
             lease_pb2.AcquireReadLeaseRequest(),
             lambda c, r: c.AcquireReadLease(r),
         )
@@ -608,6 +630,7 @@ class TestTraceMetadataForwarding(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Object-tier write: AllocateWritableBuffer with TIER_OBJECT
 # ---------------------------------------------------------------------------
+
 
 class TestObjectTierAllocate(unittest.TestCase):
     def _make_object_alloc_response(self, size_bytes: int = 128) -> lifecycle_pb2.AllocatePayloadResponse:
@@ -693,24 +716,25 @@ class TestObjectTierAllocate(unittest.TestCase):
 # Object-tier write: CommitPayload for TIER_OBJECT
 # ---------------------------------------------------------------------------
 
+
 class TestObjectTierCommit(unittest.TestCase):
     def _setup_pending_upload(self, client: PayloadClient, size: int = 64):
         """Register a fake pending upload and return (payload_id, upload_path, buffer)."""
         import uuid as uuidlib
+
         raw = uuidlib.uuid4().bytes
         pid = id_pb2.PayloadID(value=raw)
         buf = bytearray(size)
         upload_path = f"s3://bucket/payloads/{raw.hex()}.bin"
         from payload_manager_client import _PendingObjectUpload
+
         with client._pending_uploads_lock:
-            client._pending_object_uploads[raw.hex()] = _PendingObjectUpload(
-                upload_path=upload_path, buffer=buf
-            )
+            client._pending_object_uploads[raw.hex()] = _PendingObjectUpload(upload_path=upload_path, buffer=buf)
         return pid, upload_path, buf
 
     def test_calls_import_payload_rpc_not_commit_payload(self):
         client, _ = _make_client()
-        pid, upload_path, buf = self._setup_pending_upload(client)
+        pid, _upload_path, _buf = self._setup_pending_upload(client)
         client._catalog_stub.ImportPayload.return_value = MagicMock()
 
         mock_fs = MagicMock()
@@ -727,7 +751,7 @@ class TestObjectTierCommit(unittest.TestCase):
 
     def test_import_request_contains_correct_payload_id_and_size(self):
         client, _ = _make_client()
-        pid, upload_path, buf = self._setup_pending_upload(client, size=128)
+        pid, _upload_path, _buf = self._setup_pending_upload(client, size=128)
         client._catalog_stub.ImportPayload.return_value = MagicMock()
 
         mock_fs = MagicMock()
@@ -745,7 +769,7 @@ class TestObjectTierCommit(unittest.TestCase):
 
     def test_bytes_written_to_object_path(self):
         client, _ = _make_client()
-        pid, upload_path, buf = self._setup_pending_upload(client, size=64)
+        pid, _upload_path, buf = self._setup_pending_upload(client, size=64)
         for i in range(64):
             buf[i] = i & 0xFF
         client._catalog_stub.ImportPayload.return_value = MagicMock()
@@ -755,7 +779,7 @@ class TestObjectTierCommit(unittest.TestCase):
         mock_stream = MagicMock()
         mock_stream.__enter__ = MagicMock(return_value=mock_stream)
         mock_stream.__exit__ = MagicMock(return_value=False)
-        mock_stream.write.side_effect = lambda data: written.extend(data)
+        mock_stream.write.side_effect = written.extend
 
         mock_fs = MagicMock()
         mock_fs.open_output_stream.return_value = mock_stream
@@ -767,7 +791,7 @@ class TestObjectTierCommit(unittest.TestCase):
 
     def test_pending_entry_removed_after_successful_commit(self):
         client, _ = _make_client()
-        pid, upload_path, buf = self._setup_pending_upload(client)
+        pid, _upload_path, _buf = self._setup_pending_upload(client)
         client._catalog_stub.ImportPayload.return_value = MagicMock()
 
         mock_fs = MagicMock()
@@ -784,8 +808,8 @@ class TestObjectTierCommit(unittest.TestCase):
 
     def test_best_effort_delete_called_when_import_rpc_fails(self):
         client, _ = _make_client()
-        pid, upload_path, buf = self._setup_pending_upload(client)
-        client._catalog_stub.ImportPayload.side_effect = Exception("rpc failed")
+        pid, _upload_path, _buf = self._setup_pending_upload(client)
+        client._catalog_stub.ImportPayload.side_effect = RuntimeError("rpc failed")
 
         mock_fs = MagicMock()
         mock_stream = MagicMock()
@@ -796,7 +820,7 @@ class TestObjectTierCommit(unittest.TestCase):
         mock_fs.delete_file = MagicMock()
 
         with patch("payload_manager_client._fs_from_uri", return_value=(mock_fs, "bucket/payloads/x.bin")):
-            with self.assertRaises(Exception):
+            with self.assertRaises(RuntimeError):
                 client.CommitPayload(pid)
 
         mock_fs.delete_file.assert_called_once()
@@ -825,7 +849,7 @@ class TestObjectTierCommit(unittest.TestCase):
         client._catalog_stub = MagicMock()
         client._data_stub = MagicMock()
 
-        pid, upload_path, buf = self._setup_pending_upload(client)
+        pid, _upload_path, _buf = self._setup_pending_upload(client)
         client._catalog_stub.ImportPayload.return_value = MagicMock()
 
         with patch("payload_manager_client._fs_from_uri") as mock_from_uri:
@@ -850,16 +874,19 @@ if __name__ == "__main__":
 # Labels
 # ---------------------------------------------------------------------------
 
+
 class TestLabels(unittest.TestCase):
     def test_allocate_passes_labels(self):
         client, _ = _make_client()
         desc = _make_ram_descriptor(payload_id=_make_payload_id())
         client._catalog_stub.AllocatePayload.return_value = lifecycle_pb2.AllocatePayloadResponse(payload_descriptor=desc)
-        with patch("os.open", return_value=3), \
-             patch("os.ftruncate"), \
-             patch("os.close"), \
-             patch("payload_manager_client.mmap.mmap", return_value=MagicMock()), \
-             patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()):
+        with (
+            patch("os.open", return_value=3),
+            patch("os.ftruncate"),
+            patch("os.close"),
+            patch("payload_manager_client.mmap.mmap", return_value=MagicMock()),
+            patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()),
+        ):
             client.AllocateWritableBuffer(32, labels={"run": "r1", "sensor": "radio0"})
         req = client._catalog_stub.AllocatePayload.call_args[0][0]
         self.assertEqual(dict(req.labels), {"run": "r1", "sensor": "radio0"})
@@ -901,6 +928,7 @@ class TestLabels(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # rpc_timeout
 # ---------------------------------------------------------------------------
+
 
 class TestRpcTimeout(unittest.TestCase):
     def _client(self, **kw):
@@ -953,6 +981,7 @@ class TestRpcTimeout(unittest.TestCase):
 
     def test_ring_clients_take_it(self):
         from payload_manager_client import RingProducer
+
         producer = RingProducer(MagicMock(), rpc_timeout=3)
         producer._stub = MagicMock()
         producer._commit("r", 0, 1, 8)

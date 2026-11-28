@@ -38,9 +38,14 @@ npm run dev        # http://localhost:5173, with /v1 proxied to localhost:8080
 Because the dev server proxies `/v1`, the UI is same-origin in development just as it is when embedded, so the gateway needs no CORS settings for either.
 
 ```bash
+npm run check      # svelte-check: compiler and accessibility diagnostics; warnings fail
 npm run build      # production bundle into dist/
 npm run preview    # serve dist/ locally
 ```
+
+CI runs `npm run check`, `npm audit --audit-level=high` and `npm run build`.
+
+TypeScript is held at 6 because svelte-check does not yet support TypeScript 7. Nothing else in the UI uses it; Playwright transpiles the specs itself.
 
 To embed a build in the gateway binary, run `make build` in `../gateway`. It runs `npm run build` and copies `dist/` into `gateway/static/`. The gateway image (`docker/Dockerfile.gateway`) does the same in its build stage.
 
@@ -69,5 +74,3 @@ Layer `docker/docker-compose.e2e.cuda.yml` on top to include the GPU-tier tests 
 ## API changes
 
 The UI calls the API by hand in `src/lib/api.js`. When a route or field changes in the protos or `../gateway/api_config.yaml`, regenerate the gateway (`make generate` in `../gateway`) and update `api.js` to match. `../gateway/openapi/apidocs.swagger.json` is the reference for every route and field.
-
-`npm run generate` (orval) is not part of that workflow and does not currently work. It points at `apidocs.swagger.yaml`, but the gateway publishes `.json`, and nothing imports the `src/lib/client/` it would write.

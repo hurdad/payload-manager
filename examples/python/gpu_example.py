@@ -30,15 +30,15 @@ import uuid as _uuid_mod
 
 import pyarrow as pa
 
-from payload_manager_client import PayloadClient, make_channel
 from payload.manager.core.v1 import types_pb2
-
+from payload_manager_client import PayloadClient, make_channel
 
 # ---------------------------------------------------------------------------
 # Optional pyarrow.cuda import – skip gracefully when CUDA is not available.
 # ---------------------------------------------------------------------------
 try:
     import pyarrow.cuda as pac  # type: ignore[import]
+
     _HAS_ARROW_CUDA = True
 except (ImportError, AttributeError):
     _HAS_ARROW_CUDA = False

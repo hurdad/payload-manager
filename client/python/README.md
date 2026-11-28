@@ -74,3 +74,17 @@ client = PayloadClient(make_channel("localhost:50051"))
 
 Keyword arguments override any of them. A token without TLS and a client
 certificate without a CA are both refused rather than connected.
+
+## Development checks
+
+From the repository root, the same checks CI runs (`ruff.toml` and `mypy.ini` hold the settings):
+
+```bash
+pip install ./client/python pytest ruff mypy pip-audit pyarrow-stubs types-protobuf
+python -m pytest tests/unit/python
+ruff check . && ruff format --check .
+mypy client/python/payload_manager_client.py
+pip-audit
+```
+
+The generated `*_pb2.py` modules ship with `*_pb2.pyi` type stubs, so mypy and IDEs see the real message fields and enum types. Regenerate both together with `scripts/codegen.sh python`.

@@ -20,11 +20,13 @@ from unittest.mock import MagicMock
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_REPO_ROOT / "client" / "python"))
 
+import contextlib
+
 import grpc
 
-from payload_manager_client import RingConsumer, RingProducer, _shm_path
 from payload.manager.core.v1 import ring_slot_pb2
 from payload.manager.runtime.v1 import ring_pb2
+from payload_manager_client import RingConsumer, RingProducer, _shm_path
 
 
 class _FakeRpcError(grpc.RpcError):
@@ -55,10 +57,8 @@ class _Ring:
 
     def unlink(self) -> None:
         for name in self.names:
-            try:
+            with contextlib.suppress(FileNotFoundError):
                 os.unlink(_shm_path(name))
-            except FileNotFoundError:
-                pass
 
 
 class RingTestBase(unittest.TestCase):
@@ -105,9 +105,7 @@ class RingTestBase(unittest.TestCase):
         return consumer
 
     def ref(self, slot_idx=0, generation=1, size_bytes=16):
-        return ring_slot_pb2.RingSlotRef(
-            ring_id=self.RING_ID, slot_idx=slot_idx, generation=generation, size_bytes=size_bytes
-        )
+        return ring_slot_pb2.RingSlotRef(ring_id=self.RING_ID, slot_idx=slot_idx, generation=generation, size_bytes=size_bytes)
 
 
 # ---------------------------------------------------------------------------

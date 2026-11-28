@@ -2,37 +2,32 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import contextlib
 import mmap
 import os
 import threading
-from typing import Any, Iterator, Mapping, Optional, Sequence, Union
 import uuid as uuidlib
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
 
-from google.protobuf import empty_pb2
 import grpc
 import pyarrow as pa
+from google.protobuf import empty_pb2
 
 from payload.manager.admin.v1 import stats_pb2
-from payload.manager.catalog.v1 import catalog_pb2
-from payload.manager.catalog.v1 import lineage_pb2
-from payload.manager.core.v1 import id_pb2
-from payload.manager.core.v1 import placement_pb2
-from payload.manager.core.v1 import policy_pb2
-from payload.manager.core.v1 import ring_slot_pb2
-from payload.manager.core.v1 import types_pb2
-from payload.manager.runtime.v1 import lease_pb2
-from payload.manager.runtime.v1 import lifecycle_pb2
-from payload.manager.runtime.v1 import ring_pb2
-from payload.manager.runtime.v1 import stream_pb2
-from payload.manager.runtime.v1 import tiering_pb2
-from payload.manager.services.v1 import payload_admin_service_pb2_grpc
-from payload.manager.services.v1 import payload_catalog_service_pb2_grpc
-from payload.manager.services.v1 import payload_data_service_pb2_grpc
-from payload.manager.services.v1 import payload_ring_service_pb2_grpc
-from payload.manager.services.v1 import payload_stream_service_pb2_grpc
+from payload.manager.catalog.v1 import catalog_pb2, lineage_pb2
+from payload.manager.core.v1 import id_pb2, placement_pb2, policy_pb2, ring_slot_pb2, types_pb2
+from payload.manager.runtime.v1 import lease_pb2, lifecycle_pb2, ring_pb2, stream_pb2, tiering_pb2
+from payload.manager.services.v1 import (
+    payload_admin_service_pb2_grpc,
+    payload_catalog_service_pb2_grpc,
+    payload_data_service_pb2_grpc,
+    payload_ring_service_pb2_grpc,
+    payload_stream_service_pb2_grpc,
+)
 
-PayloadIdLike = Union[id_pb2.PayloadID, bytes, bytearray, memoryview, str, uuidlib.UUID]
+PayloadIdLike = id_pb2.PayloadID | bytes | bytearray | memoryview | str | uuidlib.UUID
 
 
 # ---------------------------------------------------------------------------
@@ -67,12 +62,12 @@ def _read_trimmed(path: str, what: str) -> str:
 def make_channel(
     target: str,
     *,
-    ca_file: Optional[str] = None,
-    token: Optional[str] = None,
-    cert_file: Optional[str] = None,
-    key_file: Optional[str] = None,
-    server_name_override: Optional[str] = None,
-    options: Optional[list] = None,
+    ca_file: str | None = None,
+    token: str | None = None,
+    cert_file: str | None = None,
+    key_file: str | None = None,
+    server_name_override: str | None = None,
+    options: list | None = None,
 ) -> grpc.Channel:
     """Build a channel to ``target``, with TLS and a bearer token when configured.
 
@@ -126,9 +121,7 @@ def make_channel(
         return grpc.insecure_channel(target, options=channel_options or None)
 
     if bool(cert_file) != bool(key_file):
-        raise RuntimeError(
-            "a client certificate needs both a cert and a key (PAYLOAD_MANAGER_TLS_CERT and PAYLOAD_MANAGER_TLS_KEY)"
-        )
+        raise RuntimeError("a client certificate needs both a cert and a key (PAYLOAD_MANAGER_TLS_CERT and PAYLOAD_MANAGER_TLS_KEY)")
 
     credentials = grpc.ssl_channel_credentials(
         root_certificates=_read_trimmed(ca_file, "CA bundle").encode("utf-8"),
@@ -139,25 +132,23 @@ def make_channel(
     if token:
         # Composed onto the transport credentials so it rides every RPC without
         # each call site remembering to attach it.
-        credentials = grpc.composite_channel_credentials(
-            credentials, grpc.access_token_call_credentials(token)
-        )
+        credentials = grpc.composite_channel_credentials(credentials, grpc.access_token_call_credentials(token))
 
     return grpc.secure_channel(target, credentials, options=channel_options or None)
-
 
 
 @dataclass
 class _PendingObjectUpload:
     """Tracks a TIER_OBJECT payload that has been allocated but not yet uploaded."""
-    upload_path: str   # URI returned by AllocatePayload (e.g. "s3://bucket/prefix/<uuid>.bin")
+
+    upload_path: str  # URI returned by AllocatePayload (e.g. "s3://bucket/prefix/<uuid>.bin")
     buffer: bytearray  # Local buffer the caller writes into
 
 
 @dataclass(frozen=True)
 class WritablePayload:
     descriptor: placement_pb2.PayloadDescriptor
-    mmap_obj: Optional[mmap.mmap]  # None for GPU-tier payloads
+    mmap_obj: mmap.mmap | None  # None for GPU-tier payloads
     buffer: Any  # pa.Buffer for CPU tiers; cupy.ndarray for GPU tier
 
 
@@ -165,14 +156,14 @@ class WritablePayload:
 class ReadablePayload:
     descriptor: placement_pb2.PayloadDescriptor
     lease_id: bytes
-    mmap_obj: Optional[mmap.mmap]  # None for GPU-tier and object-tier payloads
+    mmap_obj: mmap.mmap | None  # None for GPU-tier and object-tier payloads
     buffer: Any  # pa.Buffer for CPU tiers; cupy.ndarray for GPU tier
 
 
 class PayloadClient:
     """Thin Python mirror of the C++ client behavior."""
 
-    def __init__(self, channel: grpc.Channel, object_fs=None, rpc_timeout: Optional[float] = None):
+    def __init__(self, channel: grpc.Channel, object_fs=None, rpc_timeout: float | None = None):
         """Construct a client.
 
         Args:
@@ -200,14 +191,10 @@ class PayloadClient:
         self._pending_uploads_lock = threading.Lock()
 
     # Catalog service -----------------------------------------------------
-    def AllocatePayload(
-        self, request: lifecycle_pb2.AllocatePayloadRequest
-    ) -> lifecycle_pb2.AllocatePayloadResponse:
+    def AllocatePayload(self, request: lifecycle_pb2.AllocatePayloadRequest) -> lifecycle_pb2.AllocatePayloadResponse:
         return self._catalog_stub.AllocatePayload(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
-    def CommitPayloadRpc(
-        self, request: lifecycle_pb2.CommitPayloadRequest
-    ) -> lifecycle_pb2.CommitPayloadResponse:
+    def CommitPayloadRpc(self, request: lifecycle_pb2.CommitPayloadRequest) -> lifecycle_pb2.CommitPayloadResponse:
         return self._catalog_stub.CommitPayload(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def Delete(self, request: lifecycle_pb2.DeleteRequest) -> empty_pb2.Empty:
@@ -246,23 +233,17 @@ class PayloadClient:
     ) -> catalog_pb2.AppendPayloadMetadataEventResponse:
         return self._catalog_stub.AppendPayloadMetadataEvent(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
-    def ListPayloads(
-        self, request: lifecycle_pb2.ListPayloadsRequest
-    ) -> lifecycle_pb2.ListPayloadsResponse:
+    def ListPayloads(self, request: lifecycle_pb2.ListPayloadsRequest) -> lifecycle_pb2.ListPayloadsResponse:
         return self._catalog_stub.ListPayloads(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
-    def UpdatePayloadLabels(
-        self, request: lifecycle_pb2.UpdatePayloadLabelsRequest
-    ) -> lifecycle_pb2.UpdatePayloadLabelsResponse:
+    def UpdatePayloadLabels(self, request: lifecycle_pb2.UpdatePayloadLabelsRequest) -> lifecycle_pb2.UpdatePayloadLabelsResponse:
         return self._catalog_stub.UpdatePayloadLabels(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     # Data service --------------------------------------------------------
     def ResolveSnapshot(self, request: lease_pb2.ResolveSnapshotRequest) -> lease_pb2.ResolveSnapshotResponse:
         return self._data_stub.ResolveSnapshot(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
-    def AcquireReadLease(
-        self, request: lease_pb2.AcquireReadLeaseRequest
-    ) -> lease_pb2.AcquireReadLeaseResponse:
+    def AcquireReadLease(self, request: lease_pb2.AcquireReadLeaseRequest) -> lease_pb2.AcquireReadLeaseResponse:
         return self._data_stub.AcquireReadLease(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def ReleaseLease(self, request: lease_pb2.ReleaseLeaseRequest) -> empty_pb2.Empty:
@@ -285,9 +266,7 @@ class PayloadClient:
     def Read(self, request: stream_pb2.ReadRequest) -> stream_pb2.ReadResponse:
         return self._stream_stub.Read(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
-    def Subscribe(
-        self, request: stream_pb2.SubscribeRequest, timeout: Optional[float] = None
-    ) -> Iterator[stream_pb2.SubscribeResponse]:
+    def Subscribe(self, request: stream_pb2.SubscribeRequest, timeout: float | None = None) -> Iterator[stream_pb2.SubscribeResponse]:
         # Not rpc_timeout: a deadline on a subscription ends it, so a client
         # configured for short unary deadlines would lose its streams.
         return self._stream_stub.Subscribe(request, metadata=_trace_metadata(), timeout=_deadline(timeout))
@@ -304,8 +283,8 @@ class PayloadClient:
     # Convenience methods -------------------------------------------------
     def ListAllPayloads(
         self,
-        tier_filter: int = 0,
-        label_selector: Optional[Mapping[str, str]] = None,
+        tier_filter: types_pb2.Tier = types_pb2.TIER_UNSPECIFIED,
+        label_selector: Mapping[str, str] | None = None,
     ) -> lifecycle_pb2.ListPayloadsResponse:
         """Return all payloads, optionally filtered by tier and labels.
 
@@ -339,7 +318,7 @@ class PayloadClient:
     def UpdateLabels(
         self,
         payload_id: PayloadIdLike,
-        set: Optional[Mapping[str, str]] = None,
+        set: Mapping[str, str] | None = None,
         remove: Sequence[str] = (),
     ) -> dict[str, str]:
         """Set and remove labels on a payload in one change; returns them all.
@@ -347,19 +326,17 @@ class PayloadClient:
         A key in both ``set`` and ``remove`` ends up set. With neither, this
         just reads the payload's labels.
         """
-        request = lifecycle_pb2.UpdatePayloadLabelsRequest(
-            id=payload_id_from_uuid(payload_id), set=dict(set or {}), remove=list(remove)
-        )
+        request = lifecycle_pb2.UpdatePayloadLabelsRequest(id=payload_id_from_uuid(payload_id), set=dict(set or {}), remove=list(remove))
         return dict(self.UpdatePayloadLabels(request).labels)
 
     def AllocateWritableBuffer(
         self,
         size_bytes: int,
-        preferred_tier: int = types_pb2.TIER_RAM,
+        preferred_tier: types_pb2.Tier = types_pb2.TIER_RAM,
         ttl_ms: int = 0,
         no_evict: bool = False,
         eviction_policy: policy_pb2.EvictionPolicy | None = None,
-        labels: Optional[Mapping[str, str]] = None,
+        labels: Mapping[str, str] | None = None,
     ) -> WritablePayload:
         request = lifecycle_pb2.AllocatePayloadRequest(
             size_bytes=size_bytes,
@@ -422,8 +399,8 @@ class PayloadClient:
     def AcquireReadableBuffer(
         self,
         payload_id: id_pb2.PayloadID,
-        min_tier: int = types_pb2.TIER_RAM,
-        promotion_policy: int = policy_pb2.PROMOTION_POLICY_BEST_EFFORT,
+        min_tier: types_pb2.Tier = types_pb2.TIER_RAM,
+        promotion_policy: policy_pb2.PromotionPolicy = policy_pb2.PROMOTION_POLICY_BEST_EFFORT,
         min_lease_duration_ms: int = 0,
     ) -> ReadablePayload:
         request = lease_pb2.AcquireReadLeaseRequest(
@@ -440,10 +417,8 @@ class PayloadClient:
             mmap_obj, buffer = self._OpenReadableBuffer(response.payload_descriptor)
         except Exception:
             if response.lease_id.value:
-                try:
+                with contextlib.suppress(Exception):
                     self.Release(response.lease_id.value)
-                except Exception:
-                    pass
             raise
         return ReadablePayload(
             descriptor=response.payload_descriptor,
@@ -467,7 +442,7 @@ class PayloadClient:
         if self._object_fs is not None:
             # Strip scheme prefix to get the path component for the pre-built fs.
             scheme_end = upload_uri.find("://")
-            path = upload_uri[scheme_end + 3:] if scheme_end != -1 else upload_uri
+            path = upload_uri[scheme_end + 3 :] if scheme_end != -1 else upload_uri
             fs = self._object_fs
         else:
             fs, path = _fs_from_uri(upload_uri)
@@ -477,24 +452,22 @@ class PayloadClient:
 
     def _best_effort_delete_object(self, upload_uri: str) -> None:
         """Best-effort delete of an already-uploaded object after an ImportPayload failure."""
-        try:
+        with contextlib.suppress(Exception):
             if self._object_fs is not None:
                 scheme_end = upload_uri.find("://")
-                path = upload_uri[scheme_end + 3:] if scheme_end != -1 else upload_uri
+                path = upload_uri[scheme_end + 3 :] if scheme_end != -1 else upload_uri
                 fs = self._object_fs
             else:
                 fs, path = _fs_from_uri(upload_uri)
             fs.delete_file(path)
-        except Exception:
-            pass
 
-    def _OpenMutableBuffer(self, descriptor: placement_pb2.PayloadDescriptor) -> tuple[mmap.mmap, pa.Buffer]:
+    def _OpenMutableBuffer(self, descriptor: placement_pb2.PayloadDescriptor) -> tuple[mmap.mmap | None, Any]:
         length = _descriptor_length_bytes(descriptor)
 
         if descriptor.HasField("gpu"):
             gpu_array = _OpenMutableGpuBuffer(descriptor)
             # Return (None, gpu_array) – mmap_obj is unused for GPU tier.
-            return None, gpu_array  # type: ignore[return-value]
+            return None, gpu_array
 
         if descriptor.HasField("ram"):
             path = _shm_path(descriptor.ram.shm_name)
@@ -526,16 +499,14 @@ class PayloadClient:
                 os.close(fd)
             return mapped, pa.py_buffer(mapped)
 
-        raise NotImplementedError(
-            f"Writable Arrow buffer for tier {types_pb2.Tier.Name(descriptor.tier)} is not supported"
-        )
+        raise NotImplementedError(f"Writable Arrow buffer for tier {types_pb2.Tier.Name(descriptor.tier)} is not supported")
 
-    def _OpenReadableBuffer(self, descriptor: placement_pb2.PayloadDescriptor) -> tuple[mmap.mmap, pa.Buffer]:
+    def _OpenReadableBuffer(self, descriptor: placement_pb2.PayloadDescriptor) -> tuple[mmap.mmap | None, Any]:
         length = _descriptor_length_bytes(descriptor)
 
         if descriptor.HasField("gpu"):
             gpu_array = _OpenReadableGpuBuffer(descriptor)
-            return None, gpu_array  # type: ignore[return-value]
+            return None, gpu_array
 
         if descriptor.HasField("ram"):
             fd = os.open(_shm_path(descriptor.ram.shm_name), os.O_RDONLY)
@@ -560,9 +531,7 @@ class PayloadClient:
                 os.close(fd)
             return mapped, pa.py_buffer(mapped)
 
-        raise NotImplementedError(
-            f"Readable Arrow buffer for tier {types_pb2.Tier.Name(descriptor.tier)} is not supported"
-        )
+        raise NotImplementedError(f"Readable Arrow buffer for tier {types_pb2.Tier.Name(descriptor.tier)} is not supported")
 
     @staticmethod
     def _ValidateHasLocation(descriptor: placement_pb2.PayloadDescriptor) -> None:
@@ -574,6 +543,7 @@ class PayloadClient:
 def _fs_from_uri(uri: str):
     """Thin wrapper around pyarrow.fs.FileSystem.from_uri; isolated for testability."""
     import pyarrow.fs as pafs
+
     return pafs.FileSystem.from_uri(uri)
 
 
@@ -622,7 +592,7 @@ def _OpenMutableGpuBuffer(descriptor: placement_pb2.PayloadDescriptor):
 
     The C++ server serializes the IPC handle via Arrow's ``CudaIpcMemHandle::Serialize()``:
     8 bytes of ``int64_t`` cu_offset followed by 64 bytes of ``CUipcMemHandle`` = 72 bytes.
-    ``pyarrow.cuda.CudaIpcMemHandle.from_buffer`` consumes the full 72-byte Arrow format.
+    ``pyarrow.cuda.IpcMemHandle.from_buffer`` consumes the full 72-byte Arrow format.
 
     Returns a ``pyarrow.cuda.CudaBuffer`` backed by the IPC-opened device memory.
     The caller is responsible for keeping the buffer alive while device memory is accessed.
@@ -634,12 +604,12 @@ def _OpenMutableGpuBuffer(descriptor: placement_pb2.PayloadDescriptor):
     Raises ``NotImplementedError`` when ``pyarrow.cuda`` is not available.
     """
     try:
-        import pyarrow.cuda as pac  # type: ignore[import]
-    except (ImportError, AttributeError):
+        import pyarrow.cuda as pac
+    except (ImportError, AttributeError) as err:
         raise NotImplementedError(
             "GPU tier requires pyarrow built with CUDA support (pyarrow.cuda). "
             "Install libarrow-cuda and python3-pyarrow from the Apache Arrow apt repo."
-        )
+        ) from err
 
     gpu = descriptor.gpu
     if not gpu.ipc_handle:
@@ -647,12 +617,12 @@ def _OpenMutableGpuBuffer(descriptor: placement_pb2.PayloadDescriptor):
 
     raw_handle: bytes = bytes(gpu.ipc_handle)
     if len(raw_handle) < 72:
-        raise ValueError(
-            f"IPC handle must be at least 72 bytes (Arrow format), got {len(raw_handle)}"
-        )
+        raise ValueError(f"IPC handle must be at least 72 bytes (Arrow format), got {len(raw_handle)}")
 
     ctx = pac.Context(gpu.device_id)
-    handle = pac.CudaIpcMemHandle.from_buffer(pa.py_buffer(raw_handle))
+    # pyarrow.cuda.IpcMemHandle: this used to say CudaIpcMemHandle (the C++
+    # name), which pyarrow does not export, so every GPU open raised.
+    handle = pac.IpcMemHandle.from_buffer(pa.py_buffer(raw_handle))
     return ctx.open_ipc_buffer(handle)
 
 
@@ -709,14 +679,14 @@ _OBJECT_CODECS = (
 )
 
 
-def _codec_from_object_uri(uri: str) -> Optional[str]:
+def _codec_from_object_uri(uri: str) -> str | None:
     for suffix, codec in _OBJECT_CODECS:
         if len(uri) > len(suffix) and uri.endswith(suffix):
             return codec
     return None
 
 
-def _deadline(seconds: Optional[float]) -> Optional[float]:
+def _deadline(seconds: float | None) -> float | None:
     """grpc's timeout: None means no deadline. 0 means none too, as in C++."""
     if seconds is None or seconds == 0:
         return None
@@ -733,7 +703,7 @@ def _trace_metadata() -> list[tuple[str, str]]:
     propagator returns an empty dict and no metadata is added.
     """
     try:
-        from opentelemetry import propagate as _propagate  # type: ignore[import]
+        from opentelemetry import propagate as _propagate
 
         headers: dict[str, str] = {}
         _propagate.inject(headers)
@@ -767,12 +737,12 @@ class RingSlot:
     payload, which is cheaper than losing a slot.
     """
 
-    def __init__(self, producer: "RingProducer", ring_id: str, slot_idx: int, generation: int, view: memoryview):
+    def __init__(self, producer: RingProducer, ring_id: str, slot_idx: int, generation: int, view: memoryview):
         self._producer = producer
         self.ring_id = ring_id
         self.slot_idx = slot_idx
         self.generation = generation
-        self._view = view
+        self._view: memoryview | None = view
         self._offset = 0
         self._committed = False
 
@@ -786,7 +756,7 @@ class RingSlot:
         return self._offset
 
     @property
-    def buffer(self) -> Optional[memoryview]:
+    def buffer(self) -> memoryview | None:
         """Writable view of the slot, or ``None`` once committed.
 
         The mapping stays alive — the producer owns it — so dropping the view
@@ -795,7 +765,7 @@ class RingSlot:
         """
         return self._view
 
-    def append(self, data: Union[bytes, bytearray, memoryview]) -> int:
+    def append(self, data: bytes | bytearray | memoryview) -> int:
         """Copy ``data`` in at the current offset.  Truncates at capacity."""
         if self._committed or self._view is None:
             return 0
@@ -821,16 +791,14 @@ class RingSlot:
             size_bytes=self._offset,
         )
 
-    def __enter__(self) -> "RingSlot":
+    def __enter__(self) -> RingSlot:
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> bool:
+    def __exit__(self, exc_type, exc, tb) -> Literal[False]:
         if not self._committed:
             # Rescue commit: hand the reservation back rather than retire it.
-            try:
+            with contextlib.suppress(Exception):
                 self._producer._commit(self.ring_id, self.slot_idx, self.generation, 0)
-            except Exception:
-                pass
             self._committed = True
             self._view = None
         return False
@@ -844,10 +812,10 @@ class RingLease:
     it for the read and no longer.
     """
 
-    def __init__(self, consumer: "RingConsumer", lease_id: bytes, view: memoryview, size_bytes: int):
+    def __init__(self, consumer: RingConsumer, lease_id: bytes, view: memoryview, size_bytes: int):
         self._consumer = consumer
         self.lease_id = lease_id
-        self.buffer = view
+        self.buffer: memoryview | None = view
         self.size_bytes = size_bytes
         self._released = False
 
@@ -857,15 +825,13 @@ class RingLease:
             return
         self._released = True
         self.buffer = None
-        try:
+        with contextlib.suppress(Exception):
             self._consumer._release(self.lease_id)
-        except Exception:
-            pass
 
-    def __enter__(self) -> "RingLease":
+    def __enter__(self) -> RingLease:
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> bool:
+    def __exit__(self, exc_type, exc, tb) -> Literal[False]:
         self.release()
         return False
 
@@ -873,7 +839,7 @@ class RingLease:
 class _RingMapper:
     """Shared MapRing + per-slot mmap cache."""
 
-    def __init__(self, channel: grpc.Channel, writable: bool, rpc_timeout: Optional[float] = None):
+    def __init__(self, channel: grpc.Channel, writable: bool, rpc_timeout: float | None = None):
         self._stub = payload_ring_service_pb2_grpc.PayloadRingServiceStub(channel)
         self._rpc_timeout = _deadline(rpc_timeout)
         self._writable = writable
@@ -926,7 +892,7 @@ class _RingMapper:
             self._maps[ring_id] = maps
         return True
 
-    def _slot_view(self, ring_id: str, slot_idx: int) -> Optional[memoryview]:
+    def _slot_view(self, ring_id: str, slot_idx: int) -> memoryview | None:
         with self._lock:
             views = self._rings.get(ring_id)
         if views is None or slot_idx >= len(views):
@@ -947,7 +913,7 @@ class _RingMapper:
     def __enter__(self):
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> bool:
+    def __exit__(self, exc_type, exc, tb) -> Literal[False]:
         self.close()
         return False
 
@@ -955,10 +921,10 @@ class _RingMapper:
 class RingProducer(_RingMapper):
     """Write side of the ring tier.  Maps each ring once and reuses it."""
 
-    def __init__(self, channel: grpc.Channel, rpc_timeout: Optional[float] = None):
+    def __init__(self, channel: grpc.Channel, rpc_timeout: float | None = None):
         super().__init__(channel, writable=True, rpc_timeout=rpc_timeout)
 
-    def acquire(self, ring_id: str) -> Optional[RingSlot]:
+    def acquire(self, ring_id: str) -> RingSlot | None:
         """Acquire a slot, mapping the ring on first use.
 
         Returns ``None`` when the ring is exhausted — every slot still leased.
@@ -968,17 +934,17 @@ class RingProducer(_RingMapper):
         if not self.ensure_mapped(ring_id):
             return None
         try:
-            resp = self._stub.AcquireRingSlot(ring_pb2.AcquireRingSlotRequest(ring_id=ring_id), metadata=_trace_metadata(), timeout=self._rpc_timeout)
+            resp = self._stub.AcquireRingSlot(
+                ring_pb2.AcquireRingSlotRequest(ring_id=ring_id), metadata=_trace_metadata(), timeout=self._rpc_timeout
+            )
         except grpc.RpcError:
             return None
 
         view = self._slot_view(ring_id, resp.slot_idx)
         if view is None:
             # The reservation exists server-side; hand it straight back.
-            try:
+            with contextlib.suppress(Exception):
                 self._commit(ring_id, resp.slot_idx, resp.generation, 0)
-            except Exception:
-                pass
             return None
         # A grant claiming more than the mapping would let append run past it.
         capacity = min(resp.capacity_bytes, len(view))
@@ -995,10 +961,10 @@ class RingProducer(_RingMapper):
 class RingConsumer(_RingMapper):
     """Read side of the ring tier.  Maps each ring once and reuses it."""
 
-    def __init__(self, channel: grpc.Channel, rpc_timeout: Optional[float] = None):
+    def __init__(self, channel: grpc.Channel, rpc_timeout: float | None = None):
         super().__init__(channel, writable=False, rpc_timeout=rpc_timeout)
 
-    def lease(self, ref: ring_slot_pb2.RingSlotRef) -> Optional[RingLease]:
+    def lease(self, ref: ring_slot_pb2.RingSlotRef) -> RingLease | None:
         """Lease the slot named by ``ref`` and return a view of its bytes.
 
         Returns ``None`` when the lease is refused, which is the expected
@@ -1024,4 +990,6 @@ class RingConsumer(_RingMapper):
         return RingLease(self, resp.lease_id, view[:size], size)
 
     def _release(self, lease_id: bytes) -> None:
-        self._stub.ReleaseRingSlot(ring_pb2.ReleaseRingSlotRequest(lease_id=lease_id), metadata=_trace_metadata(), timeout=self._rpc_timeout)
+        self._stub.ReleaseRingSlot(
+            ring_pb2.ReleaseRingSlotRequest(lease_id=lease_id), metadata=_trace_metadata(), timeout=self._rpc_timeout
+        )

@@ -524,14 +524,14 @@
                       <div class="meta-editor">
                         <div class="meta-row">
                           <div class="meta-col">
-                            <label class="field-label">Data (raw text / JSON)</label>
-                            <textarea bind:value={metaRaw} rows="5" style="width:100%;resize:vertical;font-family:monospace;font-size:12px" placeholder="JSON payload data" on:input={() => updateMetaCache(p.id?.value)}></textarea>
+                            <label class="field-label" for="meta-raw">Data (raw text / JSON)</label>
+                            <textarea id="meta-raw" bind:value={metaRaw} rows="5" style="width:100%;resize:vertical;font-family:monospace;font-size:12px" placeholder="JSON payload data" on:input={() => updateMetaCache(p.id?.value)}></textarea>
                           </div>
                           <div class="meta-col meta-col-sm">
-                            <label class="field-label">Schema (optional)</label>
-                            <input bind:value={metaSchema} placeholder="schema" style="width:100%" />
-                            <label class="field-label" style="margin-top:0.5rem">Source (for event)</label>
-                            <input bind:value={metaSource} placeholder="source" style="width:100%" />
+                            <label class="field-label" for="meta-schema">Schema (optional)</label>
+                            <input id="meta-schema" bind:value={metaSchema} placeholder="schema" style="width:100%" />
+                            <label class="field-label" style="margin-top:0.5rem" for="meta-source">Source (for event)</label>
+                            <input id="meta-source" bind:value={metaSource} placeholder="source" style="width:100%" />
                           </div>
                         </div>
                         <div class="meta-actions">

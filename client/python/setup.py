@@ -1,6 +1,5 @@
 from setuptools import find_namespace_packages, setup
 
-
 setup(
     name="payload-manager-client",
     version="0.1.0",
@@ -9,6 +8,9 @@ setup(
     py_modules=["payload_manager_client"],
     # Generated protobuf/gRPC stubs under client/python/payload/
     packages=find_namespace_packages(include=["payload.*"]),
+    # The *_pb2.pyi type stubs that protoc generates beside each *_pb2.py.
+    package_data={"": ["*.pyi"]},
+    python_requires=">=3.10",
     # Floors are dictated by the generated stubs, not chosen: the *_pb2_grpc
     # modules raise at import when grpcio is older than the grpcio-tools that
     # produced them, and the *_pb2 modules call

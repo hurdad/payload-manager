@@ -269,8 +269,11 @@ if(ENABLE_PYTHON_PROTO)
     get_filename_component(PROTO_WE ${PROTO_FILE} NAME_WE)
     get_filename_component(PROTO_DIR ${PROTO_FILE} DIRECTORY)
 
+    # The .pyi type stubs alongside, so the client type-checks (mypy, IDEs)
+    # against the real message fields rather than Any.
     list(APPEND PY_PROTO_SRCS
-            ${PYTHON_OUT_DIR}/${PROTO_DIR}/${PROTO_WE}_pb2.py)
+            ${PYTHON_OUT_DIR}/${PROTO_DIR}/${PROTO_WE}_pb2.py
+            ${PYTHON_OUT_DIR}/${PROTO_DIR}/${PROTO_WE}_pb2.pyi)
   endforeach()
 
   foreach(PROTO_FILE IN LISTS SERVICE_PROTO_FILES)
@@ -394,6 +397,7 @@ if(ENABLE_PYTHON_PROTO)
           -I ${PROTO_ROOT}
           -I ${GOOGLEAPIS_PROTO_ROOT}
           --python_out=${PYTHON_OUT_DIR}
+          --pyi_out=${PYTHON_OUT_DIR}
           ${PY_DEP_PROTOS}
           WORKING_DIRECTORY ${PROTO_ROOT}
           DEPENDS ${PROTO_ABS_FILES}

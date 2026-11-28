@@ -2,20 +2,27 @@
 """Emit docs/architecture.svg. Generated rather than hand-placed so the
 coordinates stay consistent when a box moves."""
 
-W, H = 1268, 920
-P = []          # svg body parts
-L = []          # group labels, painted last so edges cannot run through them
+import itertools
+import pathlib
 
-def esc(t): return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+W, H = 1268, 920
+P = []  # svg body parts
+L = []  # group labels, painted last so edges cannot run through them
+
+
+def esc(t):
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
 
 def group(x, y, w, h, title, cls):
     P.append(f'<rect class="grp {cls}" x="{x}" y="{y}" width="{w}" height="{h}" rx="10"/>')
     # Opaque backing: edges routed into the group would otherwise run straight
     # through the label.
     tw = 7.6 * len(title) + 14
-    L.append(f'<rect class="lblbg" x="{x+9}" y="{y-10}" width="{tw}" height="19" rx="4"/>')
-    L.append(f'<text class="grpt {cls}t" x="{x+16}" y="{y+4}">{esc(title)}</text>')
+    L.append(f'<rect class="lblbg" x="{x + 9}" y="{y - 10}" width="{tw}" height="19" rx="4"/>')
+    L.append(f'<text class="grpt {cls}t" x="{x + 16}" y="{y + 4}">{esc(title)}</text>')
     BANDS.append((x + 9, y - 10, x + 9 + tw, y + 9, title))
+
 
 # Conservative per-character widths. The browser picks a font from the stack in
 # the stylesheet and it will not be the one this script renders with, so the
@@ -23,14 +30,16 @@ def group(x, y, w, h, title, cls):
 # anywhere, which is what stops text spilling out of its box on GitHub.
 BOLD_CH, SUB_CH, PAD = 8.4, 6.5, 18
 OVERFLOW = []
-BANDS = []      # (x1,y1,x2,y2,title) — the opaque strip behind each group label
+BANDS = []  # (x1,y1,x2,y2,title) — the opaque strip behind each group label
 COLLIDE = []
+
 
 def check_fit(w, lines, where):
     for i, ln in enumerate(lines):
         est = len(ln) * (BOLD_CH if i == 0 else SUB_CH) + PAD
         if est > w:
             OVERFLOW.append((where, ln, round(est), w))
+
 
 def box(x, y, w, h, lines, cls="node", anchor_note=None):
     check_fit(w, lines, f"({x},{y})")
@@ -45,21 +54,24 @@ def box(x, y, w, h, lines, cls="node", anchor_note=None):
     # first line bold, rest small
     total = 19 + (n - 1) * 15
     ty = y + (h - total) / 2 + 15
-    P.append(f'<text class="lbl" x="{x+w/2}" y="{ty}">{esc(lines[0])}</text>')
+    P.append(f'<text class="lbl" x="{x + w / 2}" y="{ty}">{esc(lines[0])}</text>')
     for i, ln in enumerate(lines[1:], 1):
-        P.append(f'<text class="sub" x="{x+w/2}" y="{ty + i*15}">{esc(ln)}</text>')
+        P.append(f'<text class="sub" x="{x + w / 2}" y="{ty + i * 15}">{esc(ln)}</text>')
     if anchor_note:
-        P.append(f'<text class="note" x="{x+w/2}" y="{y+h+15}">{esc(anchor_note)}</text>')
+        P.append(f'<text class="note" x="{x + w / 2}" y="{y + h + 15}">{esc(anchor_note)}</text>')
+
 
 def cyl(x, y, w, h, label):
     ry = 7
-    P.append(f'<path class="store" d="M{x} {y+ry} a{w/2} {ry} 0 0 1 {w} 0 v{h-2*ry} a{w/2} {ry} 0 0 1 {-w} 0 z"/>')
-    P.append(f'<path class="storetop" d="M{x} {y+ry} a{w/2} {ry} 0 0 1 {w} 0"/>')
-    P.append(f'<text class="lbl" x="{x+w/2}" y="{y+h/2+9}">{esc(label)}</text>')
+    P.append(f'<path class="store" d="M{x} {y + ry} a{w / 2} {ry} 0 0 1 {w} 0 v{h - 2 * ry} a{w / 2} {ry} 0 0 1 {-w} 0 z"/>')
+    P.append(f'<path class="storetop" d="M{x} {y + ry} a{w / 2} {ry} 0 0 1 {w} 0"/>')
+    P.append(f'<text class="lbl" x="{x + w / 2}" y="{y + h / 2 + 9}">{esc(label)}</text>')
+
 
 EDGE_HITS = []
-BOXES = []      # (x1,y1,x2,y2,label) for every drawn box
+BOXES = []  # (x1,y1,x2,y2,label) for every drawn box
 THROUGH = []
+
 
 def _seg_rect(x1, y1, x2, y2, r):
     """True when the segment passes through rect r, endpoints on its edge aside."""
@@ -79,38 +91,47 @@ def _seg_rect(x1, y1, x2, y2, r):
         else:
             t = qq / pp
             if pp < 0:
-                if t > t1: return False
-                if t > t0: t0 = t
+                if t > t1:
+                    return False
+                t0 = max(t0, t)
             else:
-                if t < t0: return False
-                if t < t1: t1 = t
+                if t < t0:
+                    return False
+                t1 = min(t1, t)
     return t0 < t1
+
 
 def _through_check(x1, y1, x2, y2):
     for r in BOXES:
         if _seg_rect(x1, y1, x2, y2, r):
             THROUGH.append((f"({x1},{y1})->({x2},{y2})", r[4]))
 
+
 def polyline(pts, cls="thin", marker=True):
     """Draw an orthogonal route and check every leg."""
-    for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+    for (ax, ay), (bx, by) in itertools.pairwise(pts):
         _through_check(ax, ay, bx, by)
     d = f"M{pts[0][0]} {pts[0][1]} " + " ".join(f"L{x} {y}" for x, y in pts[1:])
     m = f' marker-end="url(#a-{cls})"' if marker else ""
     P.append(f'<path class="{cls}" d="{d}"{m} fill="none"/>')
+
 
 def _edge_band_check(x1, y1, x2, y2):
     for bx1, by1, bx2, by2, title in BANDS:
         if min(x1, x2) < bx2 and max(x1, x2) > bx1 and min(y1, y2) < by2 and max(y1, y2) > by1:
             EDGE_HITS.append((f"({x1},{y1})->({x2},{y2})", title))
 
+
 def arrow(x1, y1, x2, y2, cls="edge", label=None, lx=None, ly=None, dash=False):
     _edge_band_check(x1, y1, x2, y2)
     _through_check(x1, y1, x2, y2)
-    d = ' stroke-dasharray="5 4"' if dash else ''
+    d = ' stroke-dasharray="5 4"' if dash else ""
     P.append(f'<line class="{cls}" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}"{d} marker-end="url(#a-{cls})"/>')
     if label:
-        P.append(f'<text class="elbl" x="{lx if lx is not None else (x1+x2)/2}" y="{ly if ly is not None else (y1+y2)/2-6}">{esc(label)}</text>')
+        P.append(
+            f'<text class="elbl" x="{lx if lx is not None else (x1 + x2) / 2}" y="{ly if ly is not None else (y1 + y2) / 2 - 6}">{esc(label)}</text>'
+        )
+
 
 # ---------------------------------------------------------------- clients
 group(28, 20, 560, 124, "Clients", "g1")
@@ -125,11 +146,10 @@ box(52, 266, 512, 46, ["gRPC servers", "admin · catalog · data · ring · stre
 box(52, 336, 250, 62, ["Service layer", "lifecycle · placement · leasing", "metadata · lineage · streams"])
 box(320, 336, 244, 62, ["Ring service", "acquire / commit slots", "lease / release"])
 box(52, 424, 250, 46, ["Repository  (internal/db)", "transactions"])
-cyl(58,  490, 110, 44, "Memory")
+cyl(58, 490, 110, 44, "Memory")
 cyl(186, 490, 116, 44, "PostgreSQL")
 box(52, 560, 250, 62, ["Placement · Tiering · Spill", "demotes a tier under pressure"])
-box(320, 560, 244, 62, ["Observability", "metrics · traces · structured logs",
-                        "inert until configured"])
+box(320, 560, 244, 62, ["Observability", "metrics · traces · structured logs", "inert until configured"])
 
 # ------------------------------------------------------------ storage tiers
 group(628, 164, 506, 430, "Storage tiers  —  a demotion chain", "g3")
@@ -148,8 +168,14 @@ arrow(904, 433, 940, 433, "dash", None, dash=True)
 
 # --------------------------------------------------------------- ring tier
 group(628, 614, 506, 86, "Ring tier  —  TIER_RAM_RING", "g4")
-box(652, 642, 458, 44, ["N pre-allocated /dev/shm slots per ring",
-                        "(ring_id, slot_idx, generation)  ·  no PayloadID  ·  no catalog row"], "ring")
+box(
+    652,
+    642,
+    458,
+    44,
+    ["N pre-allocated /dev/shm slots per ring", "(ring_id, slot_idx, generation)  ·  no PayloadID  ·  no catalog row"],
+    "ring",
+)
 
 # ------------------------------------------------------------- telemetry
 # Two lanes out of Alloy so no edge has to cross a box: metrics along the top
@@ -166,19 +192,19 @@ arrow(864, 784, 910, 802, "obsedge", "query", 888, 776)
 arrow(864, 856, 910, 834, "obsedge", "query", 888, 864)
 
 # ------------------------------------------------------------------- edges
-arrow(170, 84, 170, 94)                        # browser runs the UI
+arrow(170, 84, 170, 94)  # browser runs the UI
 P.append('<path class="edge" d="M170 134 V 150 H 320 V 196" marker-end="url(#a-edge)" fill="none"/>')
 P.append('<text class="elbl" x="374" y="176">REST / JSON</text>')
-arrow(202, 242, 202, 266)                      # gateway -> servers
+arrow(202, 242, 202, 266)  # gateway -> servers
 # The native client never goes through the gateway; that is a browser path.
 arrow(440, 90, 440, 266, "edge", "gRPC, direct", 497, 188)
-arrow(177, 312, 177, 336)                      # servers -> service layer
-arrow(442, 312, 442, 336)                      # servers -> ring service
-arrow(177, 398, 177, 424)                      # service -> repository
-arrow(140, 470, 118, 490)                      # repo -> memory
-arrow(215, 470, 240, 490)                      # repo -> postgres
-arrow(177, 534, 177, 560)                      # catalogs column -> tiering
-arrow(302, 556, 628, 368, "thin")              # tiering -> tier group
+arrow(177, 312, 177, 336)  # servers -> service layer
+arrow(442, 312, 442, 336)  # servers -> ring service
+arrow(177, 398, 177, 424)  # service -> repository
+arrow(140, 470, 118, 490)  # repo -> memory
+arrow(215, 470, 240, 490)  # repo -> postgres
+arrow(177, 534, 177, 560)  # catalogs column -> tiering
+arrow(302, 556, 628, 368, "thin")  # tiering -> tier group
 polyline([(442, 398), (442, 430), (576, 430), (576, 657), (628, 657)], "thin")
 
 # data plane
@@ -218,16 +244,23 @@ STYLE = """
 MARKERS = "".join(
     f'<marker id="a-{n}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
     f'<path d="M0 0 L10 5 L0 10 z" fill="{c}"/></marker>'
-    for n, c in [("edge", "#5b7fa6"), ("thin", "#8a94a0"), ("spill", "#9a8f73"),
-                 ("dash", "#b07575"), ("data", "#c8873f"), ("obsedge", "#7d6aa3")])
+    for n, c in [
+        ("edge", "#5b7fa6"),
+        ("thin", "#8a94a0"),
+        ("spill", "#9a8f73"),
+        ("dash", "#b07575"),
+        ("data", "#c8873f"),
+        ("obsedge", "#7d6aa3"),
+    ]
+)
 
-svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
-       f'role="img" aria-label="Payload Manager architecture: clients, control plane, storage tier demotion chain, and ring tier">'
-       f'<defs>{MARKERS}<style>{STYLE}</style></defs>'
-       f'<rect class="bg" x="0" y="0" width="{W}" height="{H}"/>'
-       + "".join(P) + "".join(L) + "</svg>")
+svg = (
+    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
+    f'role="img" aria-label="Payload Manager architecture: clients, control plane, storage tier demotion chain, and ring tier">'
+    f"<defs>{MARKERS}<style>{STYLE}</style></defs>"
+    f'<rect class="bg" x="0" y="0" width="{W}" height="{H}"/>' + "".join(P) + "".join(L) + "</svg>"
+)
 
-import pathlib
 pathlib.Path("docs/architecture.svg").write_text(svg)
 if THROUGH:
     print("EDGES PASSING THROUGH A BOX:")

@@ -5,13 +5,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "client/python"))
-import uuid
 
 import grpc
 
-from payload_manager_client import PayloadClient, make_channel
 from payload.manager.core.v1 import types_pb2
 from payload.manager.runtime.v1 import stream_pb2
+from payload_manager_client import PayloadClient, make_channel
 
 
 def make_stream_id() -> stream_pb2.StreamID:
@@ -35,7 +34,6 @@ def main() -> int:
     writable.mmap_obj[:] = bytes(range(10, 18))
 
     payload_id = writable.descriptor.payload_id
-    payload_uuid = uuid.UUID(bytes=bytes(payload_id.value))
     client.CommitPayload(payload_id)
 
     stream = make_stream_id()

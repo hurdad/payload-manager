@@ -24,9 +24,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "client/python"))
 
-from payload_manager_client import PayloadClient, make_channel, payload_id_from_uuid
 from payload.manager.core.v1 import policy_pb2, types_pb2
 from payload.manager.runtime.v1 import tiering_pb2
+from payload_manager_client import PayloadClient, make_channel, payload_id_from_uuid
 
 
 def main() -> int:

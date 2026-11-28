@@ -81,7 +81,7 @@ def consume(consumer: RingConsumer, ref, expected_seed: int) -> bool:
     with lease:
         first = lease.buffer[0] if lease.size_bytes else None
         match = first == (expected_seed & 0xFF)
-        print(f"  consumed {lease.size_bytes} bytes, first=0x{first:02x}" f"{' (as written)' if match else ' (MISMATCH)'}")
+        print(f"  consumed {lease.size_bytes} bytes, first=0x{first:02x}{' (as written)' if match else ' (MISMATCH)'}")
         return match
 
 

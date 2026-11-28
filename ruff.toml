@@ -1,0 +1,36 @@
+# Python lint for the hand-written code: the client, its tests, the examples
+# and the scripts. The generated stubs under client/python/payload/ are not
+# ours to style. CI runs `ruff check` and `ruff format --check`.
+target-version = "py310"
+line-length = 140
+extend-exclude = [
+  "client/python/payload",
+  "client/python/build",
+  "gateway",
+  "third_party",
+  "ui",
+  "build*",
+  "cmake-build-*",
+]
+
+[lint]
+# pyflakes, pycodestyle errors, import order, bugbear, simplify, pyupgrade,
+# and ruff's own correctness rules.
+select = ["F", "E", "W", "I", "B", "SIM", "UP", "RUF", "PL", "EXE"]
+ignore = [
+  "E501",    # line length is the formatter's job
+  "PLR0913", "PLR0917", # protobuf request builders legitimately take many arguments
+  "PLR2004", # magic numbers: sizes and byte values in tests and examples
+  "PLR0912", "PLR0915", "PLR0911", # branch/statement counts: style
+  "PLC0415", # imports inside functions keep optional deps (pyarrow.cuda, otel) optional
+  "PLW0603", # module-level caches in examples
+  "RUF001", "RUF002", "RUF003", # ✓, →, × in output and comments are meant
+]
+
+[lint.per-file-ignores]
+# Both put client/python on sys.path before importing the client.
+"tests/**" = ["E402", "SIM117"] # and nested `with patch(...)` reads better than one long line
+"examples/**" = ["E402"]
+
+[lint.isort]
+known-first-party = ["payload", "payload_manager_client"]

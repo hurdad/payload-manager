@@ -7,8 +7,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "client/python"))
 import uuid
 
-from payload_manager_client import PayloadClient, make_channel
 from payload.manager.core.v1 import types_pb2
+from payload_manager_client import PayloadClient, make_channel
 
 
 def main() -> int:

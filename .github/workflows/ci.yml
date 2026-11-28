@@ -614,6 +614,67 @@ jobs:
           files: python-test-results.xml
           flags: python
 
+  # Lint, types and known vulnerabilities for the hand-written Python (the
+  # client, its tests, the examples and scripts; ruff.toml and mypy.ini at the
+  # root). mypy checks the client against the generated *_pb2.pyi stubs,
+  # which is how it caught pyarrow.cuda.CudaIpcMemHandle, a name pyarrow does
+  # not have, on every GPU-tier open.
+  python-lint:
+    name: Python lint, types and audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Install the client and the checkers
+        run: |
+          pip install ./client/python \
+            'ruff==0.17.6' 'mypy==2.4.1' 'pip-audit==2.10.1' \
+            'pyarrow-stubs==20.0.0.20260819' 'types-protobuf==7.35.1.20261122'
+
+      - name: ruff
+        run: |
+          ruff check --output-format github .
+          ruff format --check .
+
+      - name: mypy
+        run: mypy client/python/payload_manager_client.py
+
+      # What `pip install payload-manager-client` would resolve today, so a
+      # newly published advisory against grpcio, protobuf or pyarrow fails
+      # here rather than waiting for someone to look.
+      - name: pip-audit
+        run: pip-audit --progress-spinner off
+
+  ui:
+    name: UI check, audit and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - run: npm ci
+
+      # Svelte compiler diagnostics, accessibility included; warnings fail.
+      - run: npm run check
+
+      # High and critical only: a moderate advisory in a dev-only tool should
+      # not block a merge, and Dependabot raises those anyway.
+      - run: npm audit --audit-level=high
+
+      - run: npm run build
+
   # ---------------------------------------------------------------------------
   # Live stacks
   #

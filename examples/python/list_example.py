@@ -19,10 +19,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "client/python"))
 
-from payload_manager_client import PayloadClient, make_channel
 from payload.manager.core.v1 import types_pb2
-from payload.manager.runtime.v1 import lifecycle_pb2
-
+from payload_manager_client import PayloadClient, make_channel
 
 _TIER_NAMES = {
     types_pb2.TIER_GPU: "gpu",
@@ -87,25 +85,11 @@ def main() -> int:
     for p in response.payloads:
         uuid_str = _uuid_hex(bytes(p.id.value))
 
-        if p.created_at_ms > 0:
-            age_s = str((now_ms - p.created_at_ms) // 1000)
-        else:
-            age_s = "?"
+        age_s = str((now_ms - p.created_at_ms) // 1000) if p.created_at_ms > 0 else "?"
 
-        if p.expires_at_ms > 0:
-            ttl_s = str((p.expires_at_ms - now_ms) // 1000)
-        else:
-            ttl_s = "-"
+        ttl_s = str((p.expires_at_ms - now_ms) // 1000) if p.expires_at_ms > 0 else "-"
 
-        row = (
-            f"{uuid_str:<38}"
-            f"{_tier_name(p.tier):<6}"
-            f"{_state_name(p.state):<12}"
-            f"{p.size_bytes:<14}"
-            f"{age_s:<10}"
-            f"{ttl_s:<9}"
-            f"{p.active_leases:<8}"
-        )
+        row = f"{uuid_str:<38}{_tier_name(p.tier):<6}{_state_name(p.state):<12}{p.size_bytes:<14}{age_s:<10}{ttl_s:<9}{p.active_leases:<8}"
         print(row)
 
     print(f"{len(response.payloads)} payload(s)")
