@@ -978,7 +978,8 @@ jobs:
   # tag, so `docker pull ghcr.io/hurdad/payload-manager` resolves to amd64 or
   # arm64 by itself. The alternative, one job emitting both platforms through
   # QEMU, emulates an entire C++ build and takes hours; arm64 here is a native
-  # build on the self-hosted board.
+  # build on the self-hosted board, or for a pull request on GitHub's hosted
+  # arm64 runner (see runs-on).
   #
   # cuda is amd64 only, and deliberately. The only arm64 target is a Jetson,
   # where the GPU tier cannot work: CUDA IPC is unsupported on Tegra, and it
@@ -998,7 +999,13 @@ jobs:
     # publish while the GPU suite is red, so check that job before trusting a
     # -cuda tag.
     needs: [format, tidy, generated, build-test, python, python-lint, ui, integration-api, integration-api-tls, integration-object, e2e]
-    runs-on: ${{ matrix.runner }}
+    # Pull requests build arm64 on GitHub's hosted runner instead of the
+    # board. A pull request from a fork runs code nobody here has reviewed, and
+    # the board is a long-lived machine with a Docker daemon: a hosted VM is
+    # thrown away after the job. Nothing is pushed from a pull request, so the
+    # board's cache buys nothing there either. The build runs in the image's
+    # own Ubuntu 26.04 base, so the host's 24.04 does not matter.
+    runs-on: ${{ (matrix.arch == 'arm64' && github.event_name == 'pull_request') && 'ubuntu-24.04-arm' || matrix.runner }}
     # Per entry, because the self-hosted arm64 board has no ceiling of its own:
     # GitHub allows a self-hosted job five days, so a hung build (a wedged
     # ctest in the builder stage, a stalled registry push) held the only arm64
@@ -1041,7 +1048,8 @@ jobs:
             runner: ubuntu-latest
             timeout: 60
 
-          # Native arm64 on the self-hosted board. No cuda entry — see above.
+          # Native arm64 on the self-hosted board (hosted arm64 for pull
+          # requests, see runs-on). No cuda entry — see above.
           # docker/Dockerfile runs ctest in its
           # builder stages, so these also give the suite a native arm64 run,
           # which nothing else in this pipeline does.

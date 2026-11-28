@@ -37,6 +37,9 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
+    # A hung build or extractor otherwise holds the runner for GitHub's
+    # six-hour default. The traced C++ build is the long one.
+    timeout-minutes: ${{ matrix.language == 'c-cpp' && 90 || 30 }}
     # An empty image runs the job on the runner itself.
     container:
       image: ${{ matrix.container }}
