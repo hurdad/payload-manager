@@ -60,8 +60,8 @@ static void YamlToProtoValue(const YAML::Node& node, google::protobuf::Value* va
 
     case YAML::NodeType::Sequence: {
       auto* list_value = value->mutable_list_value();
-      for (size_t i = 0; i < node.size(); ++i) {
-        YamlToProtoValue(node[i], list_value->add_values());
+      for (const auto& child : node) {
+        YamlToProtoValue(child, list_value->add_values());
       }
       break;
     }
@@ -90,7 +90,20 @@ payload::runtime::config::RuntimeConfig ConfigLoader::LoadFromYaml(const std::st
   } catch (const std::exception& e) {
     throw std::runtime_error("Failed to load YAML config: " + std::string(e.what()));
   }
+  return FromYamlNode(yaml);
+}
 
+payload::runtime::config::RuntimeConfig ConfigLoader::LoadFromYamlString(const std::string& text) {
+  YAML::Node yaml;
+  try {
+    yaml = YAML::Load(text);
+  } catch (const std::exception& e) {
+    throw std::runtime_error("Failed to load YAML config: " + std::string(e.what()));
+  }
+  return FromYamlNode(yaml);
+}
+
+payload::runtime::config::RuntimeConfig ConfigLoader::FromYamlNode(const YAML::Node& yaml) {
   google::protobuf::Value json_value;
   YamlToProtoValue(yaml, &json_value);
 

@@ -181,6 +181,12 @@ TEST(CatalogLabels, InvalidLabelsAreRefusedBeforeAnythingIsStored) {
     EXPECT_THROW(allocate_with({{bad_key, "v"}}), payload::util::InvalidArgument) << "key '" << bad_key << "'";
   }
   EXPECT_THROW(allocate_with({{"k", std::string(257, 'v')}}), payload::util::InvalidArgument);
+  // Not UTF-8: a truncated sequence, a lone continuation byte, an overlong '/',
+  // an encoded surrogate. Each used to pass, and the Postgres labels codec then
+  // stored something other than what was sent.
+  for (const std::string bad_value : {"\xe2\x82", "\x80", "\xc0\xaf", "\xed\xa0\x80"}) {
+    EXPECT_THROW(allocate_with({{"k", bad_value}}), payload::util::InvalidArgument);
+  }
   std::map<std::string, std::string> too_many;
   for (int i = 0; i < 65; ++i) too_many["k" + std::to_string(i)] = "v";
   EXPECT_THROW(allocate_with(too_many), payload::util::InvalidArgument);
@@ -192,6 +198,7 @@ TEST(CatalogLabels, InvalidLabelsAreRefusedBeforeAnythingIsStored) {
   at_limit.erase("k0");
   at_limit[std::string(63, 'a')] = "v";
   EXPECT_NO_THROW(allocate_with(at_limit));
+  EXPECT_NO_THROW(allocate_with({{"city", "Z\xc3\xbcrich \xe2\x82\xac \xf0\x9f\x93\xa6"}})); // multi-byte UTF-8 is fine
 
   // Selectors are held to the same key rules.
   EXPECT_THROW(f.List({{"Bad Key", "v"}}), payload::util::InvalidArgument);

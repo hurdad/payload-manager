@@ -9,6 +9,7 @@ endfunction()
 add_subdirectory(unit)
 add_subdirectory(integration)
 add_subdirectory(benchmarks)
+add_subdirectory(fuzz)
 
 # Runs the two shipped binaries against each other. Only when both are built:
 # a client-only or service-only build has nothing to drive or nothing to drive

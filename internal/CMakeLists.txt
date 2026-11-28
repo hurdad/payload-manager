@@ -34,6 +34,8 @@ set(INTERNAL_SRC
         # services
         service/data_service.cpp
         service/catalog_service.cpp
+        service/label_validation.cpp
+        service/page_token.cpp
         service/admin_service.cpp
         service/stream_service.cpp
 

@@ -9,6 +9,7 @@
 #include <string>
 
 #include "internal/util/uuid.hpp"
+#include "labels_json.hpp"
 #include "payload/manager/v1.hpp"
 
 namespace payload::db::postgres {
@@ -43,27 +44,6 @@ std::unique_ptr<db::Transaction> PgRepository::Begin() {
 
 PgTransaction& PgRepository::TX(Transaction& t) {
   return static_cast<PgTransaction&>(t);
-}
-
-// Labels are a flat JSON object of strings in the labels JSONB column. The
-// protobuf JSON codec does the quoting, so no value can break out of it.
-static std::string LabelsToJson(const std::map<std::string, std::string>& labels) {
-  google::protobuf::Struct s;
-  for (const auto& [k, v] : labels) (*s.mutable_fields())[k].set_string_value(v);
-  std::string out;
-  if (!google::protobuf::util::MessageToJsonString(s, &out).ok()) throw std::runtime_error("labels: cannot encode as JSON");
-  return out;
-}
-
-static std::map<std::string, std::string> LabelsFromJson(const std::string& json) {
-  google::protobuf::Struct s;
-  if (!google::protobuf::util::JsonStringToMessage(json, &s).ok()) throw std::runtime_error("labels: stored value is not a JSON object");
-  std::map<std::string, std::string> out;
-  for (const auto& [k, v] : s.fields()) {
-    if (v.kind_case() != google::protobuf::Value::kStringValue) throw std::runtime_error("labels: value for '" + k + "' is not a string");
-    out.emplace(k, v.string_value());
-  }
-  return out;
 }
 
 // One payload row, in the column order every payload SELECT here uses:

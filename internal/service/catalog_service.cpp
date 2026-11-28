@@ -1,7 +1,6 @@
 #include "catalog_service.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <optional>
 #include <queue>
@@ -19,7 +18,9 @@
 #include "internal/metadata/metadata_cache.hpp"
 #include "internal/observability/logging.hpp"
 #include "internal/observability/spans.hpp"
+#include "internal/service/label_validation.hpp"
 #include "internal/service/observe_rpc.hpp"
+#include "internal/service/page_token.hpp"
 #include "internal/spill/spill_scheduler.hpp"
 #include "internal/spill/spill_task.hpp"
 #include "internal/util/errors.hpp"
@@ -33,67 +34,8 @@ using namespace payload::manager::v1;
 
 namespace {
 
-// Label limits, checked here so a bad label is INVALID_ARGUMENT naming the
-// problem rather than a database error. Keys are lowercase so selectors do
-// not depend on case; values are free text.
-constexpr size_t kMaxLabels        = payload::core::PayloadManager::kMaxLabels;
-constexpr size_t kMaxLabelKeyLen   = 63;
-constexpr size_t kMaxLabelValueLen = 256;
-
-void ValidateLabelKey(const std::string& what, const std::string& key) {
-  if (key.empty() || key.size() > kMaxLabelKeyLen) {
-    throw payload::util::InvalidArgument(what + ": label key '" + key + "' must be 1-" + std::to_string(kMaxLabelKeyLen) + " characters");
-  }
-  for (const char c : key) {
-    const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '/' || c == '-';
-    if (!ok) throw payload::util::InvalidArgument(what + ": label key '" + key + "' may contain only a-z, 0-9, '.', '_', '/' and '-'");
-  }
-}
-
-void ValidateLabels(const std::string& what, const google::protobuf::Map<std::string, std::string>& labels) {
-  if (labels.size() > kMaxLabels) {
-    throw payload::util::InvalidArgument(what + ": at most " + std::to_string(kMaxLabels) + " labels, got " + std::to_string(labels.size()));
-  }
-  for (const auto& [k, v] : labels) {
-    ValidateLabelKey(what, k);
-    if (v.size() > kMaxLabelValueLen) {
-      throw payload::util::InvalidArgument(what + ": label '" + k + "' has a " + std::to_string(v.size()) + "-byte value; the limit is " +
-                                           std::to_string(kMaxLabelValueLen));
-    }
-  }
-}
-
 std::map<std::string, std::string> ToMap(const google::protobuf::Map<std::string, std::string>& m) {
   return {m.begin(), m.end()};
-}
-
-// ListPayloads page tokens: "c1:<created_at_ms>:<uuid>", the last row of the
-// page. Opaque to clients; the prefix versions the format.
-constexpr std::string_view kPageTokenPrefix = "c1:";
-
-std::string EncodePageToken(const payload::db::PayloadListCursor& c) {
-  return std::string(kPageTokenPrefix) + std::to_string(c.created_at_ms) + ":" + payload::util::ToString(c.id);
-}
-
-std::optional<payload::db::PayloadListCursor> DecodePageToken(std::string_view token) {
-  if (!token.starts_with(kPageTokenPrefix)) return std::nullopt;
-  token.remove_prefix(kPageTokenPrefix.size());
-  const auto colon = token.find(':');
-  if (colon == std::string_view::npos || colon == 0) return std::nullopt;
-  payload::db::PayloadListCursor c;
-  const auto                     ms = token.substr(0, colon);
-  const auto [end, ec]              = std::from_chars(ms.data(), ms.data() + ms.size(), c.created_at_ms);
-  if (ec != std::errc{} || end != ms.data() + ms.size()) return std::nullopt;
-  const auto id = token.substr(colon + 1);
-  if (id.size() != 36) return std::nullopt;
-  try {
-    c.id = payload::util::FromString(std::string(id));
-  } catch (const std::exception&) {
-    return std::nullopt;
-  }
-  // FromString is lenient about what it skips; only a canonical id is ours.
-  if (payload::util::ToString(c.id) != id) return std::nullopt;
-  return c;
 }
 
 void ThrowIfDbError(const payload::db::Result& result, const std::string& context) {

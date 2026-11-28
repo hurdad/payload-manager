@@ -266,7 +266,9 @@ TEST(ListPayloads, PageTokenTheServerDidNotIssueIsInvalidArgument) {
   // These used to restart from the first page, so a client holding a corrupt
   // token looped over page one forever. "4" is an old offset-style token.
   for (const std::string token : {"not-a-number", "-10", "4", "c1:", "c1:12:", "c1:x:00000000-0000-0000-0000-000000000000", "c1:12:not-a-uuid",
-                                  "c1:12:00000000-0000-0000-0000-00000000000g", "c1:-1:00000000-0000-0000-0000-000000000000"}) {
+                                  "c1:12:00000000-0000-0000-0000-00000000000g", "c1:-1:00000000-0000-0000-0000-000000000000",
+                                  // a second spelling of c1:12:..., found by the page-token fuzzer
+                                  "c1:012:00000000-0000-0000-0000-000000000000"}) {
     EXPECT_THROW(svc.ListPayloads(MakeReq(50, token)), payload::util::InvalidArgument) << token;
   }
 }

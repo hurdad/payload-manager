@@ -7,6 +7,7 @@
 #                                    non-executable stack
 #   PAYLOAD_MANAGER_WARNINGS         ON: the warning set below, on our own code only
 #   PAYLOAD_MANAGER_WARNINGS_AS_ERRORS
+#   PAYLOAD_MANAGER_BUILD_FUZZERS    libFuzzer targets in tests/fuzz (Clang)
 #
 # Ubuntu's GCC already enables most of the hardening by default. Stating it
 # here is what makes it hold on any other toolchain (clang, a distro that does
@@ -24,6 +25,14 @@ option(PAYLOAD_MANAGER_WARNINGS_AS_ERRORS "Treat the project warnings as errors"
 set(_pm_gnu_like FALSE)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set(_pm_gnu_like TRUE)
+endif()
+
+# spdlog's bundled fmt checks format strings with consteval, which Clang
+# cannot constant-evaluate through spdlog's logger templates; every TU that
+# logs then fails to compile. GCC builds keep the compile-time check, so a bad
+# format string is still caught. (The clang-tidy job passes the same define.)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_definitions(FMT_CONSTEVAL=)
 endif()
 
 # --- sanitizers -------------------------------------------------------------
@@ -51,6 +60,19 @@ if(PAYLOAD_MANAGER_SANITIZE)
   add_compile_options(${_pm_san})
   add_link_options(-fsanitize=${PAYLOAD_MANAGER_SANITIZE})
   message(STATUS "Sanitizers: ${PAYLOAD_MANAGER_SANITIZE}")
+endif()
+
+# --- fuzzing ----------------------------------------------------------------
+# Instruments everything for libFuzzer's coverage feedback; the fuzz targets
+# then link with -fsanitize=fuzzer (tests/fuzz). Pair with
+# PAYLOAD_MANAGER_SANITIZE=address,undefined so a fuzzer finds memory errors,
+# not only crashes.
+option(PAYLOAD_MANAGER_BUILD_FUZZERS "Build the libFuzzer targets in tests/fuzz (Clang only)" OFF)
+if(PAYLOAD_MANAGER_BUILD_FUZZERS)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "PAYLOAD_MANAGER_BUILD_FUZZERS needs Clang (libFuzzer); configure with -DCMAKE_CXX_COMPILER=clang++")
+  endif()
+  add_compile_options(-fsanitize=fuzzer-no-link)
 endif()
 
 # --- hardening --------------------------------------------------------------

@@ -494,6 +494,83 @@ jobs:
         run: ctest --test-dir build --output-on-failure -L parity --timeout 900
 
   # ---------------------------------------------------------------------------
+  # Fuzzing
+  # ---------------------------------------------------------------------------
+  # libFuzzer, with ASan+UBSan, a minute per target, on what clients and
+  # operators hand the server: page tokens, labels and the labels JSON codec,
+  # the YAML config loader, bind addresses, modes and group ids. Each target
+  # also asserts a property (canonical round trips, the validation rule), so
+  # this finds wrong answers, not just crashes. Its first runs found three.
+  #
+  # The seed corpus also replays as an ordinary ctest in every build, so a
+  # crash minimised into tests/fuzz/corpus/ stays fixed.
+  fuzz:
+    name: Fuzz (libFuzzer)
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+      options: --security-opt seccomp=unconfined
+    steps:
+      - name: Bootstrap
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git wget
+
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-cpp-deps
+        with:
+          arrow-version: ${{ env.ARROW_VERSION }}
+          extra-packages: clang libclang-rt-dev
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DPAYLOAD_MANAGER_BUILD_FUZZERS=ON \
+            -DPAYLOAD_MANAGER_SANITIZE=address,undefined \
+            -DBUILD_TESTING=ON
+
+      - name: Build
+        run: |
+          cmake --build build --target \
+            payload_manager_fuzz_page_token payload_manager_fuzz_labels \
+            payload_manager_fuzz_config payload_manager_fuzz_parsers
+
+      # A working copy of the corpus, so what the run learns does not touch the
+      # checkout; crashes land in fuzz-artifacts/ and are uploaded below.
+      - name: Fuzz each target for 60 seconds
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1"
+          UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
+        run: |
+          set -uo pipefail
+          mkdir -p fuzz-artifacts
+          failed=0
+          for t in page_token labels config parsers; do
+            mkdir -p "fuzz-corpus/$t"
+            cp tests/fuzz/corpus/"$t"/* "fuzz-corpus/$t/"
+            echo "::group::$t"
+            if ! "build/tests/fuzz/payload_manager_fuzz_$t" -max_total_time=60 -timeout=10 \
+                 -rss_limit_mb=4096 -artifact_prefix="fuzz-artifacts/$t-" "fuzz-corpus/$t"; then
+              echo "::error::fuzz target $t failed; the input is in the fuzz-artifacts upload"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts
+          path: fuzz-artifacts/
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------
   # Python client
   # ---------------------------------------------------------------------------
 
