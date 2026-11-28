@@ -27,7 +27,11 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-w -s" -o /out/gateway .
 # browser — the one of the four images running as root, while Dockerfile and
 # Dockerfile.cuda both drop to an unprivileged user. Nothing here writes to the
 # filesystem or binds a privileged port, so there is nothing to give up.
-FROM gcr.io/distroless/base-debian12:nonroot
+#
+# static, not base: the binary is CGO_ENABLED=0, so it needs no glibc or
+# libssl, only CA certificates and tzdata, which static carries. base shipped
+# a libssl3 the binary never loads, and the image scan flagged it.
+FROM gcr.io/distroless/static-debian13:nonroot
 
 LABEL org.opencontainers.image.title="payload-manager-gateway" \
       org.opencontainers.image.description="gRPC-JSON gateway and web UI for payload-manager" \

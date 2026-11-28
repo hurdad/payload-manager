@@ -162,6 +162,27 @@ images already pin, `libarrow-dev` 26.0.1, `libpqxx-dev` 7.10.0 and
 `opentelemetry-cpp-dev` 1.23.0 included. The Jetson now gets the same image as
 everything else.
 
+### Vulnerability scanning and SBOMs
+
+Each amd64 image build in CI is scanned with Trivy and inventoried with Syft before anything is published:
+
+- **Trivy** fails the build on any HIGH or CRITICAL vulnerability that has a published fix. Unfixed ones are reported but don't block, since nobody can act on them.
+- **Syft** writes an SPDX SBOM, kept as the run's `sbom-<image>` artifact.
+
+Both tools run from images pinned by digest.
+
+To keep the scan green, the runtime stages run `apt-get upgrade`, so an image is never older than the build that produced it. They also delete `/usr/bin/pebble`, a Go service manager that the `ubuntu:26.04` base ships outside any package and that nothing here runs. The gateway uses distroless `static`, because its binary is built with `CGO_ENABLED=0` and needs no libc or libssl.
+
+To scan locally:
+
+```bash
+docker build -f docker/Dockerfile -t pm:local .
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.2 \
+  image --severity HIGH,CRITICAL --ignore-unfixed pm:local
+```
+
+CodeQL (`.github/workflows/codeql.yml`) covers the source side: C++, Go, Python, the UI's JavaScript and the workflows, on every push and PR and weekly.
+
 ## TLS and authentication
 
 Off by default. `docker-compose.tls.yml` swaps the service onto a config with

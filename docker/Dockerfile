@@ -96,7 +96,13 @@ RUN sed -i 's/^Components: main$/Components: main universe/' /etc/apt/sources.li
     && rm -f /tmp/arrow-apt-source.deb \
     && rm -rf /var/lib/apt/lists/*
 
+# upgrade: the base image is only as current as its last publish, and the
+# image scan (Trivy, in CI) fails on a HIGH that a published update fixes.
+# pebble is a Go service manager the ubuntu:26.04 base ships outside any
+# package. Nothing here runs it, and it carried a dozen HIGH CVEs.
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -f /usr/bin/pebble \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         libprotobuf32t64 \

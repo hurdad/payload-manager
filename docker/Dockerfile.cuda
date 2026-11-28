@@ -122,8 +122,11 @@ RUN rm -f /etc/apt/sources.list.d/cuda*.list \
 # NVIDIA's ubuntu2604 Packages index is malformed upstream -- see the note in
 # Dockerfile.examples.python.cuda. Nothing here installs from that repository,
 # so dropping the list is inert. Remove once their index is fixed.
+# upgrade and pebble: see docker/Dockerfile.
 RUN rm -f /etc/apt/sources.list.d/cuda*.list \
     && apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -f /usr/bin/pebble \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         libprotobuf32t64 \

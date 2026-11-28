@@ -181,7 +181,7 @@ Bumped by Dependabot's `docker` ecosystem.
 | `Dockerfile.examples.cpp` | `ubuntu:26.04` | C++ examples |
 | `Dockerfile.cuda`, `Dockerfile.examples.cuda`, `Dockerfile.examples.python.cuda` | `nvidia/cuda:13.5.0-{devel,runtime}-ubuntu26.04` | GPU builds |
 | `Dockerfile.examples.python` | `python:3.14-slim` | Python examples |
-| `Dockerfile.gateway` | `node:26-alpine` → `golang:1.27-bookworm` → `gcr.io/distroless/base-debian12:nonroot` | gateway + UI |
+| `Dockerfile.gateway` | `node:26-alpine` → `golang:1.27-bookworm` → `gcr.io/distroless/static-debian13:nonroot` | gateway + UI |
 | `Dockerfile.e2e` | `mcr.microsoft.com/playwright:v1.63.0-noble` | Playwright |
 
 `ARROW_VERSION` is an `ARG`, not a `FROM`, so Dependabot does not track it. Eight

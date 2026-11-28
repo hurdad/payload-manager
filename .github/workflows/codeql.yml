@@ -1,0 +1,123 @@
+name: CodeQL
+
+# Static analysis of everything we write: the C++ service and client, the Go
+# gateway, the Python client, the UI's JavaScript, and these workflows
+# themselves. Findings land in the repository's code scanning alerts; the
+# query suite is security-and-quality.
+#
+# Separate from ci.yml because it is slow (the C++ build is traced, not just
+# compiled), needs security-events: write, and should also run on a schedule
+# so new queries find old code.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '17 4 * * 1' # Mondays
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# The C++ job's container has dash as /bin/sh; see ci.yml.
+defaults:
+  run:
+    shell: bash
+
+env:
+  ARROW_VERSION: "26.0.1"
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    # An empty image runs the job on the runner itself.
+    container:
+      image: ${{ matrix.container }}
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Traced build in the same container and with the same dependencies
+          # as ci.yml's build-test, so CodeQL sees exactly what ships.
+          - language: c-cpp
+            build-mode: manual
+            container: ubuntu:26.04
+          - language: go
+            build-mode: manual
+            container: ''
+          - language: python
+            build-mode: none
+            container: ''
+          - language: javascript-typescript
+            build-mode: none
+            container: ''
+          - language: actions
+            build-mode: none
+            container: ''
+    steps:
+      - name: Bootstrap
+        if: matrix.language == 'c-cpp'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git wget
+
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-cpp-deps
+        if: matrix.language == 'c-cpp'
+        with:
+          arrow-version: ${{ env.ARROW_VERSION }}
+
+      - uses: actions/setup-go@v7
+        if: matrix.language == 'go'
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-and-quality
+          # Generated code is not ours to fix, and vendored trees are not ours
+          # at all.
+          config: |
+            paths-ignore:
+              - gateway/gen
+              - client/python/payload
+              - third_party
+              - '**/*.pb.cc'
+              - '**/*.pb.h'
+
+      # Tests are built too: they are code we maintain, and the fuzz and
+      # parity harnesses exercise parsing paths worth checking.
+      - name: Build (C++)
+        if: matrix.language == 'c-cpp'
+        run: |
+          cmake -S . -B build -G Ninja -DBUILD_TESTING=ON -DPAYLOAD_MANAGER_ENABLE_OTEL=ON
+          cmake --build build
+
+      # main.go embeds ./static, which the UI build produces; a placeholder
+      # is enough to compile.
+      - name: Build (Go)
+        if: matrix.language == 'go'
+        working-directory: gateway
+        run: |
+          mkdir -p static && echo '<!doctype html>' > static/index.html
+          go build ./...
+
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}

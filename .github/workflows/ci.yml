@@ -955,7 +955,7 @@ jobs:
     # nothing to do with CUDA. The tradeoff is explicit — the -cuda image can
     # publish while the GPU suite is red, so check that job before trusting a
     # -cuda tag.
-    needs: [format, tidy, generated, build-test, python, integration-api, integration-api-tls, integration-object, e2e]
+    needs: [format, tidy, generated, build-test, python, python-lint, ui, integration-api, integration-api-tls, integration-object, e2e]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -1061,6 +1061,53 @@ jobs:
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ matrix.arch }}
+
+      # Scan and inventory what was just built, on the hosted amd64 half of the
+      # matrix (the arm64 images carry the same packages, built on a board
+      # whose time is better spent on the native ctest run). The build is
+      # loaded back from the cache the step above wrote, so this costs a load,
+      # not a rebuild.
+      #
+      # Trivy fails the job on a HIGH or CRITICAL with a published fix: one
+      # with no fix would block every merge with nothing anyone can do. The
+      # tool images are pinned by digest, rather than going through
+      # trivy-action, whose tags were hijacked in 2026.
+      - name: Load the image for scanning
+        if: matrix.arch == 'amd64'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: scan/${{ matrix.name }}:ci
+          cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
+
+      - name: Scan for vulnerabilities (Trivy)
+        if: matrix.arch == 'amd64'
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            --format table scan/${{ matrix.name }}:ci
+
+      # An SPDX SBOM of every image, kept with the run. The same packages the
+      # scan saw, for whoever has to answer "do we ship X?" later.
+      - name: Generate SBOM (Syft)
+        if: matrix.arch == 'amd64'
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a \
+            scan docker:scan/${{ matrix.name }}:ci -q -o spdx-json > sbom-${{ matrix.name }}.spdx.json
+          test -s sbom-${{ matrix.name }}.spdx.json
+
+      - name: Upload SBOM
+        if: matrix.arch == 'amd64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: sbom-${{ matrix.name }}
+          path: sbom-${{ matrix.name }}.spdx.json
+          if-no-files-found: error
 
       # The filename is the digest; the file itself is empty. The manifest job
       # only needs the names.
