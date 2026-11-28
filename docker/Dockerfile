@@ -71,6 +71,7 @@ RUN cmake -S ./src -B /workspace/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     && cmake --build /workspace/build \
     && ldd /workspace/build/bin/payload-manager | grep -q libjemalloc \
     && echo "jemalloc: linked" \
+    && ./src/scripts/check-hardening.sh /workspace/build/bin/payload-manager \
     && ctest --test-dir /workspace/build --output-on-failure -E payload_manager_integration_api
 
 

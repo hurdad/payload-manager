@@ -59,10 +59,10 @@ std::string ResolveEndpoint(const OtlpConfig& config) {
   std::string endpoint;
   if (!config.endpoint.empty()) {
     endpoint = config.endpoint;
-  } else if (const char* env = std::getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")) {
-    return env;
-  } else if (const char* env = std::getenv("OTEL_EXPORTER_OTLP_ENDPOINT")) {
-    endpoint = env;
+  } else if (const char* signal_env = std::getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")) {
+    return signal_env;
+  } else if (const char* shared_env = std::getenv("OTEL_EXPORTER_OTLP_ENDPOINT")) {
+    endpoint = shared_env;
   }
 
   if (endpoint.empty()) {

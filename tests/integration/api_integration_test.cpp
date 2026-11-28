@@ -506,7 +506,7 @@ void TestStream(const PayloadClient& client, const std::string& tp) {
   auto read_resp = client.Read(read_req);
   ASSERT_OK(read_resp.status());
   ASSERT_EQ(read_resp->entries_size(), 2);
-  ASSERT_EQ(read_resp->entries(0).offset(), first_offset);
+  ASSERT_EQ(static_cast<int64_t>(read_resp->entries(0).offset()), first_offset);
 
   SubscribeRequest sub_req;
   *sub_req.mutable_stream() = stream;
@@ -515,7 +515,7 @@ void TestStream(const PayloadClient& client, const std::string& tp) {
   auto              sub_handle = client.Subscribe(sub_req);
   SubscribeResponse sub_resp;
   ASSERT_TRUE(sub_handle.reader->Read(&sub_resp));
-  ASSERT_EQ(sub_resp.entry().offset(), first_offset);
+  ASSERT_EQ(static_cast<int64_t>(sub_resp.entry().offset()), first_offset);
   sub_handle.context->TryCancel();
   auto sub_status = sub_handle.reader->Finish();
   ASSERT_TRUE(sub_status.ok() || sub_status.error_code() == grpc::StatusCode::CANCELLED);
@@ -531,7 +531,7 @@ void TestStream(const PayloadClient& client, const std::string& tp) {
   gc_req.set_consumer_group("test-group");
   auto gc_resp = client.GetCommitted(gc_req);
   ASSERT_OK(gc_resp.status());
-  ASSERT_EQ(gc_resp->offset(), last_offset);
+  ASSERT_EQ(static_cast<int64_t>(gc_resp->offset()), last_offset);
 
   GetRangeRequest range_req;
   *range_req.mutable_stream() = stream;

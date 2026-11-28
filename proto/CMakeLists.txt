@@ -443,7 +443,7 @@ add_custom_target(generate_protos ALL
 add_library(payload_manager_proto ${GOOGLEAPIS_SRCS} ${PROTO_SRCS})
 add_library(payload_manager::proto ALIAS payload_manager_proto)
 
-target_include_directories(payload_manager_proto
+target_include_directories(payload_manager_proto SYSTEM
         PUBLIC
         $<BUILD_INTERFACE:${GENERATED_DIR}>
         $<BUILD_INTERFACE:${PROTO_ROOT}>
@@ -465,7 +465,7 @@ add_dependencies(payload_manager_proto generate_protos)
 add_library(payload_manager_grpc ${GRPC_SRCS})
 add_library(payload_manager::grpc ALIAS payload_manager_grpc)
 
-target_include_directories(payload_manager_grpc
+target_include_directories(payload_manager_grpc SYSTEM
         PUBLIC
         $<BUILD_INTERFACE:${GENERATED_DIR}>
         $<BUILD_INTERFACE:${PROTO_ROOT}>
@@ -540,7 +540,7 @@ endif()
 add_library(payload_manager_arrow_proto ${ARROW_PROTO_SRCS})
 add_library(payload_manager::arrow_proto ALIAS payload_manager_arrow_proto)
 add_dependencies(payload_manager_arrow_proto generate_protos)
-target_include_directories(payload_manager_arrow_proto
+target_include_directories(payload_manager_arrow_proto SYSTEM
         PUBLIC
         $<BUILD_INTERFACE:${GENERATED_DIR}>
         $<BUILD_INTERFACE:${PROTO_ROOT}>
@@ -552,7 +552,7 @@ add_library(payload_manager::config_proto ALIAS payload_manager_config_proto)
 
 add_dependencies(payload_manager_config_proto generate_protos)
 
-target_include_directories(payload_manager_config_proto
+target_include_directories(payload_manager_config_proto SYSTEM
         PUBLIC
         $<BUILD_INTERFACE:${GENERATED_DIR}>
         $<BUILD_INTERFACE:${PROTO_ROOT}>

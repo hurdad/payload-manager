@@ -62,6 +62,8 @@ option(PAYLOAD_MANAGER_ENABLE_JEMALLOC
        "Link the payload-manager binary against jemalloc"
        OFF)
 
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildChecks.cmake)
+
 if(PAYLOAD_MANAGER_ENABLE_JEMALLOC)
   find_library(PAYLOAD_MANAGER_JEMALLOC_LIBRARY NAMES jemalloc REQUIRED)
   message(STATUS "jemalloc: ${PAYLOAD_MANAGER_JEMALLOC_LIBRARY}")
@@ -283,6 +285,9 @@ else()
 endif()
 
 add_subdirectory(proto)
+
+# Our own code from here on; proto/ above is generated and is not held to it.
+add_compile_options(${PAYLOAD_MANAGER_WARNING_FLAGS})
 
 if(PAYLOAD_MANAGER_BUILD_SERVICE)
   add_subdirectory(internal/db)

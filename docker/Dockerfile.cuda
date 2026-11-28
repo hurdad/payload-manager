@@ -77,6 +77,7 @@ RUN ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/li
     && cmake --build /workspace/build \
     && ldd /workspace/build/bin/payload-manager | grep -q libjemalloc \
     && echo "jemalloc: linked" \
+    && ./src/scripts/check-hardening.sh /workspace/build/bin/payload-manager \
     && LD_LIBRARY_PATH=/usr/local/cuda/lib64/stubs:${LD_LIBRARY_PATH} \
        ctest --test-dir /workspace/build --output-on-failure -E payload_manager_integration_api -LE gpu
 

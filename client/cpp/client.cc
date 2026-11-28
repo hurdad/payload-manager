@@ -254,18 +254,6 @@ arrow::Result<std::shared_ptr<arrow::cuda::CudaBuffer>> OpenCudaIpcBuffer(const 
 // Object-tier client upload helpers
 // ---------------------------------------------------------------------------
 
-// Hex representation of a 16-byte binary UUID — used as map key.
-std::string UuidBytesToHex(std::string_view bytes) {
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string           hex;
-  hex.reserve(bytes.size() * 2);
-  for (unsigned char c : bytes) {
-    hex.push_back(kHex[c >> 4]);
-    hex.push_back(kHex[c & 0x0fu]);
-  }
-  return hex;
-}
-
 // Arrow MutableBuffer that owns its heap allocation via a std::vector<uint8_t>.
 // std::move on a vector transfers internal buffer ownership; the heap address
 // does not change, so the pointer stored in the Arrow base class remains valid.

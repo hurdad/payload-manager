@@ -74,12 +74,6 @@ PayloadArchiveMetadata ParseSidecar(const std::filesystem::path& path) {
   return meta;
 }
 
-PayloadID MakePayloadId(const std::string& hex_uuid) {
-  PayloadID id;
-  id.set_value(payload::util::ToString(payload::util::FromString(hex_uuid)));
-  return id;
-}
-
 // Minimal RAM-backed storage backend for use in PayloadManager fixture.
 class RamBackend final : public payload::storage::StorageBackend {
  public:

@@ -25,7 +25,8 @@ namespace payload::storage::common {
 
 namespace {
 
-std::unordered_map<std::string, std::string> ToStdMap(const google::protobuf::Map<std::string, std::string>& proto_map) {
+// Used only by the optional filesystems (GCS, Azure, HDFS) Arrow may be built without.
+[[maybe_unused]] std::unordered_map<std::string, std::string> ToStdMap(const google::protobuf::Map<std::string, std::string>& proto_map) {
   std::unordered_map<std::string, std::string> result;
   result.reserve(static_cast<size_t>(proto_map.size()));
   for (const auto& [key, value] : proto_map) {
@@ -55,7 +56,7 @@ arrow::Result<std::pair<std::shared_ptr<arrow::fs::FileSystem>, std::string>> Re
     const std::string& path, pb::arrow::storage::FileSystem filesystem, const pb::arrow::storage::FileSystemOptions& filesystem_options) {
   std::string resolved_path = path;
 
-  auto resolve_uri_path = [&resolved_path]() -> arrow::Status {
+  [[maybe_unused]] auto resolve_uri_path = [&resolved_path]() -> arrow::Status {
     ARROW_ASSIGN_OR_RAISE(auto fs, arrow::fs::FileSystemFromUri(resolved_path, &resolved_path));
     return arrow::Status::OK();
   };
