@@ -36,8 +36,9 @@ std::string PayloadIdToHex(const payload::manager::v1::PayloadID& id);
 } // namespace payload::util
 
 namespace std {
+// Specialising std::hash for a program-defined type is explicitly permitted.
 template <>
-struct hash<payload::util::UUID> {
+struct hash<payload::util::UUID> { // NOLINT(cert-dcl58-cpp)
   size_t operator()(const payload::util::UUID& id) const noexcept {
     size_t h = 0;
     for (uint8_t b : id) h ^= b + 0x9e3779b9 + (h << 6) + (h >> 2);

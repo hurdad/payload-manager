@@ -568,6 +568,7 @@ PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, 
       try {
         storage_it->second->Remove(desc.payload_id());
       } catch (...) {
+        // best-effort: the rethrow below reports the failure that matters
       }
     }
     throw;
@@ -1151,7 +1152,7 @@ void PayloadManager::HydrateCaches() {
     try {
       PopulateLocation(&descriptor);
     } catch (const std::exception&) {
-      // Ignore hydration failures for missing/evicted bytes; descriptor will be rebuilt on demand.
+      // best-effort: ignore hydration failures for missing/evicted bytes; the descriptor is rebuilt on demand.
     }
     new_snapshot_cache[record.id] = descriptor;
 

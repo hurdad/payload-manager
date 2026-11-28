@@ -10,8 +10,8 @@ namespace payload::db::postgres {
 
 class PgTransaction final : public db::Transaction {
  public:
-  explicit PgTransaction(std::shared_ptr<PgPool> pool);
-  ~PgTransaction();
+  explicit PgTransaction(const std::shared_ptr<PgPool>& pool);
+  ~PgTransaction() override;
 
   pqxx::work& Work() {
     return *tx_;

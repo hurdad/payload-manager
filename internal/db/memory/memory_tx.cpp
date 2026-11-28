@@ -7,7 +7,7 @@ namespace payload::db::memory {
 
 MemoryTransaction::MemoryTransaction(MemoryRepository& repo) : repo_(repo) {
   std::scoped_lock lock(repo_.mutex_);
-  working_      = repo_.committed_; // snapshot copy
+  working_      = repo_.committed_; // NOLINT(cppcoreguidelines-prefer-member-initializer): the snapshot must be taken under the lock
   events_base_  = working_.metadata_events.size();
   lineage_base_ = working_.lineage.size();
 }

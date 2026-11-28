@@ -1,9 +1,16 @@
 # clang-tidy configuration for payload-manager.
 #
-# Scope is deliberately narrow: this is a mature codebase adopting clang-tidy
-# after the fact, so the check list starts with families that find real defects
-# rather than style opinions. Widen it once the baseline is clean — adding a
-# check that fires thousands of times teaches everyone to ignore the report.
+# Families that find real defects rather than style opinions: bugprone,
+# clang-analyzer, performance, cert, concurrency, and the cppcoreguidelines and
+# misc checks about initialisation, slicing, forwarding and lifetimes. The tree
+# is clean against all of them, and WarningsAsErrors keeps it so.
+#
+# Left out on purpose:
+#   cppcoreguidelines-special-member-functions  ~30 classes that declare only a
+#     destructor; rule-of-five boilerplate, not a defect.
+#   performance-enum-size  shrinking enums' underlying type, a style choice.
+#   performance-inefficient-string-concatenation  every hit builds an error
+#     message just before a throw.
 #
 # Generated protobuf/gRPC sources are excluded via the CI invocation and
 # HeaderFilterRegex below, not here.
@@ -20,15 +27,45 @@ Checks: >
   readability-redundant-string-cstr,
   readability-container-size-empty,
   misc-unused-using-decls,
+  cert-*,
+  concurrency-*,
+  cppcoreguidelines-virtual-class-destructor,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-prefer-member-initializer,
+  cppcoreguidelines-pro-type-member-init,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-missing-std-forward,
+  cppcoreguidelines-rvalue-reference-param-not-moved,
+  cppcoreguidelines-no-suspend-with-lock,
+  cppcoreguidelines-interfaces-global-init,
+  misc-redundant-expression,
+  misc-misleading-identifier,
+  misc-misleading-bidirectional,
+  misc-definitions-in-headers,
+  misc-throw-by-value-catch-by-reference,
+  misc-uniqueptr-reset-release,
+  misc-unconventional-assign-operator,
+  misc-new-delete-overloads,
+  misc-static-assert,
+  misc-non-copyable-objects,
+  readability-misleading-indentation,
+  readability-suspicious-call-argument,
+  readability-delete-null-pointer,
+  readability-misplaced-array-index,
+  readability-redundant-smartptr-get,
+  readability-static-definition-in-anonymous-namespace,
+  readability-duplicate-include,
   -bugprone-easily-swappable-parameters,
   -bugprone-narrowing-conversions,
-  -performance-avoid-endl
+  -performance-avoid-endl,
+  -performance-enum-size,
+  -performance-inefficient-string-concatenation
 
 # Only diagnose our own headers; never generated stubs or system/third-party.
 HeaderFilterRegex: '^.*/(internal|client|cmd|api/payload)/.*\.(h|hpp)$'
 ExcludeHeaderFilterRegex: '.*\.pb\.h$|.*\.grpc\.pb\.h$'
 
-WarningsAsErrors: ''
+WarningsAsErrors: '*'
 
 FormatStyle: file
 
@@ -37,3 +74,10 @@ CheckOptions:
     value: assert
   - key: performance-unnecessary-value-param.AllowedTypes
     value: 'PayloadID;Tier'
+  # Only what glibc itself does not make thread-safe. strerror and getenv are
+  # safe there, and flagging them buried the calls that are not.
+  - key: concurrency-mt-unsafe.FunctionSet
+    value: glibc
+  # A catch block whose comment says why the error is dropped is deliberate.
+  - key: bugprone-empty-catch.IgnoreCatchWithKeywords
+    value: '@TODO;@FIXME;best-effort'

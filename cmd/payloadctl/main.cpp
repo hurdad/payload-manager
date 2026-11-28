@@ -69,14 +69,14 @@ static PayloadID MakeID(const std::string& s) {
   for (char c : s) {
     if (c == '-') continue;
     if (HexNibble(c) < 0) {
-      std::cerr << "invalid uuid: non-hex character in '" << s << "'\n";
-      std::exit(1);
+      // Thrown rather than std::exit: exit runs atexit handlers while gRPC's
+      // threads are still live. main reports it and returns 1 as before.
+      throw std::runtime_error("invalid uuid: non-hex character in '" + s + "'");
     }
     hex.push_back(c);
   }
   if (hex.size() != 32) {
-    std::cerr << "invalid uuid: expected 32 hex chars, got " << hex.size() << "\n";
-    std::exit(1);
+    throw std::runtime_error("invalid uuid: expected 32 hex chars, got " + std::to_string(hex.size()));
   }
 
   // Convert 32 hex chars to 16 raw bytes.
@@ -179,7 +179,8 @@ static std::optional<Tier> ParseTier(std::string value) {
   return std::nullopt;
 }
 
-int main(int argc, char** argv) {
+namespace {
+int Run(int argc, char** argv) {
   if (argc < 3) {
     Usage();
     return 1;
@@ -606,5 +607,19 @@ int main(int argc, char** argv) {
   }
 
   Usage();
+  return 1;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+  // Anything Run does not handle itself (a bad_alloc, a stray std::exception
+  // from a helper) is reported, not left to std::terminate.
+  try {
+    return Run(argc, argv);
+  } catch (const std::exception& e) {
+    std::cerr << "payloadctl: " << e.what() << "\n";
+  } catch (...) {
+    std::cerr << "payloadctl: unknown error\n";
+  }
   return 1;
 }

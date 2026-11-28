@@ -21,6 +21,7 @@ TieringManager::~TieringManager() {
   try {
     Stop();
   } catch (...) {
+    // best-effort: a destructor must not throw
   }
 }
 

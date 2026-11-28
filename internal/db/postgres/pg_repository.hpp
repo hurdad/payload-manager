@@ -16,13 +16,13 @@ class PgRepository final : public db::Repository {
   Result                              InsertPayload(Transaction&, const model::PayloadRecord&) override;
   std::optional<model::PayloadRecord> GetPayload(Transaction&, const payload::util::UUID&) override;
   std::vector<model::PayloadRecord>   ListPayloads(Transaction&, const PayloadListQuery& query = {}) override;
-  int32_t CountPayloads(Transaction&, const PayloadListQuery& query = {}) override;
+  int32_t                             CountPayloads(Transaction&, const PayloadListQuery& query = {}) override;
   Result SetPayloadLabels(Transaction&, const payload::util::UUID& id, const std::map<std::string, std::string>& labels) override;
-  Result  UpdatePayload(Transaction&, const model::PayloadRecord&) override;
-  Result  DeletePayload(Transaction&, const payload::util::UUID&) override;
+  Result UpdatePayload(Transaction&, const model::PayloadRecord&) override;
+  Result DeletePayload(Transaction&, const payload::util::UUID&) override;
   std::vector<model::PayloadRecord> ListExpiredPayloads(Transaction&, uint64_t now_ms) override;
 
-  Result                               LockPayload(Transaction&, const std::string& id) override;
+  Result LockPayload(Transaction&, const std::string& id) override;
 
   Result                               UpsertMetadata(Transaction&, const model::MetadataRecord&) override;
   std::optional<model::MetadataRecord> GetMetadata(Transaction&, const std::string&) override;

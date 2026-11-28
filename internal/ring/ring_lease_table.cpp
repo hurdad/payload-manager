@@ -12,7 +12,8 @@ size_t LeaseIdHash::operator()(const LeaseId& id) const noexcept {
   // 16 bytes folded into a size_t via xor of two 64-bit halves —
   // cheap, good enough mixing for random UUIDs (which already have
   // ~uniform distribution).
-  uint64_t a, b;
+  uint64_t a = 0;
+  uint64_t b = 0;
   std::memcpy(&a, id.data(), sizeof(a));
   std::memcpy(&b, id.data() + 8, sizeof(b));
   return static_cast<size_t>(a ^ b);
@@ -46,7 +47,7 @@ LeaseId RingLeaseTable::NewLeaseId_() {
   return id;
 }
 
-LeaseId RingLeaseTable::Insert(std::string ring_id, uint32_t slot_idx, uint64_t generation) {
+LeaseId RingLeaseTable::Insert(const std::string& ring_id, uint32_t slot_idx, uint64_t generation) {
   std::lock_guard<std::mutex> lk(mu_);
   // 2^128 RNG space — collision is astronomically unlikely, but
   // re-roll defensively. Bounds the loop at a few attempts.

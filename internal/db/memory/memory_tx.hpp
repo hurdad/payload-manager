@@ -19,7 +19,7 @@ namespace payload::db::memory {
 class MemoryTransaction final : public db::Transaction {
  public:
   explicit MemoryTransaction(MemoryRepository& repo);
-  ~MemoryTransaction();
+  ~MemoryTransaction() override;
 
   void Commit() override;
   void Rollback() override;

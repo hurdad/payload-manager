@@ -57,7 +57,7 @@ class RingLeaseTable {
 
   // Mint a new lease_id and record (ring_id, slot_idx, generation)
   // against it. Caller has already bumped the slot's refcount.
-  LeaseId Insert(std::string ring_id, uint32_t slot_idx, uint64_t generation);
+  LeaseId Insert(const std::string& ring_id, uint32_t slot_idx, uint64_t generation);
 
   // Look up + remove. Returns nullopt if the lease_id is unknown
   // (already released, or never existed). ReleaseRingSlot is

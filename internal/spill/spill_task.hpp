@@ -14,7 +14,7 @@ namespace payload::spill {
 struct SpillTask {
   payload::manager::v1::PayloadID id;
 
-  payload::manager::v1::Tier target_tier;
+  payload::manager::v1::Tier target_tier = payload::manager::v1::TIER_UNSPECIFIED;
 
   bool fsync           = false;
   bool wait_for_leases = false;

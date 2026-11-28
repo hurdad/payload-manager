@@ -2,7 +2,7 @@
 
 namespace payload::db::postgres {
 
-PgTransaction::PgTransaction(std::shared_ptr<PgPool> pool) {
+PgTransaction::PgTransaction(const std::shared_ptr<PgPool>& pool) {
   conn_ = pool->Acquire();
   tx_   = std::make_unique<pqxx::work>(*conn_);
 }
@@ -12,6 +12,7 @@ PgTransaction::~PgTransaction() {
     try {
       tx_->abort();
     } catch (...) {
+      // best-effort: a destructor must not throw, and the connection is dropped either way
     }
   }
 }

@@ -366,6 +366,7 @@ void BestEffortDeleteObject(const std::string& upload_uri, const std::shared_ptr
     }
     if (effective_fs) (void)effective_fs->DeleteFile(path);
   } catch (...) {
+    // best-effort: cleanup of a failed upload must not mask the upload's own error
   }
 }
 

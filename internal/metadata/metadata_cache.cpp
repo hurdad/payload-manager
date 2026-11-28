@@ -70,7 +70,7 @@ std::optional<PayloadMetadata> MetadataCache::Get(const PayloadID& id) const {
   auto       it  = cache_.find(key);
   if (it == cache_.end()) return std::nullopt;
 
-  const auto metadata = it->second;
+  auto metadata = it->second;
   TouchLocked(key);
   return metadata;
 }

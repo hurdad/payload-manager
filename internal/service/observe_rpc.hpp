@@ -3,6 +3,7 @@
 #include <chrono>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "internal/observability/logging.hpp"
 #include "internal/observability/spans.hpp"
@@ -24,13 +25,13 @@ auto ObserveRpc(std::string_view route, const payload::manager::v1::PayloadID* p
   const auto started_at = std::chrono::steady_clock::now();
   try {
     if constexpr (std::is_void_v<std::invoke_result_t<Fn>>) {
-      fn();
+      std::forward<Fn>(fn)();
       payload::observability::Metrics::Instance().RecordRequest(route, true);
       payload::observability::Metrics::Instance().ObserveRequestLatencyMs(
           route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started_at).count());
       return;
     } else {
-      auto result = fn();
+      auto result = std::forward<Fn>(fn)();
       payload::observability::Metrics::Instance().RecordRequest(route, true);
       payload::observability::Metrics::Instance().ObserveRequestLatencyMs(
           route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started_at).count());
@@ -62,13 +63,13 @@ auto ObserveRpc(std::string_view route, const payload::manager::v1::StreamID* st
   const auto started_at = std::chrono::steady_clock::now();
   try {
     if constexpr (std::is_void_v<std::invoke_result_t<Fn>>) {
-      fn();
+      std::forward<Fn>(fn)();
       payload::observability::Metrics::Instance().RecordRequest(route, true);
       payload::observability::Metrics::Instance().ObserveRequestLatencyMs(
           route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started_at).count());
       return;
     } else {
-      auto result = fn();
+      auto result = std::forward<Fn>(fn)();
       payload::observability::Metrics::Instance().RecordRequest(route, true);
       payload::observability::Metrics::Instance().ObserveRequestLatencyMs(
           route, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started_at).count());

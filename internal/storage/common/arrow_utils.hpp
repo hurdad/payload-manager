@@ -31,7 +31,7 @@ inline void Unwrap(const arrow::Status& status) {
 /*
   Read entire file into buffer
 */
-inline std::shared_ptr<arrow::Buffer> ReadAll(std::shared_ptr<arrow::io::RandomAccessFile> file) {
+inline std::shared_ptr<arrow::Buffer> ReadAll(const std::shared_ptr<arrow::io::RandomAccessFile>& file) {
   auto size = Unwrap(file->GetSize());
   return Unwrap(file->Read(size));
 }

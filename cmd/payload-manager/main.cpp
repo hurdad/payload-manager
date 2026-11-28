@@ -16,7 +16,6 @@
 #include "internal/runtime/server.hpp"
 #include "internal/storage/storage_factory.hpp"
 
-using payload::factory::Build;
 using payload::runtime::Server;
 
 static volatile std::sig_atomic_t g_running = 1;
@@ -29,9 +28,9 @@ static void HandleSigsegv(int /*sig*/) {
   void*  buf[64];
   int    n   = backtrace(buf, 64);
   char** sym = backtrace_symbols(buf, n);
-  fprintf(stderr, "\n[SIGSEGV] backtrace (%d frames):\n", n);
-  for (int i = 0; i < n; ++i) fprintf(stderr, "  %s\n", sym ? sym[i] : "??");
-  fflush(stderr);
+  (void)fprintf(stderr, "\n[SIGSEGV] backtrace (%d frames):\n", n);
+  for (int i = 0; i < n; ++i) (void)fprintf(stderr, "  %s\n", sym ? sym[i] : "??");
+  (void)fflush(stderr);
   _exit(139);
 }
 
@@ -121,9 +120,9 @@ int main(int argc, char** argv) {
     Server server(bind_addresses, std::move(credentials), std::move(app.grpc_services));
 
     // Register signal handlers before starting server to avoid race window.
-    std::signal(SIGINT, HandleSignal);
-    std::signal(SIGTERM, HandleSignal);
-    std::signal(SIGSEGV, HandleSigsegv);
+    (void)std::signal(SIGINT, HandleSignal);
+    (void)std::signal(SIGTERM, HandleSignal);
+    (void)std::signal(SIGSEGV, HandleSigsegv);
 
     {
       payload::runtime::SocketUmaskGuard umask_guard(socket_permissions);
