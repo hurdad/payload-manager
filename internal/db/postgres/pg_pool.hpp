@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <memory>
@@ -20,8 +21,14 @@ namespace payload::db::postgres {
   - Each transaction gets its own connection; libpqxx connections are NOT
     thread-safe, so they are never shared while checked out.
   - Connections are reused. Acquire() takes one off the idle list, opens a new
-    one only while under max_connections, and otherwise waits on a condition
-    variable until another transaction returns one. Release() puts it back.
+    one only while under max_connections, and otherwise waits, up to
+    acquire_timeout, for another transaction to return one. Past the timeout
+    it throws payload::util::Unavailable rather than waiting forever: a
+    request stuck here holds whatever locks its caller took.
+  - A connection that is no longer open is never reused. libpqxx 7 does not
+    reconnect, so after a Postgres restart every pooled connection is dead;
+    Release() closes those instead of returning them, and DiscardIdle() lets
+    a transaction that found one dead throw the rest away too.
   - Prepared statements are installed once per connection, when it is opened,
     and live for as long as the connection does.
 
@@ -48,21 +55,39 @@ namespace payload::db::postgres {
 
 class PgPool : public std::enable_shared_from_this<PgPool> {
  public:
-  explicit PgPool(std::string conninfo, std::size_t max_connections = 16);
+  static constexpr std::size_t               kDefaultMaxConnections = 16;
+  static constexpr std::chrono::milliseconds kDefaultAcquireTimeout{10'000};
+
+  // max_connections 0 means kDefaultMaxConnections, acquire_timeout 0 means
+  // kDefaultAcquireTimeout: both are what an unset config field reads as.
+  explicit PgPool(std::string conninfo, std::size_t max_connections = kDefaultMaxConnections,
+                  std::chrono::milliseconds acquire_timeout = kDefaultAcquireTimeout);
 
   // Take a ready-to-use connection from the pool, opening one if the pool is
-  // below max_connections and blocking if it is not.
+  // below max_connections and waiting up to acquire_timeout if it is not.
   std::shared_ptr<pqxx::connection> Acquire();
+
+  // Close every idle connection. Called when one turned out to be dead, which
+  // after a server restart means they all are.
+  void DiscardIdle();
+
+  struct Stats {
+    std::size_t idle   = 0;
+    std::size_t in_use = 0;
+    std::size_t max    = 0;
+  };
+  Stats GetStats() const;
 
  private:
   static void                       PrepareStatements(pqxx::connection& conn);
   std::shared_ptr<pqxx::connection> Wrap(pqxx::connection* conn);
   void                              Release(pqxx::connection* conn);
 
-  std::string conninfo_;
-  std::size_t max_connections_;
+  std::string               conninfo_;
+  std::size_t               max_connections_;
+  std::chrono::milliseconds acquire_timeout_;
 
-  std::mutex                                     mutex_;
+  mutable std::mutex                             mutex_;
   std::condition_variable                        cv_;
   std::vector<std::unique_ptr<pqxx::connection>> idle_;
   std::size_t                                    live_connections_ = 0;

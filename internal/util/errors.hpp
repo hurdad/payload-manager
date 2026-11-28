@@ -47,4 +47,12 @@ class InvalidArgument : public std::runtime_error {
   }
 };
 
+// A dependency the request needs is not available right now, such as the
+// database when every pooled connection is in use. Retryable.
+class Unavailable : public std::runtime_error {
+ public:
+  explicit Unavailable(const std::string& msg) : std::runtime_error(msg) {
+  }
+};
+
 } // namespace payload::util

@@ -332,7 +332,7 @@ Result PgRepository::CreateStream(Transaction& t, model::StreamRecord& r) {
         "INSERT INTO streams(namespace,name,retention_max_entries,retention_max_age_sec,created_at) "
         "VALUES($1,$2,NULLIF($3::bigint,0),NULLIF($4::bigint,0),"
         "CASE WHEN $5::bigint=0 THEN now() ELSE to_timestamp($5::bigint / 1000.0) END) "
-        "RETURNING stream_id, EXTRACT(EPOCH FROM created_at)::bigint * 1000;",
+        "RETURNING stream_id, floor(EXTRACT(EPOCH FROM created_at) * 1000)::bigint;",
         pqxx::params{r.stream_namespace, r.name, r.retention_max_entries, r.retention_max_age_sec, r.created_at_ms});
     r.stream_id     = res[0][0].as<uint64_t>();
     r.created_at_ms = res[0][1].as<uint64_t>();
@@ -346,7 +346,7 @@ std::optional<model::StreamRecord> PgRepository::GetStreamByName(Transaction& t,
   try {
     auto res = TX(t).Work().exec(
         "SELECT stream_id, namespace, name, COALESCE(retention_max_entries,0), "
-        "COALESCE(retention_max_age_sec,0), EXTRACT(EPOCH FROM created_at)::bigint * 1000 "
+        "COALESCE(retention_max_age_sec,0), floor(EXTRACT(EPOCH FROM created_at) * 1000)::bigint "
         "FROM streams WHERE namespace=$1 AND name=$2;",
         pqxx::params{stream_namespace, name});
     if (res.empty()) {
@@ -370,7 +370,7 @@ std::optional<model::StreamRecord> PgRepository::GetStreamById(Transaction& t, u
   try {
     auto res = TX(t).Work().exec(
         "SELECT stream_id, namespace, name, COALESCE(retention_max_entries,0), "
-        "COALESCE(retention_max_age_sec,0), EXTRACT(EPOCH FROM created_at)::bigint * 1000 "
+        "COALESCE(retention_max_age_sec,0), floor(EXTRACT(EPOCH FROM created_at) * 1000)::bigint "
         "FROM streams WHERE stream_id=$1;",
         pqxx::params{stream_id});
     if (res.empty()) {
@@ -423,7 +423,7 @@ Result PgRepository::AppendStreamEntries(Transaction& t, uint64_t stream_id, std
           "CASE WHEN $4::bigint=0 THEN NULL ELSE to_timestamp($4::bigint / 1000.0) END,"
           "CASE WHEN $5::bigint=0 THEN now() ELSE to_timestamp($5::bigint / 1000.0) END,"
           "NULLIF($6::bigint,0),CASE WHEN $7='' THEN NULL ELSE $7::jsonb END) "
-          "RETURNING EXTRACT(EPOCH FROM append_time)::bigint * 1000;",
+          "RETURNING floor(EXTRACT(EPOCH FROM append_time) * 1000)::bigint;",
           pqxx::params{e.stream_id, e.offset, e.payload_uuid, e.event_time_ms, e.append_time_ms, e.duration_ns, e.tags});
       e.append_time_ms = insert_res[0][0].as<uint64_t>();
     }
@@ -440,8 +440,8 @@ std::vector<model::StreamEntryRecord> PgRepository::ReadStreamEntries(Transactio
 
   std::string sql =
       "SELECT stream_id,\"offset\",payload_uuid::text,"
-      "COALESCE(EXTRACT(EPOCH FROM event_time)::bigint * 1000,0),"
-      "EXTRACT(EPOCH FROM append_time)::bigint * 1000,"
+      "COALESCE(floor(EXTRACT(EPOCH FROM event_time) * 1000)::bigint,0),"
+      "floor(EXTRACT(EPOCH FROM append_time) * 1000)::bigint,"
       "COALESCE(duration_ns,0),COALESCE(tags::text,'') "
       "FROM stream_entries WHERE stream_id=$1 AND \"offset\">=$2";
   if (min_append_time_ms.has_value()) {
@@ -497,8 +497,8 @@ std::vector<model::StreamEntryRecord> PgRepository::ReadStreamEntriesRange(Trans
 
   auto res = TX(t).Work().exec(
       "SELECT stream_id,\"offset\",payload_uuid::text,"
-      "COALESCE(EXTRACT(EPOCH FROM event_time)::bigint * 1000,0),"
-      "EXTRACT(EPOCH FROM append_time)::bigint * 1000,"
+      "COALESCE(floor(EXTRACT(EPOCH FROM event_time) * 1000)::bigint,0),"
+      "floor(EXTRACT(EPOCH FROM append_time) * 1000)::bigint,"
       "COALESCE(duration_ns,0),COALESCE(tags::text,'') "
       "FROM stream_entries WHERE stream_id=$1 AND \"offset\">=$2 AND \"offset\"<=$3 "
       "ORDER BY \"offset\" ASC;",
@@ -567,7 +567,7 @@ Result PgRepository::CommitConsumerOffset(Transaction& t, const model::StreamCon
 std::optional<model::StreamConsumerOffsetRecord> PgRepository::GetConsumerOffset(Transaction& t, uint64_t stream_id,
                                                                                  const std::string& consumer_group) {
   auto res = TX(t).Work().exec(
-      "SELECT stream_id,consumer_group,\"offset\",EXTRACT(EPOCH FROM updated_at)::bigint * 1000 "
+      "SELECT stream_id,consumer_group,\"offset\",floor(EXTRACT(EPOCH FROM updated_at) * 1000)::bigint "
       "FROM stream_consumer_offsets WHERE stream_id=$1 AND consumer_group=$2;",
       pqxx::params{stream_id, consumer_group});
   if (res.empty()) {

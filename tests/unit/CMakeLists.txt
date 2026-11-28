@@ -26,9 +26,10 @@ payload_manager_add_unit_test(payload_manager_unit_auth_processor auth_processor
 payload_manager_add_unit_test(payload_manager_unit_factory factory_test.cpp "factory;shm;parity")
 if(PAYLOAD_MANAGER_ENABLE_POSTGRES)
   payload_manager_add_unit_test(payload_manager_unit_pg_repository_errors pg_repository_errors_test.cpp "db;postgres;parity")
-  # Both bootstrap the schema on the shared test database; two first-time
+  payload_manager_add_unit_test(payload_manager_unit_pg_pool pg_pool_test.cpp "db;postgres;parity")
+  # All three bootstrap the schema on the shared test database; two first-time
   # bootstraps at once can collide on Postgres' catalog, so never in parallel.
-  set_tests_properties(payload_manager_unit_factory payload_manager_unit_pg_repository_errors PROPERTIES RESOURCE_LOCK postgres)
+  set_tests_properties(payload_manager_unit_factory payload_manager_unit_pg_repository_errors payload_manager_unit_pg_pool PROPERTIES RESOURCE_LOCK postgres)
 endif()
 # Reads the service protos to check every RPC has a scope.
 target_compile_definitions(payload_manager_unit_auth_processor PRIVATE PAYLOAD_MANAGER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

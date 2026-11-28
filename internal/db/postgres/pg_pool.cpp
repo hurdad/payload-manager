@@ -1,41 +1,71 @@
 #include "pg_pool.hpp"
 
+#include <string>
+
+#include "internal/util/errors.hpp"
+
 namespace payload::db::postgres {
 
-PgPool::PgPool(std::string conninfo, std::size_t max_connections)
-    : conninfo_(std::move(conninfo)), max_connections_(max_connections == 0 ? 1 : max_connections) {
+PgPool::PgPool(std::string conninfo, std::size_t max_connections, std::chrono::milliseconds acquire_timeout)
+    : conninfo_(std::move(conninfo)),
+      max_connections_(max_connections == 0 ? kDefaultMaxConnections : max_connections),
+      acquire_timeout_(acquire_timeout.count() <= 0 ? kDefaultAcquireTimeout : acquire_timeout) {
 }
 
 std::shared_ptr<pqxx::connection> PgPool::Acquire() {
+  const auto       deadline = std::chrono::steady_clock::now() + acquire_timeout_;
+  std::unique_lock lock(mutex_);
   for (;;) {
-    {
-      std::unique_lock lock(mutex_);
-
-      if (!idle_.empty()) {
-        auto conn = std::move(idle_.back());
-        idle_.pop_back();
+    while (!idle_.empty()) {
+      auto conn = std::move(idle_.back());
+      idle_.pop_back();
+      if (conn->is_open()) {
         return Wrap(conn.release());
       }
+      // Closed while idle (the server went away, or this was discarded by a
+      // transaction that found its own connection dead). Free the slot.
+      --live_connections_;
+    }
 
-      if (live_connections_ < max_connections_) {
-        ++live_connections_;
-        lock.unlock();
+    if (live_connections_ < max_connections_) {
+      ++live_connections_;
+      lock.unlock();
 
-        try {
-          auto conn = std::make_unique<pqxx::connection>(conninfo_);
-          PrepareStatements(*conn);
-          return Wrap(conn.release());
-        } catch (...) {
-          std::lock_guard rollback_lock(mutex_);
-          --live_connections_;
-          cv_.notify_one();
-          throw;
-        }
+      try {
+        auto conn = std::make_unique<pqxx::connection>(conninfo_);
+        PrepareStatements(*conn);
+        return Wrap(conn.release());
+      } catch (...) {
+        std::lock_guard rollback_lock(mutex_);
+        --live_connections_;
+        cv_.notify_one();
+        throw;
       }
+    }
 
-      cv_.wait(lock, [this] { return !idle_.empty() || live_connections_ < max_connections_; });
+    // Bounded. Every caller waiting here may be holding a payload lock, and a
+    // wait with no end turned a saturated pool into a process-wide hang.
+    if (!cv_.wait_until(lock, deadline, [this] { return !idle_.empty() || live_connections_ < max_connections_; })) {
+      throw payload::util::Unavailable("database: all " + std::to_string(max_connections_) + " pooled connections stayed in use for " +
+                                       std::to_string(acquire_timeout_.count()) + " ms; retry, or raise database.postgres.max_connections");
     }
   }
+}
+
+void PgPool::DiscardIdle() {
+  std::vector<std::unique_ptr<pqxx::connection>> dropped;
+  {
+    std::lock_guard lock(mutex_);
+    live_connections_ -= idle_.size();
+    dropped.swap(idle_);
+  }
+  cv_.notify_all();
+  // Closed outside the lock: closing a dead socket can block briefly.
+}
+
+PgPool::Stats PgPool::GetStats() const {
+  std::lock_guard lock(mutex_);
+  return Stats{.idle = idle_.size(), .in_use = live_connections_ - idle_.size(), .max = max_connections_};
 }
 
 void PgPool::PrepareStatements(pqxx::connection& conn) {
@@ -74,9 +104,17 @@ std::shared_ptr<pqxx::connection> PgPool::Wrap(pqxx::connection* conn) {
 }
 
 void PgPool::Release(pqxx::connection* conn) {
+  std::unique_ptr<pqxx::connection> owned(conn);
   {
     std::lock_guard lock(mutex_);
-    idle_.emplace_back(conn);
+    if (owned->is_open()) {
+      idle_.push_back(std::move(owned));
+    } else {
+      // Broken mid-transaction. Reusing it would fail every later request
+      // that drew it, which is how one Postgres restart used to need a
+      // payload-manager restart to clear.
+      --live_connections_;
+    }
   }
   cv_.notify_one();
 }

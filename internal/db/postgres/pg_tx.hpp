@@ -13,9 +13,9 @@ class PgTransaction final : public db::Transaction {
   explicit PgTransaction(const std::shared_ptr<PgPool>& pool);
   ~PgTransaction() override;
 
-  pqxx::work& Work() {
-    return *tx_;
-  }
+  // Throws std::logic_error once the transaction has been committed or
+  // rolled back: by then its connection is back in the pool.
+  pqxx::work& Work();
 
   void Commit() override;
   void Rollback() override;
@@ -24,6 +24,8 @@ class PgTransaction final : public db::Transaction {
   }
 
  private:
+  void Finish();
+
   std::shared_ptr<pqxx::connection> conn_;
   std::unique_ptr<pqxx::work>       tx_;
   bool                              committed_ = false;

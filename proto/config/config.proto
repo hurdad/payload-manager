@@ -149,7 +149,11 @@ message AuthConfig {
 
 message PostgresConfig {
   string connection_uri = 1;
+  // Pooled connections. 0 (unset) means 16.
   uint32 max_connections = 2;
+  // How long a request waits for a pooled connection before it fails with
+  // UNAVAILABLE. 0 (unset) means 10000.
+  uint32 acquire_timeout_ms = 3;
 }
 
 // In-process catalog. A complete Repository implementation, held to the same

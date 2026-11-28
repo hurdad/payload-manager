@@ -122,9 +122,9 @@ std::shared_ptr<db::Repository> BuildRepository(const payload::runtime::config::
           "Only one payload-manager instance may run per database.");
     }
 
-    auto pool = std::make_shared<db::postgres::PgPool>(database.postgres().connection_uri(), database.postgres().max_connections());
-    PAYLOAD_LOG_INFO("using the postgres catalog",
-                     {payload::observability::IntField("max_connections", static_cast<int64_t>(database.postgres().max_connections()))});
+    auto pool = std::make_shared<db::postgres::PgPool>(database.postgres().connection_uri(), database.postgres().max_connections(),
+                                                       std::chrono::milliseconds(database.postgres().acquire_timeout_ms()));
+    PAYLOAD_LOG_INFO("using the postgres catalog", {payload::observability::IntField("max_connections", static_cast<int64_t>(pool->GetStats().max))});
     return std::make_shared<db::postgres::PgRepository>(std::move(pool));
 #else
     throw std::runtime_error("postgres backend requested but not enabled at build time");

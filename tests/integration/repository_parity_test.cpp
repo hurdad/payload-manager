@@ -256,8 +256,8 @@ void VerifyStreamReadWrite(Repository& repo, const std::string& stream_namespace
                                       .duration_ns    = 10,
                                       .tags           = R"({"kind":"seed"})"});
   entries.push_back(StreamEntryRecord{.payload_uuid   = payload::util::ToString(payload::util::GenerateUUID()),
-                                      .event_time_ms  = 1500,
-                                      .append_time_ms = 2500,
+                                      .event_time_ms  = 1750,
+                                      .append_time_ms = 2250,
                                       .duration_ns    = 12,
                                       .tags           = R"({"kind":"seed"})"});
   entries.push_back(StreamEntryRecord{.payload_uuid   = payload::util::ToString(payload::util::GenerateUUID()),
@@ -284,6 +284,12 @@ void VerifyStreamReadWrite(Repository& repo, const std::string& stream_namespace
 
     auto full_read = repo.ReadStreamEntries(*tx, stream.stream_id, 0, std::nullopt, std::nullopt);
     assert(full_read.size() == 3);
+    // Millisecond values survive the round trip. Postgres used to cast the
+    // epoch to bigint before scaling, rounding to the nearest second: 1750
+    // came back as 2000 and 2250 as 2000.
+    assert(full_read[1].event_time_ms == 1750);
+    assert(full_read[1].append_time_ms == 2250);
+    assert(full_read[2].append_time_ms == 3500);
 
     auto limited_read = repo.ReadStreamEntries(*tx, stream.stream_id, 1, 1, std::nullopt);
     assert(limited_read.size() == 1);
