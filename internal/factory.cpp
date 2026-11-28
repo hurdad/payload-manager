@@ -215,8 +215,12 @@ Application Build(const payload::runtime::config::RuntimeConfig& config) {
 
       if (ram_store != nullptr) {
         const auto removed = ram_store->PurgeOrphans(known);
+        // WARN, not INFO: the shipped configs log at warn, where an INFO line
+        // never appeared, and segments only exist to reclaim when the previous
+        // process ended without deleting them (a crash, or a stop with the
+        // in-memory catalog, whose payloads do not survive it).
         if (removed > 0) {
-          PAYLOAD_LOG_INFO("reclaimed orphaned shm segments",
+          PAYLOAD_LOG_WARN("startup: reclaimed RAM segments the catalog does not reference, left by the previous process",
                            {payload::observability::IntField("removed", static_cast<int64_t>(removed)),
                             payload::observability::IntField("known_payloads", static_cast<int64_t>(known.size()))});
         }
