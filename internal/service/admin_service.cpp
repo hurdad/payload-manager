@@ -1,12 +1,9 @@
 #include "admin_service.hpp"
 
-#include <chrono>
-
 #include "internal/core/payload_manager.hpp"
 #include "internal/db/api/repository.hpp"
-#include "internal/observability/logging.hpp"
-#include "internal/observability/spans.hpp"
 #include "internal/ring/ring_tier_manager.hpp"
+#include "internal/service/observe_rpc.hpp"
 #include "payload/manager/v1.hpp"
 
 namespace payload::service {
@@ -17,10 +14,7 @@ AdminService::AdminService(ServiceContext ctx) : ctx_(std::move(ctx)) {
 }
 
 StatsResponse AdminService::Stats(const StatsRequest&) {
-  payload::observability::SpanScope span("AdminService.Stats");
-  const auto                        started_at = std::chrono::steady_clock::now();
-
-  try {
+  return ObserveRpc("AdminService.Stats", static_cast<const PayloadID*>(nullptr), [&] {
     StatsResponse resp;
     auto          tx      = ctx_.repository->Begin();
     const auto    records = ctx_.repository->ListPayloads(*tx);
@@ -83,19 +77,8 @@ StatsResponse AdminService::Stats(const StatsRequest&) {
       }
     }
 
-    payload::observability::Metrics::Instance().RecordRequest("AdminService.Stats", true);
-    payload::observability::Metrics::Instance().ObserveRequestLatencyMs(
-        "AdminService.Stats", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started_at).count());
     return resp;
-  } catch (const std::exception& ex) {
-    span.RecordException(ex.what());
-    PAYLOAD_LOG_ERROR("RPC failed",
-                      {payload::observability::StringField("route", "AdminService.Stats"), payload::observability::StringField("error", ex.what())});
-    payload::observability::Metrics::Instance().RecordRequest("AdminService.Stats", false);
-    payload::observability::Metrics::Instance().ObserveRequestLatencyMs(
-        "AdminService.Stats", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started_at).count());
-    throw;
-  }
+  });
 }
 
 } // namespace payload::service

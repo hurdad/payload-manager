@@ -62,7 +62,7 @@ bool ResolveTraceContextEnabled(const payload::runtime::config::RuntimeConfig& c
 
 bool g_include_trace_context{false};
 
-std::string SerializeFields(std::initializer_list<LogField> fields) {
+std::string SerializeFields(std::span<const LogField> fields) {
   std::ostringstream out;
   bool               first = true;
   for (const auto& field : fields) {
@@ -147,7 +147,7 @@ void ShutdownLogging() {
   spdlog::shutdown();
 }
 
-void Log(spdlog::level::level_enum level, std::string_view message, std::initializer_list<LogField> fields) {
+void Log(spdlog::level::level_enum level, std::string_view message, std::span<const LogField> fields) {
   auto serialized_fields = SerializeFields(fields);
   auto trace_fields      = TraceContextFields();
 

@@ -1,35 +1,14 @@
 #include "grpc_error.hpp"
 
-#include "internal/util/errors.hpp"
+#include "internal/util/error_class.hpp"
 
 namespace payload::grpc {
 
+// The exception-to-status table lives in util::Classify, which request
+// metrics and logging read too, so a status code on the wire and the
+// rpc.grpc.status_code label on its metric cannot disagree.
 ::grpc::Status ToStatus(const std::exception& e) {
-  using namespace payload::util;
-
-  if (dynamic_cast<const NotFound*>(&e)) {
-    return {::grpc::StatusCode::NOT_FOUND, e.what()};
-  }
-  if (dynamic_cast<const AlreadyExists*>(&e)) {
-    return {::grpc::StatusCode::ALREADY_EXISTS, e.what()};
-  }
-  if (dynamic_cast<const InvalidState*>(&e)) {
-    return {::grpc::StatusCode::FAILED_PRECONDITION, e.what()};
-  }
-  if (dynamic_cast<const LeaseConflict*>(&e)) {
-    return {::grpc::StatusCode::ABORTED, e.what()};
-  }
-  if (dynamic_cast<const ResourceExhausted*>(&e)) {
-    return {::grpc::StatusCode::RESOURCE_EXHAUSTED, e.what()};
-  }
-  if (dynamic_cast<const InvalidArgument*>(&e)) {
-    return {::grpc::StatusCode::INVALID_ARGUMENT, e.what()};
-  }
-  if (dynamic_cast<const Unavailable*>(&e)) {
-    return {::grpc::StatusCode::UNAVAILABLE, e.what()};
-  }
-
-  return {::grpc::StatusCode::INTERNAL, e.what()};
+  return {static_cast<::grpc::StatusCode>(payload::util::Classify(e).code), e.what()};
 }
 
 } // namespace payload::grpc

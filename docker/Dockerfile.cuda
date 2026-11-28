@@ -62,10 +62,13 @@ RUN rm -f /etc/apt/sources.list.d/cuda*.list \
 
 COPY . ./src
 
+# Reported as service.version "<version>+<sha>"; CI passes the commit.
+ARG GIT_SHA=""
 # libcuda.so.1 stub is required at link time when building against the CUDA
 # devel image; the real libcuda.so.1 is provided by the driver at runtime.
 RUN ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1 \
     && cmake -S ./src -B /workspace/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DPAYLOAD_MANAGER_GIT_SHA=${GIT_SHA} \
         -DPAYLOAD_MANAGER_ENABLE_JEMALLOC=ON \
         -DPAYLOAD_MANAGER_ENABLE_OTEL=ON \
         -DPAYLOAD_MANAGER_ENABLE_ARROW_CUDA=ON \

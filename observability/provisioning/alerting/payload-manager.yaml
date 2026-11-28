@@ -1,0 +1,126 @@
+# Alert rules for the conditions docs/METRICS.md says to alert on. Grafana
+# loads them from this directory at startup (it is mounted as
+# /etc/grafana/provisioning), into the "Payload Manager" folder. Contact points
+# and notification policies are left to the deployment.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: payload-manager
+    folder: Payload Manager
+    interval: 1m
+    rules:
+      - uid: pm-ring-no-slots
+        title: Ring has no free slots
+        condition: C
+        for: 1m
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model: {refId: A, instant: true, expr: 'min by (ring_id, host_name) (payload_ring_slots_available)'}
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: lt, params: [1]}}]}
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: 'Ring {{ $labels.ring_id }} has had no free slot for a minute'
+          description: Every AcquireRingSlot fails with RESOURCE_EXHAUSTED and the producer drops each capture. Consumers are holding leases too long, or the ring is too small.
+
+      - uid: pm-ring-reclaimed
+        title: Ring producer died mid-capture
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model: {refId: A, instant: true, expr: 'sum by (ring_id, host_name) (increase(payload_ring_slots_reclaimed_total[5m]))'}
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [0]}}]}
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: 'Ring {{ $labels.ring_id }} reclaimed a slot a producer never committed'
+          description: A producer died mid-capture, or slot_write_timeout_ms is below its honest worst case.
+
+      - uid: pm-storage-orphaned
+        title: Payload bytes orphaned on a tier
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 1800, to: 0}
+            datasourceUid: prometheus
+            model: {refId: A, instant: true, expr: 'sum by (tier, host_name) (increase(payload_storage_orphaned_total[15m]))'}
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [0]}}]}
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: 'Bytes left behind on {{ $labels.tier }}'
+          description: Removing a payload's bytes failed after the catalog had moved on. The service log has the payload id ("orphaned ... bytes"); the space stays used until removed by hand.
+
+      - uid: pm-db-pool-timeout
+        title: Postgres pool exhausted
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model: {refId: A, instant: true, expr: 'sum by (host_name) (increase(payload_db_errors_total{kind="pool_timeout"}[5m]))'}
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [0]}}]}
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: Requests are failing with UNAVAILABLE for want of a database connection
+          description: No pooled connection came free within database.postgres.acquire_timeout_ms. Raise max_connections, or find what is holding connections.
+
+      - uid: pm-server-errors
+        title: Server-side RPC error rate above 5%
+        condition: C
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                sum by (host_name) (rate(payload_requests_total{rpc_grpc_status_code=~"INTERNAL|UNAVAILABLE"}[5m]))
+                / sum by (host_name) (rate(payload_requests_total[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [0.05]}}]}
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: 'More than 5% of RPCs are failing with INTERNAL or UNAVAILABLE'
+          description: Client mistakes (NOT_FOUND, INVALID_ARGUMENT, ...) are excluded. The ERROR lines in the service log say what failed.
+
+      - uid: pm-shm-low
+        title: /dev/shm nearly full
+        condition: C
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model: {refId: A, instant: true, expr: 'payload_shm_free_bytes / payload_shm_size_bytes'}
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: lt, params: [0.1]}}]}
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: 'Less than 10% of /dev/shm is free on {{ $labels.host_name }}'
+          description: RAM allocations will be refused once it fills. Tier occupancy only counts this process; something else may be using the tmpfs.

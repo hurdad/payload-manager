@@ -1,12 +1,13 @@
 #include "spill_worker.hpp"
 
-#include <chrono>
 #include <string>
 #include <string_view>
 
 #include "internal/core/payload_manager.hpp"
 #include "internal/observability/logging.hpp"
 #include "internal/observability/spans.hpp"
+#include "internal/util/error_class.hpp"
+#include "internal/util/uuid.hpp"
 
 namespace payload::spill {
 
@@ -49,30 +50,16 @@ void SpillWorker::Run() {
     payload::observability::Metrics::Instance().SetSpillQueueDepth(scheduler_->QueueDepth());
 
     try {
-      const auto spill_start = std::chrono::steady_clock::now();
-      manager_->ExecuteSpill(task->id, task->target_tier, task->fsync);
-      const auto spill_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - spill_start).count();
-      payload::observability::Metrics::Instance().ObserveSpillDurationMs("background", spill_ms);
+      manager_->ExecuteSpill(task->id, task->target_tier, task->fsync, "background");
     } catch (const std::exception& e) {
-      // A failed spill used to be invisible: it was logged, but the duration
-      // histogram is skipped on this path and no counter existed, so a disk
-      // tier that had filled up produced no metric at all. The reason label is
-      // deliberately bounded to keep cardinality low; the full text stays in
-      // the log line.
-      const std::string_view what{e.what()};
-      std::string_view       reason = "other";
-      if (what.find("storage tier is not available") != std::string_view::npos) {
-        reason = "tier_unavailable";
-      } else if (what.find("not found") != std::string_view::npos) {
-        reason = "not_found";
-      } else if (what.find("deleted") != std::string_view::npos || what.find("invalid") != std::string_view::npos) {
-        reason = "invalid_state";
-      }
-
+      // The reason label comes from the exception type, the same table that
+      // picks the gRPC status, so it stays bounded; the full text stays in
+      // the log line. It used to be guessed from substrings of the message.
+      const auto reason = payload::util::Classify(e).reason;
       PAYLOAD_LOG_ERROR("spill failed",
-                        {payload::observability::StringField("payload_id", task->id.value()),
-                         payload::observability::StringField("reason", std::string(reason)), payload::observability::StringField("error", e.what())});
-      payload::observability::Metrics::Instance().RecordSpillFailure(reason);
+                        {payload::observability::StringField("payload_id", payload::util::PayloadIdToHex(task->id)),
+                         payload::observability::StringField("reason", reason), payload::observability::StringField("error", e.what())});
+      payload::observability::Metrics::Instance().RecordSpillFailure("background", reason);
     }
     scheduler_->Done(task->id);
   }

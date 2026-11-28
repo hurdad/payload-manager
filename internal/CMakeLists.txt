@@ -297,6 +297,8 @@ target_compile_features(payload_manager_internal PUBLIC cxx_std_20)
 target_compile_definitions(payload_manager_internal
         PRIVATE
         ARROW_NO_DEPRECATED_API
+        PAYLOAD_MANAGER_VERSION="${PROJECT_VERSION}"
+        PAYLOAD_MANAGER_GIT_SHA="${PAYLOAD_MANAGER_GIT_SHA}"
 )
 
 # Which optional Arrow filesystems to compile in (root CMakeLists: defaults to

@@ -9,14 +9,43 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <chrono>
+#include <exception>
 #include <vector>
 
+#include "internal/observability/spans.hpp"
 #include "internal/storage/common/arrow_utils.hpp"
 #include "internal/storage/common/path_utils.hpp"
 #include "internal/util/uuid.hpp"
 #include "payload/manager/v1.hpp"
 
 namespace payload::storage {
+
+namespace {
+
+// Times one object store operation into payload.object.request.duration,
+// labelled ok or error by whether it is leaving through an exception. The
+// object tier is the one remote dependency on the data path; without this a
+// slow or failing bucket showed up only as slow spills and promotes.
+class ObjectOpTimer {
+ public:
+  explicit ObjectOpTimer(const char* op) : op_(op), exceptions_(std::uncaught_exceptions()), started_(std::chrono::steady_clock::now()) {
+  }
+  ~ObjectOpTimer() {
+    const bool ok = std::uncaught_exceptions() == exceptions_;
+    payload::observability::Metrics::Instance().ObserveObjectRequest(
+        op_, ok, std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count());
+  }
+  ObjectOpTimer(const ObjectOpTimer&)            = delete;
+  ObjectOpTimer& operator=(const ObjectOpTimer&) = delete;
+
+ private:
+  const char*                           op_;
+  int                                   exceptions_;
+  std::chrono::steady_clock::time_point started_;
+};
+
+} // namespace
 
 using namespace payload::storage::common;
 using namespace payload::manager::v1;
@@ -172,7 +201,8 @@ std::shared_ptr<arrow::Buffer> ObjectArrowStore::Allocate(const PayloadID&, uint
   Download full object
 */
 std::shared_ptr<arrow::Buffer> ObjectArrowStore::Read(const PayloadID& id) {
-  const auto found = Locate(id);
+  ObjectOpTimer timer("read");
+  const auto    found = Locate(id);
   if (!found) {
     // Same error an uncompressed read of a missing object always gave.
     auto input = Unwrap(fs_->OpenInputFile(ObjectPath(id)));
@@ -215,7 +245,8 @@ uint64_t ObjectArrowStore::Size(const PayloadID& id) {
 // <uuid>.bin. A missing object is not an error from GetFileInfo, just a
 // kNotFound type with size -1, so Size() alone cannot tell "absent" from "huge".
 std::optional<uint64_t> ObjectArrowStore::StoredSize(const PayloadID& id) {
-  auto info = Unwrap(fs_->GetFileInfo(ObjectPath(id)));
+  ObjectOpTimer timer("stat");
+  auto          info = Unwrap(fs_->GetFileInfo(ObjectPath(id)));
   if (info.type() != arrow::fs::FileType::File || info.size() < 0) return std::nullopt;
   return static_cast<uint64_t>(info.size());
 }
@@ -226,7 +257,8 @@ std::optional<uint64_t> ObjectArrowStore::StoredSize(const PayloadID& id) {
   fsync flag ignored — object stores are atomic per PUT.
 */
 void ObjectArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::Buffer>& buffer, bool /*fsync*/) {
-  const auto path = ObjectPath(id) + std::string(CompressionExtension(options_.codec));
+  ObjectOpTimer timer("write");
+  const auto    path = ObjectPath(id) + std::string(CompressionExtension(options_.codec));
   spdlog::debug("[obj] Write begin path={} size={}", path, buffer ? buffer->size() : -1L);
   auto out = Unwrap(fs_->OpenOutputStream(path));
   if (options_.codec == arrow::Compression::UNCOMPRESSED) {
@@ -245,6 +277,7 @@ void ObjectArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::B
   Delete object and sidecar (sidecar removal is best-effort).
 */
 void ObjectArrowStore::Remove(const PayloadID& id) {
+  ObjectOpTimer timer("delete");
   // Every variant: a payload written once uncompressed and again after the
   // codec changed would otherwise leave one behind.
   bool removed = false;

@@ -60,7 +60,10 @@ COPY . ./src
 # so an unconfigured deployment starts no threads and opens no connections.
 # The cost of carrying it is 553 KB of binary and 3.9 MB of image — 1.6% —
 # against a separate image, tag, build job and compose variant to keep in step.
+# Reported as service.version "<version>+<sha>"; CI passes the commit.
+ARG GIT_SHA=""
 RUN cmake -S ./src -B /workspace/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DPAYLOAD_MANAGER_GIT_SHA=${GIT_SHA} \
     -DPAYLOAD_MANAGER_ENABLE_JEMALLOC=ON \
     -DPAYLOAD_MANAGER_ENABLE_OTEL=ON \
     -DBUILD_TESTING=ON \

@@ -21,6 +21,7 @@
 #include "internal/lease/lease_manager.hpp"
 #include "internal/metadata/metadata_cache.hpp"
 #include "internal/observability/logging.hpp"
+#include "internal/observability/spans.hpp"
 #include "internal/ring/ring_metrics_publisher.hpp"
 #include "internal/service/admin_service.hpp"
 #include "internal/service/catalog_service.hpp"
@@ -35,6 +36,7 @@
 #include "internal/tiering/pressure_state.hpp"
 #include "internal/tiering/tiering_manager.hpp"
 #include "internal/tiering/tiering_policy.hpp"
+#include "internal/util/tier_name.hpp"
 #if PAYLOAD_DB_POSTGRES
 #include "internal/db/postgres/pg_pool.hpp"
 #include "internal/db/postgres/pg_repository.hpp"
@@ -123,6 +125,11 @@ std::shared_ptr<db::Repository> BuildRepository(const payload::runtime::config::
 
     auto pool = std::make_shared<db::postgres::PgPool>(database.postgres().connection_uri(), database.postgres().max_connections(),
                                                        std::chrono::milliseconds(database.postgres().acquire_timeout_ms()));
+    pool->SetEvents({
+        .on_stats = [](std::size_t idle, std::size_t in_use) { payload::observability::Metrics::Instance().SetDbPoolConnections(idle, in_use); },
+        .on_wait  = [](double seconds) { payload::observability::Metrics::Instance().ObserveDbPoolWait(seconds); },
+        .on_error = [](std::string_view kind) { payload::observability::Metrics::Instance().RecordDbError(kind); },
+    });
     PAYLOAD_LOG_INFO("using the postgres catalog", {payload::observability::IntField("max_connections", static_cast<int64_t>(pool->GetStats().max))});
     return std::make_shared<db::postgres::PgRepository>(std::move(pool));
 #else
@@ -339,8 +346,19 @@ Application Build(const payload::runtime::config::RuntimeConfig& config) {
   // pinned or leased, and allowed to go where this tier sends it. Choosing on
   // tier alone retried a pinned or leased LRU head on every tick and evicted
   // nothing behind it.
+  //
+  // Each skipped candidate is counted by reason (payload.eviction.skipped):
+  // a tier over its threshold that keeps skipping "pinned" or "target_full"
+  // is one eviction cannot relieve.
   auto evictable_from = [pm = payload_manager.get()](manager::v1::Tier tier) {
-    return [pm, tier](const manager::v1::PayloadID& id) { return pm->EvictionSkipReason(id, tier).empty(); };
+    return [pm, tier](const manager::v1::PayloadID& id) {
+      const auto reason = pm->EvictionSkipReason(id, tier);
+      if (reason.empty()) return true;
+      // "wrong_tier" is the LRU walk passing payloads that live elsewhere,
+      // not a payload that resisted eviction.
+      if (reason != "wrong_tier") payload::observability::Metrics::Instance().RecordEvictionSkip(payload::util::TierShortName(tier), reason);
+      return false;
+    };
   };
   auto tiering_policy =
       std::make_shared<tiering::TieringPolicy>(metadata_cache, evictable_from(manager::v1::TIER_RAM), evictable_from(manager::v1::TIER_GPU),

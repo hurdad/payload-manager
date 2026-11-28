@@ -141,6 +141,13 @@ payload::db::model::StreamRecord GetStreamOrThrow(payload::db::Repository& repo,
 StreamService::StreamService(ServiceContext ctx) : ctx_(std::move(ctx)) {
 }
 
+namespace {
+// The stream metrics' label: "namespace/name".
+std::string StreamLabel(const StreamID& stream) {
+  return stream.namespace_() + "/" + stream.name();
+}
+} // namespace
+
 std::string StreamService::Key(const StreamID& stream) {
   return stream.namespace_() + "/" + stream.name();
 }
@@ -188,6 +195,7 @@ void StreamService::DeleteStream(const DeleteStreamRequest& req) {
 
     ThrowIfError(ctx_.repository->DeleteStreamByName(*tx, req.stream().namespace_(), req.stream().name()), "delete stream");
     tx->Commit();
+    payload::observability::Metrics::Instance().ForgetStream(StreamLabel(req.stream()));
   });
 }
 
@@ -230,6 +238,7 @@ AppendResponse StreamService::Append(const AppendRequest& req) {
 
     resp.set_first_offset(records.front().offset);
     resp.set_last_offset(records.back().offset);
+    payload::observability::Metrics::Instance().RecordStreamAppend(StreamLabel(req.stream()), records.size(), records.back().offset);
     return resp;
   });
 }
@@ -308,6 +317,7 @@ void StreamService::Commit(const CommitRequest& req) {
     offset.offset         = req.offset();
     ThrowIfError(ctx_.repository->CommitConsumerOffset(*tx, offset), "commit");
     tx->Commit();
+    payload::observability::Metrics::Instance().SetStreamCommitted(StreamLabel(req.stream()), req.consumer_group(), req.offset());
   });
 }
 

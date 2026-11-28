@@ -9,6 +9,11 @@ find_package(GTest REQUIRED)
 
 include(CTest)
 
+# The commit a release build came from, reported as service.version
+# "<version>+<sha>" in telemetry. Passed in by the image build rather than read
+# from git at configure time, which would go stale on incremental builds.
+set(PAYLOAD_MANAGER_GIT_SHA "" CACHE STRING "Source commit to report in telemetry (optional)")
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

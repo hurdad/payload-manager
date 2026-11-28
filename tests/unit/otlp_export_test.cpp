@@ -27,11 +27,22 @@
 
 #include "config/config.pb.h"
 #include "internal/observability/spans.hpp"
+#include "internal/service/observe_rpc.hpp"
+#include "internal/util/errors.hpp"
 
 namespace {
 
 namespace obs = payload::observability;
 namespace cfg = payload::runtime::config;
+
+// The SDK reads OTEL_RESOURCE_ATTRIBUTES once per process, at the first
+// Resource::Create, so it is set before main as a deployment would set it
+// before start. Every signal here then carries it, which is what the metrics
+// test checks for: the service must not overwrite what the operator set.
+const bool kResourceEnvSet = [] {
+  ::setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=pm-test-env", 1);
+  return true;
+}();
 
 // Accepts one HTTP/1.1 request per connection and answers 200 with an empty
 // body, which OTLP/HTTP treats as a full success.
@@ -220,6 +231,7 @@ TEST(OtlpExport, EveryInstrumentArrivesUnderTheNameTheDashboardsUse) {
   auto         config = HttpObservability(sink);
   config.mutable_observability()->set_metrics_enabled(true);
   auto* m = config.mutable_observability()->mutable_metrics();
+  m->set_stream_metrics_enabled(true); // the one instrument that is off by default
   m->set_collection_interval_ms(200);
   m->set_export_timeout_ms(500); // not shorter than the interval: clamped, not fatal
   ASSERT_TRUE(obs::InitializeMetrics(config));
@@ -227,45 +239,103 @@ TEST(OtlpExport, EveryInstrumentArrivesUnderTheNameTheDashboardsUse) {
   // Instance() binds its instruments to the provider current at first use,
   // so it has to follow InitializeMetrics.
   auto& metrics = obs::Metrics::Instance();
-  metrics.RecordRequest("CatalogService.ListPayloads", true);
-  metrics.RecordRequest("CatalogService.Delete", false);
-  metrics.ObserveRequestLatencyMs("CatalogService.ListPayloads", 3.5);
-  metrics.ObserveSpillDurationMs("spill", 12.0);
-  metrics.RecordSpillBytes("spill", 4096);
-  metrics.RecordSpillFailure("tier_unavailable");
+  metrics.RequestStarted("CatalogService.ListPayloads");
+  metrics.RecordRequest("CatalogService.ListPayloads", "OK", 0.0035);
+  metrics.RequestStarted("CatalogService.Delete");
+  metrics.RecordRequest("CatalogService.Delete", "NOT_FOUND", 0.001);
+  metrics.RecordSpill("background", "ram", "disk_hot", 4096, 0.012);
+  metrics.RecordSpillFailure("rpc", "resource_exhausted");
+  metrics.RecordPromote("lease", "disk_cold", "ram", 4096, 0.02);
+  metrics.RecordEvictionSkip("ram", "pinned");
+  metrics.SetSpillQueueDepth(2);
+  metrics.RecordLifecycle("committed", "ram");
+  metrics.RecordStorageOrphan("disk_hot");
+  metrics.RecordAllocationFailure("ram");
   metrics.SetTierOccupancyBytes("ram", 1 << 20);
   metrics.SetTierPayloadCount("ram", 3);
+  metrics.SetTierCapacityBytes("ram", 8 << 20);
   metrics.SetShmBytes(64 << 20, 32 << 20);
-  metrics.RecordAllocationFailure("ram");
-  metrics.RecordAuthRejection("invalid_token");
-  metrics.SetSpillQueueDepth(2);
+  metrics.SetLeasesActive(4);
+  metrics.RecordLeasesExpiredUnreleased(1);
+  metrics.SetDbPoolConnections(2, 3);
+  metrics.ObserveDbPoolWait(0.0001);
+  metrics.RecordDbError("broken_connection");
+  metrics.ObserveObjectRequest("write", true, 0.05);
+  metrics.RecordStreamAppend("ns/frames-stream", 10, 9);
+  metrics.SetStreamCommitted("ns/frames-stream", "pm-test-group", 4);
+  metrics.RecordAuthRejection("expired");
   obs::RingMetrics ring;
   ring.slots_total     = 8;
   ring.slots_available = 5;
+  ring.slots_reclaimed = 1;
   metrics.SetRingStats("frames", ring);
 
   const std::vector<std::string> names = {
-      "payload.request.count",
-      "payload.request.latency_ms",
-      "payload.spill.duration_ms",
-      "payload.spill.bytes_total",
-      "payload.spill.failures_total",
+      "payload.requests",
+      "payload.request.duration",
+      "rpc.server.active_requests",
+      "payload.spill.bytes",
+      "payload.spill.duration",
+      "payload.spill.failures",
+      "payload.spill.queue_depth",
+      "payload.promote.bytes",
+      "payload.promote.duration",
+      "payload.eviction.skipped",
+      "payload.lifecycle.transitions",
+      "payload.storage.orphaned",
+      "payload.allocation.failures",
       "payload.tier.occupancy_bytes",
       "payload.tier.payload_count",
-      "payload.shm.bytes_total",
-      "payload.shm.bytes_free",
-      "payload.allocation.failure_count",
-      "payload.spill.queue_depth",
+      "payload.tier.capacity_bytes",
+      "payload.shm.size",
+      "payload.shm.free",
+      "payload.lease.active",
+      "payload.lease.expired_unreleased",
+      "payload.db.pool.connections",
+      "payload.db.pool.wait.duration",
+      "payload.db.errors",
+      "payload.object.request.duration",
+      "payload.stream.entries_appended",
+      "payload.stream.consumer_lag",
+      "payload.auth.rejections",
       "payload.ring.slots_total",
+      "payload.ring.slots_reclaimed",
+      "process.cpu.time",
+      "process.memory.usage",
+      "process.unix.file_descriptor.count",
       // and the attributes that split them
-      "payload.auth.rejections_total",
+      "rpc.grpc.status_code",
+      "NOT_FOUND",
       "CatalogService.ListPayloads",
-      "tier_unavailable",
+      "resource_exhausted",
+      "pm-test-group",
       "frames",
+      // and the resource: the environment's attribute wins, and the version
+      // is the CMake project's rather than a constant
+      "pm-test-env",
+      PAYLOAD_MANAGER_TEST_PROJECT_VERSION,
   };
   EXPECT_TRUE(sink.WaitFor("/v1/metrics", names)) << "missing:" << sink.Missing("/v1/metrics", names);
   obs::ShutdownMetrics();
 
   config.mutable_observability()->set_metrics_enabled(false);
   EXPECT_FALSE(obs::InitializeMetrics(config));
+}
+
+// Last in the file: ObserveRpc touches Metrics::Instance(), which binds its
+// instruments to whatever provider is current at first use, and the test
+// above needs that to be its own.
+TEST(OtlpExport, AnRpcSpanCarriesTheRpcConventions) {
+  OtlpHttpSink    sink;
+  obs::OtlpConfig otlp;
+  otlp.endpoint  = sink.Url();
+  otlp.transport = obs::OtlpTransport::kHttpProtobuf;
+  ASSERT_TRUE(obs::InitializeTracing(otlp));
+  EXPECT_THROW(payload::service::ObserveRpc("CatalogService.PmProbe", static_cast<const payload::manager::v1::PayloadID*>(nullptr),
+                                            [] { throw payload::util::NotFound("pm-probe-missing"); }),
+               payload::util::NotFound);
+  obs::ShutdownTracing();
+  const std::vector<std::string> want = {"CatalogService.PmProbe", "rpc.system",      "grpc", "rpc.service", "rpc.method", "PmProbe",
+                                         "rpc.grpc.status_code",   "pm-probe-missing"};
+  EXPECT_TRUE(sink.WaitFor("/v1/traces", want)) << "missing:" << sink.Missing("/v1/traces", want);
 }

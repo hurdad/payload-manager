@@ -191,20 +191,37 @@ TEST_F(ObservabilityTest, ReinitializingReplacesTheProvider) {
 
 void RecordOneOfEverything() {
   auto& m = Metrics::Instance();
-  m.RecordRequest("AllocatePayload", true);
-  m.RecordRequest("AllocatePayload", false);
-  m.ObserveRequestLatencyMs("AllocatePayload", 12.5);
-  m.ObserveSpillDurationMs("spill", 3.25);
-  m.RecordSpillBytes("spill", 4096);
-  m.RecordSpillFailure("tier_unavailable");
-  m.RecordSpillFailure("not_found");
-  m.RecordSpillFailure("invalid_state");
-  m.RecordSpillFailure("other");
+  m.RequestStarted("AllocatePayload");
+  m.RecordRequest("AllocatePayload", "OK", 0.0125);
+  m.RequestStarted("AllocatePayload");
+  m.RecordRequest("AllocatePayload", "RESOURCE_EXHAUSTED", 0.001);
+  m.RecordSpill("background", "ram", "disk_hot", 4096, 0.00325);
+  m.RecordSpill("rpc", "disk_hot", "object", 4096, 1.5);
+  for (const char* reason : {"not_found", "invalid_state", "resource_exhausted", "unavailable", "internal"}) {
+    m.RecordSpillFailure("background", reason);
+  }
+  m.RecordPromote("prefetch", "disk_hot", "ram", 4096, 0.002);
+  m.RecordEvictionSkip("ram", "leased");
+  m.RecordLifecycle("allocated", "ram");
+  m.RecordLifecycle("expired", "disk_hot");
+  m.RecordStorageOrphan("ram");
   m.SetTierOccupancyBytes("ram", 1024);
   m.SetTierPayloadCount("ram", 7);
+  m.SetTierCapacityBytes("ram", 1 << 20);
   m.SetShmBytes(1 << 20, 1 << 19);
   m.RecordAllocationFailure("ram");
   m.SetSpillQueueDepth(3);
+  m.SetLeasesActive(2);
+  m.RecordLeasesExpiredUnreleased(0);
+  m.RecordLeasesExpiredUnreleased(3);
+  m.SetDbPoolConnections(1, 1);
+  m.ObserveDbPoolWait(0.002);
+  m.RecordDbError("pool_timeout");
+  m.ObserveObjectRequest("read", false, 0.4);
+  m.RecordStreamAppend("ns/s", 1, 0);
+  m.SetStreamCommitted("ns/s", "g", 0);
+  m.ForgetStream("ns/s");
+  m.RecordAuthRejection("expired");
 
   RingMetrics stats;
   stats.slots_total     = 4;

@@ -16,6 +16,7 @@ PgTransaction::PgTransaction(const std::shared_ptr<PgPool>& pool) {
       tx_ = std::make_unique<pqxx::work>(*conn_);
       return;
     } catch (const pqxx::broken_connection&) {
+      pool->ReportError("broken_connection");
       conn_.reset(); // closed, so Release drops it
       if (attempt >= 1) throw;
       pool->DiscardIdle();

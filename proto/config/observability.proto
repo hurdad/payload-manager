@@ -116,6 +116,13 @@ message ObservabilityConfig {
     // bounded by configuration rather than by traffic.
     optional bool ring_metrics_enabled = 10;
 
+    // Per-stream append counts and consumer-group lag. OFF by default, unlike
+    // the toggles above: stream names are chosen by clients, so cardinality is
+    // one series per stream (and per consumer group for lag), bounded only by
+    // how many streams exist. Enable it where streams are few and named in
+    // advance.
+    optional bool stream_metrics_enabled = 11;
+
     // Cost / cardinality controls
     optional bool request_latency_histograms_enabled = 4;
     optional bool route_labels_enabled = 5;

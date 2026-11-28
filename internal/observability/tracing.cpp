@@ -1,5 +1,7 @@
 #include "internal/observability/logging.hpp"
+#include "internal/observability/resource.hpp"
 #include "internal/observability/spans.hpp"
+#include "internal/observability/version.hpp"
 
 #ifdef ENABLE_OTEL
 
@@ -65,19 +67,7 @@ std::string ResolveEndpoint(const OtlpConfig& config) {
 }
 
 resource::Resource BuildResource(const OtlpConfig& config) {
-  char hostname[256] = {};
-  gethostname(hostname, sizeof(hostname) - 1);
-
-  const char* env_version = std::getenv("PAYLOAD_SERVICE_VERSION");
-  const char* env_deploy  = std::getenv("PAYLOAD_DEPLOYMENT_ENV");
-
-  resource::ResourceAttributes attrs = {
-      {"service.name", config.service_name},
-      {"service.version", std::string(env_version ? env_version : "0.1.0")},
-      {"deployment.environment", std::string(env_deploy ? env_deploy : "production")},
-      {"host.name", std::string(hostname)},
-  };
-  return resource::Resource::Create(attrs);
+  return BuildServiceResource(config.service_name);
 }
 
 } // namespace
@@ -102,7 +92,7 @@ bool InitializeTracing(const OtlpConfig& config) {
 
   g_sdk_provider = std::shared_ptr<sdktrace::TracerProvider>(std::move(provider));
   trace_api::Provider::SetTracerProvider(opentelemetry::nostd::shared_ptr<trace_api::TracerProvider>(g_sdk_provider));
-  g_tracer = g_sdk_provider->GetTracer("payload-manager", "0.1.0");
+  g_tracer = g_sdk_provider->GetTracer("payload-manager", kInstrumentationVersion);
   opentelemetry::context::propagation::GlobalTextMapPropagator::SetGlobalPropagator(
       opentelemetry::nostd::shared_ptr<opentelemetry::context::propagation::TextMapPropagator>(
           new opentelemetry::trace::propagation::HttpTraceContext()));
@@ -174,7 +164,7 @@ bool InitializeTracing(const payload::runtime::config::RuntimeConfig& config) {
 
   g_sdk_provider = std::shared_ptr<sdktrace::TracerProvider>(std::move(provider));
   trace_api::Provider::SetTracerProvider(opentelemetry::nostd::shared_ptr<trace_api::TracerProvider>(g_sdk_provider));
-  g_tracer = g_sdk_provider->GetTracer("payload-manager", "0.1.0");
+  g_tracer = g_sdk_provider->GetTracer("payload-manager", kInstrumentationVersion);
   opentelemetry::context::propagation::GlobalTextMapPropagator::SetGlobalPropagator(
       opentelemetry::nostd::shared_ptr<opentelemetry::context::propagation::TextMapPropagator>(
           new opentelemetry::trace::propagation::HttpTraceContext()));
@@ -195,11 +185,11 @@ struct SpanScope::Impl {
   std::unique_ptr<trace_api::Scope>                 scope;
 };
 
-SpanScope::SpanScope(std::string_view name) : impl_(std::make_unique<Impl>()) {
+SpanScope::SpanScope(std::string_view name, SpanKind kind) : impl_(std::make_unique<Impl>()) {
   if (!g_tracer) {
     auto provider = trace_api::Provider::GetTracerProvider();
     if (provider) {
-      g_tracer = provider->GetTracer("payload-manager", "0.1.0");
+      g_tracer = provider->GetTracer("payload-manager", kInstrumentationVersion);
     }
   }
 
@@ -207,7 +197,9 @@ SpanScope::SpanScope(std::string_view name) : impl_(std::make_unique<Impl>()) {
     return;
   }
 
-  impl_->span  = g_tracer->StartSpan(std::string(name));
+  trace_api::StartSpanOptions options;
+  options.kind = kind == SpanKind::kServer ? trace_api::SpanKind::kServer : trace_api::SpanKind::kInternal;
+  impl_->span  = g_tracer->StartSpan(std::string(name), options);
   impl_->scope = std::make_unique<trace_api::Scope>(g_tracer->WithActiveSpan(impl_->span));
 }
 

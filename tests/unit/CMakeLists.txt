@@ -79,6 +79,7 @@ payload_manager_add_unit_test(payload_manager_unit_import payload_manager_import
 payload_manager_add_unit_test(payload_manager_unit_void_tier void_tier_test.cpp "tiering;void;eviction")
 payload_manager_add_unit_test(payload_manager_unit_disk_cold_tier disk_cold_tier_test.cpp "tiering;disk;cold;eviction")
 payload_manager_add_unit_test(payload_manager_unit_round3_fixes round3_fixes_test.cpp "payload;tiering;spill;lease;stream")
+payload_manager_add_unit_test(payload_manager_unit_error_class error_class_test.cpp "grpc;errors")
 
 if(TARGET payload_manager::client)
   # Credential selection for client channels. Builds channels but connects
@@ -127,6 +128,8 @@ if(PAYLOAD_MANAGER_ENABLE_OTEL)
   # The same paths with a loopback OTLP/HTTP receiver, so the export itself and
   # the observable-gauge callbacks it triggers are exercised and checked.
   payload_manager_add_unit_test(payload_manager_unit_otlp_export otlp_export_test.cpp "observability;otel")
+  # The exported service.version must be this, not a constant.
+  target_compile_definitions(payload_manager_unit_otlp_export PRIVATE PAYLOAD_MANAGER_TEST_PROJECT_VERSION="${PROJECT_VERSION}")
 endif()
 
 if(PAYLOAD_MANAGER_ENABLE_ARROW_CUDA)

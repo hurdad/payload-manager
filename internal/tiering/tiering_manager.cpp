@@ -107,7 +107,17 @@ void TieringManager::Loop() {
 
     // Once a second rather than every tick: it walks every lease.
     if (++ticks_ % 10 == 0) {
-      (void)manager_->SweepExpiredLeases();
+      const auto swept = manager_->SweepExpiredLeases();
+      auto&      m     = payload::observability::Metrics::Instance();
+      m.RecordLeasesExpiredUnreleased(swept.expired);
+      m.SetLeasesActive(swept.remaining);
+      // Capacity only changes with config, but a gauge has to be reported
+      // to exist; an uncapped tier (limit 0) reports nothing.
+      const std::pair<const char*, uint64_t> caps[] = {
+          {"ram", state_->ram_limit}, {"gpu", state_->gpu_limit}, {"disk_hot", state_->disk_hot_limit}, {"disk_cold", state_->disk_cold_limit}};
+      for (const auto& [tier, limit] : caps) {
+        if (limit > 0) m.SetTierCapacityBytes(tier, limit);
+      }
     }
 
     try {

@@ -92,4 +92,13 @@ TEST(MetricsOptions, EveryToggleCanBeTurnedOffIndividually) {
   EXPECT_FALSE(opts.tier_labels_enabled);
 }
 
+// The one toggle that defaults off: stream names come from clients, so its
+// series count is bounded only by how many streams exist.
+TEST(MetricsOptions, StreamMetricsAreOptIn) {
+  MetricsConfig cfg;
+  EXPECT_FALSE(ResolveMetricsOptions(cfg).stream_metrics_enabled);
+  cfg.set_stream_metrics_enabled(true);
+  EXPECT_TRUE(ResolveMetricsOptions(cfg).stream_metrics_enabled);
+}
+
 } // namespace payload::observability

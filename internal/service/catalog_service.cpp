@@ -154,10 +154,7 @@ SpillResponse CatalogService::Spill(const SpillRequest& req) {
           // Blocking: execute synchronously and return the final descriptor.
           payload::observability::SpanScope spill_span("CatalogService.SpillItem");
           spill_span.SetAttribute("payload.id", payload::util::PayloadIdToHex(id));
-          const auto spill_start = std::chrono::steady_clock::now();
-          ctx_.manager->ExecuteSpill(id, effective_target, req.fsync());
-          const auto spill_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - spill_start).count();
-          payload::observability::Metrics::Instance().ObserveSpillDurationMs("rpc", spill_ms);
+          ctx_.manager->ExecuteSpill(id, effective_target, req.fsync(), "rpc");
           result->set_ok(true);
           *result->mutable_payload_descriptor() = ctx_.manager->ResolveSnapshot(id);
         }
@@ -165,8 +162,11 @@ SpillResponse CatalogService::Spill(const SpillRequest& req) {
         // Also log it: the message goes back on the wire, but a spill failing
         // otherwise leaves nothing at all in the service log, so an operator
         // seeing payloads stuck in their source tier has nowhere to look.
-        PAYLOAD_LOG_ERROR("spill failed", {payload::observability::StringField("payload_id", payload::util::PayloadIdToHex(id)),
-                                           payload::observability::StringField("error", e.what())});
+        const auto reason = payload::util::Classify(e).reason;
+        PAYLOAD_LOG_ERROR("spill failed",
+                          {payload::observability::StringField("payload_id", payload::util::PayloadIdToHex(id)),
+                           payload::observability::StringField("reason", reason), payload::observability::StringField("error", e.what())});
+        payload::observability::Metrics::Instance().RecordSpillFailure("rpc", reason);
         result->set_ok(false);
         result->set_error_message(e.what());
       }

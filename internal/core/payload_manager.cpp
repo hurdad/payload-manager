@@ -19,6 +19,7 @@
 #include "internal/observability/logging.hpp"
 #include "internal/observability/spans.hpp"
 #include "internal/util/errors.hpp"
+#include "internal/util/tier_name.hpp"
 #include "internal/util/time.hpp"
 #include "internal/util/uuid.hpp"
 #include "payload/manager/v1.hpp"
@@ -30,22 +31,7 @@ using namespace payload::manager::v1;
 namespace {
 
 std::string_view TierName(Tier tier) {
-  switch (tier) {
-    case TIER_RAM:
-      return "ram";
-    case TIER_DISK_HOT:
-      return "disk_hot";
-    case TIER_DISK_COLD:
-      return "disk_cold";
-    case TIER_GPU:
-      return "gpu";
-    case TIER_OBJECT:
-      return "object";
-    case TIER_VOID:
-      return "void";
-    default:
-      return "unknown";
-  }
+  return payload::util::TierShortName(tier);
 }
 
 } // namespace
@@ -596,6 +582,7 @@ PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, 
   CacheSnapshot(desc);
   reservation.Commit(); // bytes were reserved up-front; keep them
   UpdateTierCount(preferred, 1);
+  payload::observability::Metrics::Instance().RecordLifecycle("allocated", TierName(preferred));
   return desc;
 }
 
@@ -622,7 +609,7 @@ void PayloadManager::ExpireStale() {
   for (const auto& record : expired) {
     const PayloadID id = payload::util::ToProto(record.id);
     try {
-      DeleteUntil(id, /*force=*/true, deadline);
+      DeleteUntil(id, /*force=*/true, deadline, "expired");
     } catch (const std::exception& e) {
       PAYLOAD_LOG_WARN("expire stale: failed to delete expired payload (best effort)", {payload::observability::StringField("error", e.what())});
     }
@@ -693,6 +680,7 @@ PayloadDescriptor PayloadManager::Commit(const PayloadID& id) {
     *minimal.mutable_id() = id;
     metadata_cache_->Put(id, minimal);
   }
+  payload::observability::Metrics::Instance().RecordLifecycle("committed", TierName(hydrated.tier()));
   return hydrated;
 }
 
@@ -829,13 +817,14 @@ void PayloadManager::Import(const PayloadID& id, uint64_t size_bytes) {
   if (size_delta != 0) {
     UpdateTierBytes(TIER_OBJECT, size_delta);
   }
+  payload::observability::Metrics::Instance().RecordLifecycle("imported", "object");
 }
 
 void PayloadManager::Delete(const PayloadID& id, bool force) {
   DeleteUntil(id, force, std::chrono::steady_clock::now() + std::chrono::milliseconds(force_delete_lease_wait_ms_));
 }
 
-void PayloadManager::DeleteUntil(const PayloadID& id, bool force, std::chrono::steady_clock::time_point deadline) {
+void PayloadManager::DeleteUntil(const PayloadID& id, bool force, std::chrono::steady_clock::time_point deadline, std::string_view event) {
   // Leases and Delete are serialised per payload, not globally: AcquireReadLease
   // grants under this payload's shared lock, and the check-and-delete below runs
   // under its exclusive lock, so no lease can appear between the two.
@@ -900,6 +889,7 @@ void PayloadManager::DeleteUntil(const PayloadID& id, bool force, std::chrono::s
         PAYLOAD_LOG_WARN("delete payload: storage removal failed after DB commit (orphaned storage bytes)",
                          {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
                           payload::observability::StringField("error", e.what())});
+        payload::observability::Metrics::Instance().RecordStorageOrphan(TierName(payload_tier));
       }
     }
 
@@ -928,6 +918,7 @@ void PayloadManager::DeleteUntil(const PayloadID& id, bool force, std::chrono::s
     if (metadata_cache_) {
       metadata_cache_->Remove(id);
     }
+    payload::observability::Metrics::Instance().RecordLifecycle(event, TierName(payload_tier));
     return; // the handle drops the map entry if nobody else holds it
   }
 }
@@ -978,7 +969,7 @@ AcquireReadLeaseResponse PayloadManager::AcquireReadLease(const PayloadID& id, T
     // holding anything across the copy, then check again: the payload may
     // have been deleted or moved back down in between.
     payload_lock.unlock();
-    (void)PromoteUnlocked(id, min_tier);
+    (void)PromoteUnlocked(id, min_tier, "lease");
     payload_lock.lock();
     ThrowIfDeleting(id);
     desc = ResolveSnapshotLocked(id);
@@ -1019,11 +1010,11 @@ void PayloadManager::ReleaseLease(const payload::manager::v1::LeaseID& lease_id)
 // the process. PromoteUnlocked takes the payload's own exclusive lock, which is
 // all a copy needs to exclude.
 PayloadDescriptor PayloadManager::Promote(const PayloadID& id, Tier target) {
-  return PromoteUnlocked(id, target);
+  return PromoteUnlocked(id, target, "rpc");
 }
 
 void PayloadManager::Prefetch(const PayloadID& id, Tier target) {
-  (void)PromoteUnlocked(id, target);
+  (void)PromoteUnlocked(id, target, "prefetch");
 }
 
 void PayloadManager::Pin(const PayloadID& id, uint64_t duration_ms) {
@@ -1048,7 +1039,8 @@ void PayloadManager::Unpin(const PayloadID& id) {
   pins_.erase(Key(id));
 }
 
-PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier target) {
+PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier target, std::string_view trigger) {
+  const auto                          started_at    = std::chrono::steady_clock::now();
   auto                                payload_mutex = PayloadMutex(id);
   std::unique_lock<std::shared_mutex> payload_lock(*payload_mutex);
 
@@ -1136,6 +1128,7 @@ PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier targ
         PAYLOAD_LOG_WARN("promote: source removal failed after DB commit (orphaned source bytes)",
                          {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
                           payload::observability::StringField("error", e.what())});
+        payload::observability::Metrics::Instance().RecordStorageOrphan(TierName(source_tier));
       }
     }
   }
@@ -1148,6 +1141,8 @@ PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier targ
     UpdateTierBytes(source_tier, -static_cast<int64_t>(record->size_bytes));
     UpdateTierCount(source_tier, -1);
     UpdateTierCount(target, 1);
+    payload::observability::Metrics::Instance().RecordPromote(trigger, TierName(source_tier), TierName(target), record->size_bytes,
+                                                              std::chrono::duration<double>(std::chrono::steady_clock::now() - started_at).count());
   }
   return descriptor;
 }
@@ -1264,7 +1259,8 @@ void PayloadManager::HydrateCaches() {
   }
 }
 
-void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) {
+void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync, std::string_view origin) {
+  const auto                          started_at    = std::chrono::steady_clock::now();
   auto                                payload_mutex = PayloadMutex(id);
   std::unique_lock<std::shared_mutex> payload_lock(*payload_mutex);
 
@@ -1325,6 +1321,7 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
           PAYLOAD_LOG_WARN("spill void: source removal failed after DB commit (orphaned source bytes)",
                            {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
                             payload::observability::StringField("error", e.what())});
+          payload::observability::Metrics::Instance().RecordStorageOrphan(TierName(source_tier));
         }
       }
 
@@ -1345,15 +1342,17 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
         spill_targets_.erase(Key(id));
       }
 
-      // Not RecordSpillBytes: nothing was moved. METRICS.md defines
-      // payload.spill.bytes_total as bytes *moved* by spill operations, and
-      // counting a discard there inflates it — a VOID-terminated tier would
-      // report steady spill throughput while writing nothing anywhere.
+      // Not RecordSpill: nothing was moved. METRICS.md defines
+      // payload.spill.bytes as bytes *moved* by spills, and counting a discard
+      // there inflates it — a VOID-terminated tier would report steady spill
+      // throughput while writing nothing anywhere. It is a "voided" lifecycle
+      // event instead.
       UpdateTierBytes(source_tier, -static_cast<int64_t>(record->size_bytes));
       UpdateTierCount(source_tier, -1);
       if (metadata_cache_) {
         metadata_cache_->Remove(id);
       }
+      payload::observability::Metrics::Instance().RecordLifecycle("voided", TierName(source_tier));
 
       // The payload is gone, exactly as after Delete. The map entry for its
       // mutex is dropped by the handle when the last holder lets go; erasing it
@@ -1415,6 +1414,7 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
           PAYLOAD_LOG_WARN("spill: could not remove the target copy after a failed commit (orphaned target bytes)",
                            {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
                             payload::observability::StringField("error", remove_err.what())});
+          payload::observability::Metrics::Instance().RecordStorageOrphan(TierName(target));
         }
       }
       try {
@@ -1454,6 +1454,7 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
         PAYLOAD_LOG_WARN("spill: source removal failed after DB commit (orphaned source bytes)",
                          {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
                           payload::observability::StringField("error", e.what())});
+        payload::observability::Metrics::Instance().RecordStorageOrphan(TierName(source_tier));
       }
     }
   }
@@ -1475,7 +1476,8 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync) 
     }
   }
   if (source_tier != target) {
-    payload::observability::Metrics::Instance().RecordSpillBytes("background", record->size_bytes);
+    payload::observability::Metrics::Instance().RecordSpill(origin, TierName(source_tier), TierName(target), record->size_bytes,
+                                                            std::chrono::duration<double>(std::chrono::steady_clock::now() - started_at).count());
     // The target's bytes were reserved up front and kept at the commit.
     UpdateTierBytes(source_tier, -static_cast<int64_t>(record->size_bytes));
     UpdateTierCount(source_tier, -1);

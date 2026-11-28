@@ -124,10 +124,12 @@ class PayloadManager {
 
   void                                    ReleaseLease(const payload::manager::v1::LeaseID& lease_id);
   payload::manager::v1::PayloadDescriptor Promote(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier target);
-  void                                    ExecuteSpill(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier target, bool fsync);
-  void                                    Prefetch(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier target);
-  void                                    Pin(const payload::manager::v1::PayloadID& id, uint64_t duration_ms);
-  void                                    Unpin(const payload::manager::v1::PayloadID& id);
+  // origin labels the spill metrics: "background" for the spill workers,
+  // "rpc" for a blocking Spill call.
+  void ExecuteSpill(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier target, bool fsync, std::string_view origin = "background");
+  void Prefetch(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier target);
+  void Pin(const payload::manager::v1::PayloadID& id, uint64_t duration_ms);
+  void Unpin(const payload::manager::v1::PayloadID& id);
 
  private:
   static payload::util::UUID Key(const payload::manager::v1::PayloadID& id);
@@ -141,7 +143,9 @@ class PayloadManager {
   payload::manager::v1::PayloadDescriptor ResolveSnapshotLocked(const payload::manager::v1::PayloadID& id);
   // Takes the payload's exclusive lock itself; the name predates the removal
   // of the global delete_mutex_ its callers used to hold.
-  payload::manager::v1::PayloadDescriptor PromoteUnlocked(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier target);
+  // trigger labels the promote metrics: rpc | lease | prefetch.
+  payload::manager::v1::PayloadDescriptor PromoteUnlocked(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier target,
+                                                          std::string_view trigger);
 
   /*
     A reference to one payload's mutex that removes the map entry when the last
@@ -313,7 +317,9 @@ class PayloadManager {
 
   // Delete, with a caller-chosen deadline for the force wait, so ExpireStale
   // can give a whole batch one deadline instead of one each.
-  void DeleteUntil(const payload::manager::v1::PayloadID& id, bool force, std::chrono::steady_clock::time_point deadline);
+  // event is the lifecycle event recorded: "deleted", or "expired" for the TTL sweep.
+  void DeleteUntil(const payload::manager::v1::PayloadID& id, bool force, std::chrono::steady_clock::time_point deadline,
+                   std::string_view event = "deleted");
 
  public:
   // Wired by the factory once the configured tier limits are known.

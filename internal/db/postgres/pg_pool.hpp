@@ -3,10 +3,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <pqxx/pqxx>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace payload::db::postgres {
@@ -78,7 +80,22 @@ class PgPool : public std::enable_shared_from_this<PgPool> {
   };
   Stats GetStats() const;
 
+  // Telemetry hooks. The db library sits below observability, so the pool
+  // reports through these and the factory points them at the metrics. Set
+  // once, before the pool is shared; any may be left empty.
+  struct Events {
+    std::function<void(std::size_t idle, std::size_t in_use)> on_stats; // after every change
+    std::function<void(double seconds)>                       on_wait;  // per successful Acquire
+    std::function<void(std::string_view kind)>                on_error; // "pool_timeout" | "broken_connection"
+  };
+  void SetEvents(Events events);
+  // A transaction found its connection broken (pg_tx.cpp).
+  void ReportError(std::string_view kind) const;
+
  private:
+  // Reports idle and in-use counts through events_.on_stats. Called with
+  // mutex_ held.
+  void                              PublishStatsLocked() const;
   static void                       PrepareStatements(pqxx::connection& conn);
   std::shared_ptr<pqxx::connection> Wrap(pqxx::connection* conn);
   void                              Release(pqxx::connection* conn);
@@ -86,6 +103,7 @@ class PgPool : public std::enable_shared_from_this<PgPool> {
   std::string               conninfo_;
   std::size_t               max_connections_;
   std::chrono::milliseconds acquire_timeout_;
+  Events                    events_;
 
   mutable std::mutex                             mutex_;
   std::condition_variable                        cv_;
