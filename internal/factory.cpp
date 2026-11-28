@@ -105,16 +105,21 @@ std::shared_ptr<db::Repository> BuildRepository(const payload::runtime::config::
     // than silently diverging the snapshot cache.
     static constexpr int64_t                 kSingleInstanceLockId = 0x5041594C4F414400LL; // "PAYLOAD\0"
     static std::unique_ptr<pqxx::connection> s_pg_guard;                                   // held for process lifetime
-    s_pg_guard = std::make_unique<pqxx::connection>(database.postgres().connection_uri());
+    s_pg_guard  = std::make_unique<pqxx::connection>(database.postgres().connection_uri());
+    bool locked = false;
     {
       pqxx::nontransaction ntx(*s_pg_guard);
       auto                 res = ntx.exec("SELECT pg_try_advisory_lock($1);", pqxx::params{kSingleInstanceLockId});
-      if (res.empty() || !res[0][0].as<bool>()) {
-        s_pg_guard.reset();
-        throw std::runtime_error(
-            "payload-manager: another instance is already connected to this PostgreSQL database. "
-            "Only one payload-manager instance may run per database.");
-      }
+      locked                   = !res.empty() && res[0][0].as<bool>();
+    }
+    // Only once the transaction is gone: closing the connection while it was
+    // still open left ~nontransaction to unregister itself from a freed
+    // connection, so a second instance segfaulted instead of saying why.
+    if (!locked) {
+      s_pg_guard.reset();
+      throw std::runtime_error(
+          "payload-manager: another instance is already connected to this PostgreSQL database. "
+          "Only one payload-manager instance may run per database.");
     }
 
     auto pool = std::make_shared<db::postgres::PgPool>(database.postgres().connection_uri(), database.postgres().max_connections());

@@ -21,6 +21,9 @@ payload_manager_add_unit_test(payload_manager_unit_config_loader config_loader_t
 payload_manager_add_unit_test(payload_manager_unit_server_credentials server_credentials_test.cpp "config;server;tls")
 payload_manager_add_unit_test(payload_manager_unit_jwt_verifier jwt_verifier_test.cpp "auth;tls")
 payload_manager_add_unit_test(payload_manager_unit_auth_processor auth_processor_test.cpp "auth;tls")
+# Labelled parity too, so the Postgres single-instance case runs where a
+# database is provided; elsewhere it skips.
+payload_manager_add_unit_test(payload_manager_unit_factory factory_test.cpp "factory;shm;parity")
 # Reads the service protos to check every RPC has a scope.
 target_compile_definitions(payload_manager_unit_auth_processor PRIVATE PAYLOAD_MANAGER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 payload_manager_add_unit_test(payload_manager_unit_metrics_options metrics_options_test.cpp "config;metrics")
