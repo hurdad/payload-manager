@@ -1,9 +1,10 @@
 /*
-  Unit tests for medium-priority fixes in CatalogService:
+  CatalogService and the tier a request names:
 
-  - Allocate with TIER_UNSPECIFIED is rejected with InvalidState
-  - Promote with TIER_UNSPECIFIED is rejected with InvalidState
-  - Spill uses per-payload GetSpillTarget instead of hardcoded TIER_DISK_HOT
+  - Allocate and Promote with TIER_UNSPECIFIED are refused with InvalidState
+  - Spill without a target uses the payload's own spill target, DISK_HOT by
+    default
+  - ListPayloads with a tier filter returns only that tier's payloads
 */
 
 #include <gtest/gtest.h>
@@ -109,7 +110,7 @@ struct Fixture {
 } // namespace
 
 // Allocate with TIER_UNSPECIFIED must throw.
-TEST(CatalogServiceMediumFixes, AllocateUnspecifiedTierThrows) {
+TEST(CatalogServiceTierArguments, AllocateUnspecifiedTierThrows) {
   Fixture f;
 
   AllocatePayloadRequest req;
@@ -120,7 +121,7 @@ TEST(CatalogServiceMediumFixes, AllocateUnspecifiedTierThrows) {
 }
 
 // Allocate with TIER_RAM succeeds (regression — valid tier still works).
-TEST(CatalogServiceMediumFixes, AllocateValidTierSucceeds) {
+TEST(CatalogServiceTierArguments, AllocateValidTierSucceeds) {
   Fixture f;
 
   AllocatePayloadRequest req;
@@ -131,7 +132,7 @@ TEST(CatalogServiceMediumFixes, AllocateValidTierSucceeds) {
 }
 
 // Promote with TIER_UNSPECIFIED must throw.
-TEST(CatalogServiceMediumFixes, PromoteUnspecifiedTierThrows) {
+TEST(CatalogServiceTierArguments, PromoteUnspecifiedTierThrows) {
   Fixture f;
 
   // Allocate + commit a payload first.
@@ -152,7 +153,7 @@ TEST(CatalogServiceMediumFixes, PromoteUnspecifiedTierThrows) {
 }
 
 // Spill: default spill target (TIER_DISK_HOT) is used when no eviction policy set.
-TEST(CatalogServiceMediumFixes, SpillDefaultTargetIsDisk) {
+TEST(CatalogServiceTierArguments, SpillDefaultTargetIsDisk) {
   Fixture f;
 
   AllocatePayloadRequest alloc_req;
@@ -178,7 +179,7 @@ TEST(CatalogServiceMediumFixes, SpillDefaultTargetIsDisk) {
 // confirming that GetSpillTarget (not hardcoded TIER_DISK_HOT) is used. This
 // used to prove the same thing by spilling to an unconfigured tier and
 // expecting failure; Allocate now refuses that spill_target up front.
-TEST(CatalogServiceMediumFixes, SpillUsesPerPayloadTarget) {
+TEST(CatalogServiceTierArguments, SpillUsesPerPayloadTarget) {
   Fixture f;
 
   EvictionPolicy policy;
@@ -206,8 +207,8 @@ TEST(CatalogServiceMediumFixes, SpillUsesPerPayloadTarget) {
   EXPECT_EQ(f.manager->ResolveSnapshot(alloc_resp.payload_descriptor().payload_id()).tier(), TIER_OBJECT);
 }
 
-// Fix 10: ListPayloads with a tier filter only returns payloads on that tier.
-TEST(CatalogServiceMediumFixes, ListPayloadsTierFilter) {
+// ListPayloads with a tier filter only returns payloads on that tier.
+TEST(CatalogServiceTierArguments, ListPayloadsTierFilter) {
   Fixture f;
 
   // Allocate + commit a RAM payload.

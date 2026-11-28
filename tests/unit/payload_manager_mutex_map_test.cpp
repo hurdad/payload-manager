@@ -24,6 +24,7 @@
 namespace {
 
 using payload::core::PayloadManager;
+using payload::manager::v1::PAYLOAD_STATE_ACTIVE;
 using payload::manager::v1::PayloadID;
 using payload::manager::v1::TIER_DISK_HOT;
 using payload::manager::v1::TIER_RAM;
@@ -106,6 +107,25 @@ TEST(PayloadMutexMap, LivePayloadsHoldNoEntryBetweenOperations) {
 
   f.manager->Delete(desc.payload_id(), /*force=*/false);
   EXPECT_EQ(f.manager->TrackedPayloadMutexCount(), 0u);
+}
+
+// Deleting payloads leaves no entries, and an id allocated afterwards works
+// normally.
+TEST(PayloadMutexMap, DeletedPayloadsLeaveNoEntries) {
+  Fixture                f;
+  std::vector<PayloadID> ids;
+  for (int i = 0; i < 10; ++i) {
+    ids.push_back(f.manager->Commit(f.manager->Allocate(64, TIER_RAM).payload_id()).payload_id());
+  }
+  for (const auto& id : ids) (void)f.manager->ResolveSnapshot(id);
+  for (const auto& id : ids) f.manager->Delete(id, /*force=*/true);
+
+  EXPECT_EQ(f.manager->TrackedPayloadMutexCount(), 0u);
+  for (const auto& id : ids) {
+    EXPECT_THROW((void)f.manager->ResolveSnapshot(id), std::runtime_error) << "a deleted payload must not resolve";
+  }
+  const auto fresh = f.manager->Commit(f.manager->Allocate(64, TIER_RAM).payload_id());
+  EXPECT_EQ(f.manager->ResolveSnapshot(fresh.payload_id()).state(), PAYLOAD_STATE_ACTIVE);
 }
 
 // Many threads contending on one payload must still serialise on one mutex:

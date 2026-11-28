@@ -1,3 +1,8 @@
+// Promote, spill and delete commit the catalog change before touching
+// storage: the source copy is removed only after the new tier is committed,
+// a same-tier promote removes nothing, and a storage Remove that fails after
+// the delete has committed does not undo or fail the delete.
+
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -19,7 +24,6 @@ namespace {
 
 using payload::core::PayloadManager;
 using payload::lease::LeaseManager;
-using payload::manager::v1::PAYLOAD_STATE_ACTIVE;
 using payload::manager::v1::TIER_DISK_HOT;
 using payload::manager::v1::TIER_RAM;
 using payload::storage::StorageBackend;
@@ -262,7 +266,7 @@ class ThrowingRemoveBackend final : public StorageBackend {
 // ---------------------------------------------------------------------------
 // Test: Promote commits DB before removing source data
 // ---------------------------------------------------------------------------
-TEST(PayloadManagerCriticalFixes, PromoteCommitsDbBeforeSourceRemoval) {
+TEST(PayloadManagerCommitOrder, PromoteCommitsDbBeforeSourceRemoval) {
   auto log          = std::make_shared<std::vector<std::string>>();
   auto ram_backend  = std::make_shared<OrderTrackingBackend>(TIER_RAM, log);
   auto disk_backend = std::make_shared<OrderTrackingBackend>(TIER_DISK_HOT, log);
@@ -302,7 +306,7 @@ TEST(PayloadManagerCriticalFixes, PromoteCommitsDbBeforeSourceRemoval) {
 // Test: ExecuteSpill uses two-phase commit: SPILLING before bytes move, then
 //       tier change committed before source removal.
 // ---------------------------------------------------------------------------
-TEST(PayloadManagerCriticalFixes, SpillCommitsDbBeforeSourceRemoval) {
+TEST(PayloadManagerCommitOrder, SpillCommitsDbBeforeSourceRemoval) {
   auto log          = std::make_shared<std::vector<std::string>>();
   auto ram_backend  = std::make_shared<OrderTrackingBackend>(TIER_RAM, log);
   auto disk_backend = std::make_shared<OrderTrackingBackend>(TIER_DISK_HOT, log);
@@ -343,7 +347,7 @@ TEST(PayloadManagerCriticalFixes, SpillCommitsDbBeforeSourceRemoval) {
 // ---------------------------------------------------------------------------
 // Test: Promote with same tier does not remove data
 // ---------------------------------------------------------------------------
-TEST(PayloadManagerCriticalFixes, PromoteSameTierIsNoop) {
+TEST(PayloadManagerCommitOrder, PromoteSameTierIsNoop) {
   auto log          = std::make_shared<std::vector<std::string>>();
   auto ram_backend  = std::make_shared<OrderTrackingBackend>(TIER_RAM, log);
   auto disk_backend = std::make_shared<OrderTrackingBackend>(TIER_DISK_HOT, log);
@@ -369,51 +373,9 @@ TEST(PayloadManagerCriticalFixes, PromoteSameTierIsNoop) {
 }
 
 // ---------------------------------------------------------------------------
-// Test: Delete prunes per-payload mutex from the map
-// ---------------------------------------------------------------------------
-TEST(PayloadManagerCriticalFixes, DeletePrunesPayloadMutex) {
-  auto lease_mgr = std::make_shared<LeaseManager>();
-  auto log       = std::make_shared<std::vector<std::string>>();
-
-  auto                                      ram_backend = std::make_shared<OrderTrackingBackend>(TIER_RAM, log);
-  payload::storage::StorageFactory::TierMap storage;
-  storage[TIER_RAM]      = ram_backend;
-  storage[TIER_DISK_HOT] = std::make_shared<OrderTrackingBackend>(TIER_DISK_HOT, log);
-
-  PayloadManager manager(std::move(storage), lease_mgr, std::make_shared<payload::db::memory::MemoryRepository>());
-
-  // Allocate and commit several payloads, then delete them all.
-  std::vector<payload::manager::v1::PayloadID> ids;
-  for (int i = 0; i < 10; ++i) {
-    auto desc = manager.Commit(manager.Allocate(64, TIER_RAM).payload_id());
-    ids.push_back(desc.payload_id());
-  }
-
-  // Access each one to ensure mutexes are created.
-  for (const auto& id : ids) {
-    (void)manager.ResolveSnapshot(id);
-  }
-
-  // Delete all payloads.
-  for (const auto& id : ids) {
-    manager.Delete(id, /*force=*/true);
-  }
-
-  // Verify deleted payloads are truly gone by confirming ResolveSnapshot throws.
-  for (const auto& id : ids) {
-    EXPECT_THROW((void)manager.ResolveSnapshot(id), std::runtime_error) << "deleted payload should not be resolvable";
-  }
-
-  // After deletion, new allocations should work fine (no stale mutex interference).
-  auto fresh    = manager.Commit(manager.Allocate(64, TIER_RAM).payload_id());
-  auto snapshot = manager.ResolveSnapshot(fresh.payload_id());
-  EXPECT_EQ(snapshot.state(), PAYLOAD_STATE_ACTIVE);
-}
-
-// ---------------------------------------------------------------------------
 // Test: Spill preserves data in destination after source removal
 // ---------------------------------------------------------------------------
-TEST(PayloadManagerCriticalFixes, SpillDataAvailableInDestAfterComplete) {
+TEST(PayloadManagerCommitOrder, SpillDataAvailableInDestAfterComplete) {
   auto log          = std::make_shared<std::vector<std::string>>();
   auto ram_backend  = std::make_shared<OrderTrackingBackend>(TIER_RAM, log);
   auto disk_backend = std::make_shared<OrderTrackingBackend>(TIER_DISK_HOT, log);
@@ -441,25 +403,9 @@ TEST(PayloadManagerCriticalFixes, SpillDataAvailableInDestAfterComplete) {
 }
 
 // ---------------------------------------------------------------------------
-// Test: Allocate with zero bytes throws
-// ---------------------------------------------------------------------------
-TEST(PayloadManagerCriticalFixes, AllocateZeroBytesThrows) {
-  auto log       = std::make_shared<std::vector<std::string>>();
-  auto backend   = std::make_shared<OrderTrackingBackend>(TIER_RAM, log);
-  auto lease_mgr = std::make_shared<LeaseManager>();
-
-  payload::storage::StorageFactory::TierMap storage;
-  storage[TIER_RAM] = backend;
-
-  PayloadManager manager(std::move(storage), lease_mgr, std::make_shared<payload::db::memory::MemoryRepository>());
-
-  EXPECT_THROW((void)manager.Allocate(0, TIER_RAM), payload::util::InvalidArgument) << "Allocate(0) must throw payload::util::InvalidArgument";
-}
-
-// ---------------------------------------------------------------------------
 // Test: Delete succeeds even when storage Remove throws
 // ---------------------------------------------------------------------------
-TEST(PayloadManagerCriticalFixes, DeleteSucceedsWhenStorageRemoveThrows) {
+TEST(PayloadManagerCommitOrder, DeleteSucceedsWhenStorageRemoveThrows) {
   auto lease_mgr = std::make_shared<LeaseManager>();
   auto backend   = std::make_shared<ThrowingRemoveBackend>(TIER_RAM);
 
