@@ -111,6 +111,17 @@ class StorageBackend {
   }
 
   // ------------------------------------------------------------------
+  // Durability
+  // ------------------------------------------------------------------
+  /*
+    Make bytes a client wrote into an allocated payload durable, before
+    CommitPayload records it as DURABLE. A no-op for every tier but the local
+    disk ones, and for those unless their tier config asks for fsync.
+  */
+  virtual void Sync(const payload::manager::v1::PayloadID&) {
+  }
+
+  // ------------------------------------------------------------------
   // Live free space
   // ------------------------------------------------------------------
   /*

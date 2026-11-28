@@ -658,6 +658,13 @@ PayloadDescriptor PayloadManager::Commit(const PayloadID& id) {
     throw payload::util::InvalidState(
         "commit payload: TIER_OBJECT payloads are finished with ImportPayload once the upload is done, not CommitPayload");
   }
+  if (IsDurableTier(static_cast<Tier>(record->tier))) {
+    // The client wrote through its own mapping; with the tier's fsync set,
+    // those bytes reach the disk before the catalog calls them DURABLE.
+    if (const auto it = storage_.find(static_cast<Tier>(record->tier)); it != storage_.end() && it->second) {
+      it->second->Sync(id);
+    }
+  }
   record->state = IsDurableTier(static_cast<Tier>(record->tier)) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
   record->version++;
   ThrowIfDbError(repository_->UpdatePayload(*tx, *record), "commit payload");

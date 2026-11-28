@@ -263,6 +263,8 @@ all clean.
    looks sufficient once the rank table is correct.
 3. **Metric label name** — `disk_cold` vs `disk_cold` vs `disk2`. Whatever ships
    is permanent in the dashboards; `docs/METRICS.md` needs the matching update.
-4. **`fsync` on the cold level.** `DiskTierConfig` carries it, but HDD fsync
-   latency is a different order of magnitude. Probably wants a different default
-   from the nvme level.
+4. **`fsync` on the cold level.** `DiskTierConfig.fsync` is honoured on both
+   levels: with it set, every write to the tier (spill, promote, and a client's
+   commit of a payload allocated there) fsyncs the file and its directory before
+   the catalog records it. HDD fsync latency is a different order of magnitude,
+   so the cold level probably wants a different default from the nvme level.

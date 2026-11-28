@@ -46,7 +46,7 @@ StorageFactory::TierMap StorageFactory::Build(const payload::runtime::config::St
   std::filesystem::path disk_root =
       cfg.disk_hot().root_path().empty() ? std::filesystem::path{"/tmp/payload-manager"} : std::filesystem::path{cfg.disk_hot().root_path()};
   stores.emplace(payload::manager::v1::TIER_DISK_HOT,
-                 std::make_shared<DiskArrowStore>(std::move(disk_root), payload::manager::v1::TIER_DISK_HOT, perms));
+                 std::make_shared<DiskArrowStore>(std::move(disk_root), payload::manager::v1::TIER_DISK_HOT, perms, cfg.disk_hot().fsync()));
 
   // The cold level is opt-in. An empty root_path means no TIER_DISK_COLD entry
   // in the map at all, which is what keeps the demotion chain at DISK → OBJECT
@@ -55,7 +55,8 @@ StorageFactory::TierMap StorageFactory::Build(const payload::runtime::config::St
   // worse than no cold tier.
   if (!cfg.disk_cold().root_path().empty()) {
     stores.emplace(payload::manager::v1::TIER_DISK_COLD,
-                   std::make_shared<DiskArrowStore>(std::filesystem::path{cfg.disk_cold().root_path()}, payload::manager::v1::TIER_DISK_COLD, perms));
+                   std::make_shared<DiskArrowStore>(std::filesystem::path{cfg.disk_cold().root_path()}, payload::manager::v1::TIER_DISK_COLD, perms,
+                                                    cfg.disk_cold().fsync()));
   }
 
   if (!cfg.object().root_path().empty()) {

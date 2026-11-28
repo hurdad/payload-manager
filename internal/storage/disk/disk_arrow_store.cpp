@@ -36,9 +36,40 @@ std::string Key(const PayloadID& id) {
 
 } // namespace
 
-DiskArrowStore::DiskArrowStore(std::filesystem::path root, Tier tier, payload::util::FilePermissions data_permissions)
-    : root_(std::move(root)), tier_(tier), data_permissions_(data_permissions) {
+namespace {
+
+// fsync a file or directory by path. Throws: a sync that fails means the
+// bytes may not be on disk, and the caller is about to say they are.
+void SyncPath(const std::filesystem::path& path, int flags) {
+  const int fd = open(path.c_str(), flags | O_CLOEXEC);
+  if (fd < 0) {
+    throw std::runtime_error("disk fsync: open failed for " + path.string() + ": " + std::strerror(errno));
+  }
+  const int rc    = ::fsync(fd);
+  const int saved = errno;
+  close(fd);
+  if (rc != 0) {
+    throw std::runtime_error("disk fsync failed for " + path.string() + ": " + std::strerror(saved));
+  }
+}
+
+void SyncDirectory(const std::filesystem::path& dir) {
+  SyncPath(dir, O_RDONLY | O_DIRECTORY);
+}
+
+} // namespace
+
+DiskArrowStore::DiskArrowStore(std::filesystem::path root, Tier tier, payload::util::FilePermissions data_permissions, bool fsync)
+    : root_(std::move(root)), tier_(tier), data_permissions_(data_permissions), fsync_(fsync) {
   std::filesystem::create_directories(root_);
+  // Leftovers of a Write or WriteSidecar a crash interrupted.
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it(root_, ec), end; !ec && it != end; it.increment(ec)) {
+    if (it->path().extension() == ".tmp") {
+      std::error_code remove_ec;
+      std::filesystem::remove(it->path(), remove_ec);
+    }
+  }
 }
 
 /*
@@ -91,16 +122,45 @@ uint64_t DiskArrowStore::Size(const PayloadID& id) {
       write tmp → flush → rename
 */
 void DiskArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::Buffer>& buffer, bool fsync) {
-  auto final_path = PayloadPath(root_, Key(id));
-  auto tmp_path   = final_path.string() + ".tmp";
+  auto       final_path = PayloadPath(root_, Key(id));
+  auto       tmp_path   = final_path.string() + ".tmp";
+  const bool sync       = fsync || fsync_;
 
+  // Plain POSIX rather than arrow::io::FileOutputStream, whose Flush() does
+  // not fsync: with it, fsync=true reached the disk no sooner than false.
   {
-    auto out = Unwrap(arrow::io::FileOutputStream::Open(tmp_path));
-    Unwrap(out->Write(buffer->data(), buffer->size()));
-
-    if (fsync) Unwrap(out->Flush());
-
-    Unwrap(out->Close());
+    const int fd = open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+    if (fd < 0) {
+      throw std::runtime_error("disk write: open failed for " + tmp_path + ": " + std::strerror(errno));
+    }
+    const auto* data = buffer->data();
+    auto        left = static_cast<size_t>(buffer->size());
+    while (left > 0) {
+      const ssize_t n = ::write(fd, data, left);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) {
+        const int saved = errno;
+        close(fd);
+        std::error_code ec;
+        std::filesystem::remove(tmp_path, ec);
+        throw std::runtime_error("disk write: write failed for " + tmp_path + ": " + std::strerror(saved));
+      }
+      data += n;
+      left -= static_cast<size_t>(n);
+    }
+    if (sync && ::fsync(fd) != 0) {
+      const int saved = errno;
+      close(fd);
+      std::error_code ec;
+      std::filesystem::remove(tmp_path, ec);
+      throw std::runtime_error("disk write: fsync failed for " + tmp_path + ": " + std::strerror(saved));
+    }
+    if (close(fd) != 0) {
+      const int       saved = errno;
+      std::error_code ec;
+      std::filesystem::remove(tmp_path, ec);
+      throw std::runtime_error("disk write: close failed for " + tmp_path + ": " + std::strerror(saved));
+    }
   }
 
   try {
@@ -113,6 +173,14 @@ void DiskArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::Buf
     std::filesystem::remove(tmp_path, ec);
     throw;
   }
+  // The rename is only durable once the directory entry is.
+  if (sync) SyncDirectory(root_);
+}
+
+void DiskArrowStore::Sync(const PayloadID& id) {
+  if (!fsync_) return;
+  SyncPath(PayloadPath(root_, Key(id)), O_RDONLY);
+  SyncDirectory(root_);
 }
 
 /*
