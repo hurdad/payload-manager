@@ -79,6 +79,8 @@ payload_manager_add_unit_test(payload_manager_unit_import payload_manager_import
 payload_manager_add_unit_test(payload_manager_unit_void_tier void_tier_test.cpp "tiering;void;eviction")
 payload_manager_add_unit_test(payload_manager_unit_disk_cold_tier disk_cold_tier_test.cpp "tiering;disk;cold;eviction")
 payload_manager_add_unit_test(payload_manager_unit_round3_fixes round3_fixes_test.cpp "payload;tiering;spill;lease;stream")
+payload_manager_add_unit_test(payload_manager_unit_payload_manager_restart payload_manager_restart_test.cpp "payload;spill")
+payload_manager_add_unit_test(payload_manager_unit_memory_repository_expiry_batch memory_repository_expiry_batch_test.cpp "payload")
 payload_manager_add_unit_test(payload_manager_unit_error_class error_class_test.cpp "grpc;errors")
 
 if(TARGET payload_manager::client)

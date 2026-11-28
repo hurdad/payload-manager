@@ -67,8 +67,8 @@ class HookedRepository : public Repository {
     return inner_.DeletePayload(tx, id);
   }
 
-  std::vector<payload::db::model::PayloadRecord> ListExpiredPayloads(Transaction& tx, uint64_t now_ms) override {
-    return inner_.ListExpiredPayloads(tx, now_ms);
+  std::vector<payload::db::model::PayloadRecord> ListExpiredPayloads(Transaction& tx, uint64_t now_ms, std::size_t limit) override {
+    return inner_.ListExpiredPayloads(tx, now_ms, limit);
   }
 
   Result LockPayload(Transaction& tx, const std::string& id) override {

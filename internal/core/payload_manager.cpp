@@ -594,8 +594,11 @@ void PayloadManager::ExpireStale() {
 
   const uint64_t now_ms = payload::util::ToUnixMillis(payload::util::Now());
 
-  auto       tx      = repository_->Begin();
-  const auto expired = repository_->ListExpiredPayloads(*tx, now_ms);
+  // A batch per tick: the rest are picked up on the next one, 100 ms later,
+  // with eviction having run in between.
+  constexpr std::size_t kExpireBatch = 500;
+  auto                  tx           = repository_->Begin();
+  const auto            expired      = repository_->ListExpiredPayloads(*tx, now_ms, kExpireBatch);
   tx->Commit();
 
   // One deadline for the whole batch, with every payload's leases invalidated
@@ -1148,9 +1151,48 @@ PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier targ
 }
 
 void PayloadManager::HydrateCaches() {
-  auto       tx      = repository_->Begin();
-  const auto records = repository_->ListPayloads(*tx);
+  // The listing the caches are built from, then the version bump and
+  // SPILLING recovery in the same transaction, in one statement where the
+  // repository can (Repository::PrepareForRestart), with the same change
+  // applied to the listing in memory.
+  //
+  // The in-memory LeaseTable is empty after a restart; the bump is what tells
+  // a client holding a descriptor from before it that placement may have
+  // changed while the server was down.
+  PAYLOAD_LOG_WARN("startup: in-memory lease table cleared; bumping payload versions to invalidate pre-restart descriptors");
+  auto tx      = repository_->Begin();
+  auto records = repository_->ListPayloads(*tx);
+  ThrowIfDbError(repository_->PrepareForRestart(*tx), "startup: bump payload versions");
   tx->Commit();
+
+  // A payload a crash left SPILLING has its bytes on the tier its record
+  // names; a copy on any other local tier is what the interrupted spill wrote,
+  // possibly complete. Remove those, then apply the bump in memory.
+  std::size_t recovered    = 0;
+  std::size_t stray_copies = 0;
+  for (auto& record : records) {
+    if (record.state == PAYLOAD_STATE_SPILLING) {
+      ++recovered;
+      const PayloadID id = payload::util::ToProto(record.id);
+      for (const Tier other : {TIER_RAM, TIER_DISK_HOT, TIER_DISK_COLD}) {
+        if (other == record.tier) continue;
+        const auto it = storage_.find(other);
+        if (it == storage_.end() || !it->second) continue;
+        try {
+          it->second->Remove(id);
+        } catch (const std::exception&) {
+          continue; // nothing there, which is the usual case
+        }
+        ++stray_copies;
+      }
+    }
+    (void)payload::db::Repository::RestartBump(record);
+  }
+  if (recovered > 0) {
+    PAYLOAD_LOG_WARN("startup: recovered payloads a crash left mid-spill",
+                     {payload::observability::IntField("payloads", static_cast<int64_t>(recovered)),
+                      payload::observability::IntField("stray_copies_removed", static_cast<int64_t>(stray_copies))});
+  }
 
   using payload::manager::core::v1::EVICTION_PRIORITY_NEVER;
 
@@ -1159,52 +1201,24 @@ void PayloadManager::HydrateCaches() {
   std::unordered_map<payload::util::UUID, PayloadDescriptor> new_snapshot_cache;
 
   for (const auto& record : records) {
-    auto descriptor = ToPayloadDescriptor(record, shm_prefix_);
-    try {
-      PopulateLocation(&descriptor);
-    } catch (const std::exception&) {
-      // best-effort: ignore hydration failures for missing/evicted bytes; the descriptor is rebuilt on demand.
+    // Not cached: an object payload's location costs a request to the object
+    // store, and at startup that was one per object payload, in sequence,
+    // before the server listened. ResolveSnapshot fills it in on first use.
+    if (record.tier != TIER_OBJECT) {
+      auto descriptor = ToPayloadDescriptor(record, shm_prefix_);
+      try {
+        PopulateLocation(&descriptor);
+      } catch (const std::exception&) {
+        // best-effort: ignore hydration failures for missing/evicted bytes; the descriptor is rebuilt on demand.
+      }
+      new_snapshot_cache[record.id] = descriptor;
     }
-    new_snapshot_cache[record.id] = descriptor;
 
     if (record.no_evict || record.eviction_priority == static_cast<int>(EVICTION_PRIORITY_NEVER)) {
       new_no_evict.insert(record.id);
     }
 
     new_spill_targets[record.id] = (record.spill_target != 0) ? static_cast<Tier>(record.spill_target) : TIER_DISK_HOT;
-  }
-
-  // Bump the persisted version for every non-terminal payload so that any
-  // PayloadDescriptor a client cached before this restart is clearly stale.
-  // The in-memory LeaseTable is empty after a restart; without this bump a
-  // client could re-acquire a lease and receive the same version it already
-  // cached, with no signal that placement may have changed during downtime.
-  //
-  // Note: this version bump runs in a second transaction after the initial
-  // ListPayloads snapshot.  Payloads allocated concurrently between the two
-  // transactions are not bumped, but that is harmless — those payloads are
-  // brand new and carry no pre-restart cached descriptors.
-  {
-    PAYLOAD_LOG_WARN("startup: in-memory lease table cleared; bumping payload versions to invalidate pre-restart descriptors");
-    auto bump_tx = repository_->Begin();
-    for (const auto& record : records) {
-      if (record.state == PAYLOAD_STATE_DELETED || record.state == PAYLOAD_STATE_EXPIRED) {
-        continue;
-      }
-      db::model::PayloadRecord bumped = record;
-      bumped.version++;
-      const auto bump_result = repository_->UpdatePayload(*bump_tx, bumped);
-      if (!bump_result && bump_result.code != payload::db::ErrorCode::NotFound) {
-        PAYLOAD_LOG_WARN("hydrate: version bump update failed",
-                         {payload::observability::StringField("payload_id", payload::util::ToString(record.id)),
-                          payload::observability::StringField("error", bump_result.message)});
-      }
-      auto it = new_snapshot_cache.find(record.id);
-      if (it != new_snapshot_cache.end()) {
-        it->second.set_version(bumped.version);
-      }
-    }
-    bump_tx->Commit();
   }
 
   {

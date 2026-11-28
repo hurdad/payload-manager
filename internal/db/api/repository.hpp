@@ -83,7 +83,41 @@ class Repository {
 
   virtual Result DeletePayload(Transaction&, const payload::util::UUID& id) = 0;
 
-  virtual std::vector<model::PayloadRecord> ListExpiredPayloads(Transaction&, uint64_t now_ms) = 0;
+  // At most `limit` payloads whose TTL has passed. Expiry takes them a batch
+  // at a time, so a backlog (after downtime, or a large batch sharing a TTL)
+  // does not stall the tiering loop behind one enormous delete.
+  virtual std::vector<model::PayloadRecord> ListExpiredPayloads(Transaction&, uint64_t now_ms, std::size_t limit = kNoLimit) = 0;
+
+  // Run once at startup, before the caches are built. Every payload not
+  // DELETED or EXPIRED gets its version bumped, so descriptors cached before
+  // the restart are visibly stale; one left SPILLING by a crash mid-copy goes
+  // back to ACTIVE or DURABLE on the tier its record names, where its bytes
+  // still are (a spill removes the source only after the new tier commits).
+  // The default goes payload by payload; the Postgres repository does it in
+  // one statement.
+  virtual Result PrepareForRestart(Transaction& tx) {
+    for (auto r : ListPayloads(tx)) {
+      if (!RestartBump(r)) continue;
+      const auto res = UpdatePayload(tx, r);
+      if (!res && res.code != ErrorCode::NotFound) return res;
+    }
+    return Result::Ok();
+  }
+
+  // What PrepareForRestart does to one record; false for a record it leaves
+  // alone. Public so the cache can apply the same change without re-reading.
+  static bool RestartBump(model::PayloadRecord& r) {
+    using namespace payload::manager::v1;
+    if (r.state == PAYLOAD_STATE_DELETED || r.state == PAYLOAD_STATE_EXPIRED) return false;
+    ++r.version;
+    if (r.state == PAYLOAD_STATE_SPILLING) {
+      const bool durable = r.tier == TIER_DISK_HOT || r.tier == TIER_DISK_COLD || r.tier == TIER_OBJECT;
+      r.state            = durable ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
+    }
+    return true;
+  }
+
+  static constexpr std::size_t kNoLimit = static_cast<std::size_t>(-1);
 
   // ---------------------------------------------------------------------
   // Metadata (current snapshot)

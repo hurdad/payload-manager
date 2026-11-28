@@ -146,13 +146,19 @@ Result MemoryRepository::DeletePayload(Transaction& t, const payload::util::UUID
   return Result::Ok();
 }
 
-std::vector<model::PayloadRecord> MemoryRepository::ListExpiredPayloads(Transaction& t, uint64_t now_ms) {
+std::vector<model::PayloadRecord> MemoryRepository::ListExpiredPayloads(Transaction& t, uint64_t now_ms, std::size_t limit) {
   std::vector<model::PayloadRecord> out;
   for (const auto& [_, record] : TX(t).View().payloads) {
     if (record.expires_at_ms > 0 && record.expires_at_ms <= now_ms) {
       out.push_back(record);
     }
   }
+  // Soonest expired first, as Postgres orders them, so a limited batch is the
+  // same batch on both.
+  std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+    return a.expires_at_ms != b.expires_at_ms ? a.expires_at_ms < b.expires_at_ms : payload::util::ToString(a.id) < payload::util::ToString(b.id);
+  });
+  if (out.size() > limit) out.resize(limit);
   return out;
 }
 

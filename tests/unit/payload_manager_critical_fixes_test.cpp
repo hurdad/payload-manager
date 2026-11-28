@@ -110,8 +110,8 @@ class LoggingRepository final : public payload::db::Repository {
   payload::db::Result DeletePayload(payload::db::Transaction& t, const payload::util::UUID& id) override {
     return inner_->DeletePayload(Unwrap(t), id);
   }
-  std::vector<payload::db::model::PayloadRecord> ListExpiredPayloads(payload::db::Transaction& t, uint64_t now_ms) override {
-    return inner_->ListExpiredPayloads(Unwrap(t), now_ms);
+  std::vector<payload::db::model::PayloadRecord> ListExpiredPayloads(payload::db::Transaction& t, uint64_t now_ms, std::size_t limit) override {
+    return inner_->ListExpiredPayloads(Unwrap(t), now_ms, limit);
   }
   payload::db::Result LockPayload(payload::db::Transaction& t, const std::string& id) override {
     return inner_->LockPayload(Unwrap(t), id);

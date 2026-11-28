@@ -3,8 +3,10 @@
 #include <google/protobuf/struct.pb.h>
 #include <google/protobuf/util/json_util.h>
 
+#include <algorithm>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -182,14 +184,16 @@ Result PgRepository::UpdatePayload(Transaction& t, const model::PayloadRecord& r
   }
 }
 
-std::vector<model::PayloadRecord> PgRepository::ListExpiredPayloads(Transaction& t, uint64_t now_ms) {
+std::vector<model::PayloadRecord> PgRepository::ListExpiredPayloads(Transaction& t, uint64_t now_ms, std::size_t limit) {
   try {
-    auto res = TX(t).Work().exec(
+    // No limit is INT64_MAX: LIMIT takes a bigint.
+    const auto bound = static_cast<int64_t>(std::min<std::size_t>(limit, static_cast<std::size_t>(std::numeric_limits<int64_t>::max())));
+    auto       res   = TX(t).Work().exec(
         "SELECT "
-        "id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,spill_target,created_at_ms,min_residency_tier,require_durable,"
-        "labels::text FROM payload"
-        " WHERE expires_at_ms > 0 AND expires_at_ms <= $1;",
-        pqxx::params{now_ms});
+                "id,tier,state,size_bytes,version,expires_at_ms,no_evict,eviction_priority,spill_target,created_at_ms,min_residency_tier,require_durable,"
+                "labels::text FROM payload"
+                " WHERE expires_at_ms > 0 AND expires_at_ms <= $1 ORDER BY expires_at_ms, id::text LIMIT $2;",
+        pqxx::params{now_ms, bound});
 
     std::vector<model::PayloadRecord> records;
     records.reserve(res.size());
@@ -197,6 +201,20 @@ std::vector<model::PayloadRecord> PgRepository::ListExpiredPayloads(Transaction&
     return records;
   } catch (const std::exception& e) {
     throw std::runtime_error(std::string("ListExpiredPayloads failed: ") + e.what());
+  }
+}
+
+Result PgRepository::PrepareForRestart(Transaction& t) {
+  try {
+    // Repository::RestartBump, as one statement: a million payloads used to
+    // be a million UPDATE round trips before the server listened.
+    TX(t).Work().exec(
+        "UPDATE payload SET version = version + 1,"
+        " state = CASE WHEN state = 3 THEN (CASE WHEN tier IN (3, 4, 7) THEN 4 ELSE 2 END) ELSE state END"
+        " WHERE state NOT IN (7, 8);");
+    return Result::Ok();
+  } catch (const std::exception& e) {
+    return Translate(e);
   }
 }
 

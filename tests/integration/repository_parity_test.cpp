@@ -600,6 +600,48 @@ void VerifyListingCountingAndExpiry(Repository& repo) {
   assert(expired.size() == 2);
   assert((expired[0] == ids[0] && expired[1] == ids[1]) || (expired[0] == ids[1] && expired[1] == ids[0]));
 
+  // A limited batch is the soonest expired, in order, on both backends.
+  const auto all_expired = repo.ListExpiredPayloads(*tx, 5'000);
+  assert(std::is_sorted(all_expired.begin(), all_expired.end(), [](const auto& a, const auto& b) { return a.expires_at_ms < b.expires_at_ms; }));
+  const auto batch = repo.ListExpiredPayloads(*tx, 5'000, 1);
+  assert(batch.size() == 1 && batch[0].id == all_expired[0].id);
+
+  tx->Rollback();
+}
+
+// PrepareForRestart: every live payload's version goes up, a payload left
+// SPILLING returns to the state its tier implies, and DELETED and EXPIRED rows
+// are left alone. Postgres does it in one statement, the default payload by
+// payload, so this is the check that the two agree.
+void VerifyPrepareForRestart(Repository& repo) {
+  auto tx = repo.Begin();
+  struct Case {
+    payload::manager::v1::Tier         tier;
+    payload::manager::v1::PayloadState state;
+    payload::manager::v1::PayloadState after;
+    uint64_t                           version_after;
+  };
+  using namespace payload::manager::v1;
+  const std::vector<Case> cases = {
+      {TIER_RAM, PAYLOAD_STATE_ACTIVE, PAYLOAD_STATE_ACTIVE, 2},         {TIER_RAM, PAYLOAD_STATE_SPILLING, PAYLOAD_STATE_ACTIVE, 2},
+      {TIER_DISK_HOT, PAYLOAD_STATE_SPILLING, PAYLOAD_STATE_DURABLE, 2}, {TIER_DISK_COLD, PAYLOAD_STATE_SPILLING, PAYLOAD_STATE_DURABLE, 2},
+      {TIER_DISK_HOT, PAYLOAD_STATE_DURABLE, PAYLOAD_STATE_DURABLE, 2},  {TIER_RAM, PAYLOAD_STATE_ALLOCATED, PAYLOAD_STATE_ALLOCATED, 2},
+      {TIER_RAM, PAYLOAD_STATE_DELETED, PAYLOAD_STATE_DELETED, 1},       {TIER_RAM, PAYLOAD_STATE_EXPIRED, PAYLOAD_STATE_EXPIRED, 1},
+  };
+  std::vector<payload::util::UUID> ids;
+  for (const auto& c : cases) {
+    PayloadRecord r{.id = payload::util::GenerateUUID(), .tier = c.tier, .state = c.state, .size_bytes = 1, .version = 1};
+    assert(repo.InsertPayload(*tx, r));
+    ids.push_back(r.id);
+  }
+  assert(repo.PrepareForRestart(*tx));
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    const auto r = repo.GetPayload(*tx, ids[i]);
+    assert(r.has_value());
+    assert(r->state == cases[i].after);
+    assert(r->tier == cases[i].tier);
+    assert(r->version == cases[i].version_after);
+  }
   tx->Rollback();
 }
 
@@ -823,6 +865,7 @@ void RunBackendSuite(BackendFactory& backend) {
   VerifyLineageReadWrite(*repo, payload::util::GenerateUUID(), payload::util::GenerateUUID());
   VerifyRollbackBehavior(*repo, payload::util::GenerateUUID());
   VerifyListingCountingAndExpiry(*repo);
+  VerifyPrepareForRestart(*repo);
   VerifyReferentialIntegrity(*repo);
   VerifyPayloadLock(*repo);
   VerifyLabels(*repo);

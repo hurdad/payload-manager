@@ -26,7 +26,7 @@ class MemoryRepository final : public db::Repository {
   Result SetPayloadLabels(Transaction&, const payload::util::UUID& id, const std::map<std::string, std::string>& labels) override;
   Result UpdatePayload(Transaction&, const model::PayloadRecord&) override;
   Result DeletePayload(Transaction&, const payload::util::UUID&) override;
-  std::vector<model::PayloadRecord> ListExpiredPayloads(Transaction&, uint64_t now_ms) override;
+  std::vector<model::PayloadRecord> ListExpiredPayloads(Transaction&, uint64_t now_ms, std::size_t limit = kNoLimit) override;
 
   Result LockPayload(Transaction&, const std::string& id) override;
 
