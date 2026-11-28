@@ -403,6 +403,20 @@ TEST(Round3, AppendWithAMalformedPayloadIdIsInvalidArgument) {
   EXPECT_THROW(streams.Append(append), payload::util::InvalidArgument);
 }
 
+TEST(Round3, AStreamTagThatIsNotUtf8IsRefusedNotStoredBlank) {
+  auto                            repo = std::make_shared<payload::db::memory::MemoryRepository>();
+  payload::service::StreamService streams(Ctx(repo));
+  CreateStreamRequest             create;
+  create.mutable_stream()->set_name("tags");
+  streams.CreateStream(create);
+  AppendRequest append;
+  *append.mutable_stream() = create.stream();
+  auto* item               = append.add_items();
+  item->mutable_payload_id()->set_value(std::string(16, 'c'));
+  (*item->mutable_tags())["camera"] = std::string("\xff\xfe", 2);
+  EXPECT_THROW(streams.Append(append), payload::util::InvalidArgument);
+}
+
 TEST(Round3, SpillTakesAtMost512Ids) {
   Env                              env;
   payload::service::CatalogService catalog(Ctx(env.repo, env.manager));

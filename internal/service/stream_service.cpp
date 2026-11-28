@@ -15,6 +15,7 @@
 #include "internal/service/observe_rpc.hpp"
 #include "internal/util/errors.hpp"
 #include "internal/util/time.hpp"
+#include "internal/util/utf8.hpp"
 #include "internal/util/uuid.hpp"
 #include "payload/manager/v1.hpp"
 
@@ -58,15 +59,20 @@ void ThrowIfError(const payload::db::Result& result, const std::string& prefix) 
 std::string SerializeTags(const google::protobuf::Map<std::string, std::string>& tags) {
   google::protobuf::Struct as_struct;
   for (const auto& [key, value] : tags) {
+    // MessageToJsonString does not reject invalid UTF-8: it writes the
+    // string as empty, so the tag was stored blank. gRPC refuses such
+    // requests before they arrive, but an in-process caller does not go
+    // through it, so check here and refuse.
+    if (!payload::util::IsValidUtf8(key) || !payload::util::IsValidUtf8(value)) {
+      throw payload::util::InvalidArgument("stream tags: a key or value is not valid UTF-8");
+    }
     (*as_struct.mutable_fields())[key].set_string_value(value);
   }
 
   std::string json;
-  // Do not drop the status: the realistic trigger is non-UTF-8 bytes in
-  // operator-supplied tag keys or values, and returning a partial/empty blob
-  // silently corrupts the stored tags. Throwing matches the other
-  // MessageToJsonString call sites (disk_arrow_store, object_arrow_store,
-  // config_loader).
+  // Do not drop the status: returning a partial or empty blob would silently
+  // corrupt the stored tags. Throwing matches the other MessageToJsonString
+  // call sites (disk_arrow_store, object_arrow_store, config_loader).
   const auto status = google::protobuf::util::MessageToJsonString(as_struct, &json);
   if (!status.ok()) {
     throw std::runtime_error("failed to serialize stream tags to JSON: " + std::string(status.message()));

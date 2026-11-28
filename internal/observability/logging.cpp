@@ -5,6 +5,7 @@
 
 #include <cstdlib>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 #include "config/config.pb.h"
@@ -17,16 +18,27 @@
 namespace payload::observability {
 namespace {
 
-std::string ResolveLevel(const payload::runtime::config::RuntimeConfig& config) {
+// spdlog::level::from_str returns `off` for anything it does not recognise,
+// so a typo in the config used to silence the service instead of failing the
+// start. Only an explicit "off" turns logging off now.
+spdlog::level::level_enum ParseLevel(const std::string& name, const char* source) {
+  const auto level = spdlog::level::from_str(name);
+  if (level == spdlog::level::off && name != "off") {
+    throw std::invalid_argument(std::string(source) + " '" + name + "' is not a log level; use trace, debug, info, warn, error, critical or off");
+  }
+  return level;
+}
+
+spdlog::level::level_enum ResolveLevel(const payload::runtime::config::RuntimeConfig& config) {
   if (const char* level = std::getenv("PAYLOAD_LOG_LEVEL")) {
-    return level;
+    return ParseLevel(level, "PAYLOAD_LOG_LEVEL");
   }
 
   if (!config.logging().level().empty()) {
-    return config.logging().level();
+    return ParseLevel(config.logging().level(), "logging.level");
   }
 
-  return "info";
+  return spdlog::level::info;
 }
 
 std::string ResolvePattern(const payload::runtime::config::RuntimeConfig& config) {
@@ -122,9 +134,10 @@ LogField BoolField(std::string_view key, bool value) {
 }
 
 void InitializeLogging(const payload::runtime::config::RuntimeConfig& config) {
-  auto logger = spdlog::stdout_color_mt("payload-manager");
+  const auto level  = ResolveLevel(config); // before registering: a bad level throws
+  auto       logger = spdlog::stdout_color_mt("payload-manager");
   logger->set_pattern(ResolvePattern(config));
-  logger->set_level(spdlog::level::from_str(ResolveLevel(config)));
+  logger->set_level(level);
   spdlog::set_default_logger(std::move(logger));
   spdlog::flush_on(spdlog::level::warn);
   g_include_trace_context = ResolveTraceContextEnabled(config);

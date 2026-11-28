@@ -180,12 +180,36 @@ TEST_F(LoggingTest, LevelDefaultsToInfoWhenUnset) {
   EXPECT_EQ(spdlog::default_logger()->level(), spdlog::level::info);
 }
 
-TEST_F(LoggingTest, UnparseableLevelFallsBackRatherThanThrowing) {
+TEST_F(LoggingTest, AnUnparseableLevelStopsTheStart) {
+  // spdlog::level::from_str returns `off` for anything it does not
+  // recognise, so a typo used to silence the service instead of failing.
   RuntimeConfig config;
-  config.mutable_logging()->set_level("not-a-level");
-  // spdlog::level::from_str returns `off` for anything it does not recognise.
-  // Worth pinning: a typo in the config silences the service rather than
-  // failing the start, which is surprising but is the behaviour today.
+  config.mutable_logging()->set_level("wran");
+  try {
+    payload::observability::InitializeLogging(config);
+    ADD_FAILURE() << "a bad level was accepted";
+  } catch (const std::invalid_argument& e) {
+    EXPECT_NE(std::string(e.what()).find("logging.level 'wran'"), std::string::npos) << e.what();
+  }
+  // Nothing was registered, so a corrected config can still start.
+  config.mutable_logging()->set_level("warn");
+  EXPECT_NO_THROW(payload::observability::InitializeLogging(config));
+}
+
+TEST_F(LoggingTest, AnUnparseableEnvironmentLevelNamesTheVariable) {
+  ::setenv("PAYLOAD_LOG_LEVEL", "verbose", 1);
+  RuntimeConfig config;
+  try {
+    payload::observability::InitializeLogging(config);
+    ADD_FAILURE() << "a bad level was accepted";
+  } catch (const std::invalid_argument& e) {
+    EXPECT_NE(std::string(e.what()).find("PAYLOAD_LOG_LEVEL"), std::string::npos) << e.what();
+  }
+}
+
+TEST_F(LoggingTest, OffIsStillAccepted) {
+  RuntimeConfig config;
+  config.mutable_logging()->set_level("off");
   EXPECT_NO_THROW(payload::observability::InitializeLogging(config));
   EXPECT_EQ(spdlog::default_logger()->level(), spdlog::level::off);
 }

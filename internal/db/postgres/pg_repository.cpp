@@ -436,87 +436,99 @@ Result PgRepository::AppendStreamEntries(Transaction& t, uint64_t stream_id, std
 std::vector<model::StreamEntryRecord> PgRepository::ReadStreamEntries(Transaction& t, uint64_t stream_id, uint64_t start_offset,
                                                                       std::optional<uint64_t> max_entries,
                                                                       std::optional<uint64_t> min_append_time_ms) {
-  std::vector<model::StreamEntryRecord> out;
+  try {
+    std::vector<model::StreamEntryRecord> out;
 
-  std::string sql =
-      "SELECT stream_id,\"offset\",payload_uuid::text,"
-      "COALESCE(floor(EXTRACT(EPOCH FROM event_time) * 1000)::bigint,0),"
-      "floor(EXTRACT(EPOCH FROM append_time) * 1000)::bigint,"
-      "COALESCE(duration_ns,0),COALESCE(tags::text,'') "
-      "FROM stream_entries WHERE stream_id=$1 AND \"offset\">=$2";
-  if (min_append_time_ms.has_value()) {
-    sql += " AND append_time>=to_timestamp($3 / 1000.0)";
-  }
-  sql += " ORDER BY \"offset\" ASC";
-  // Bound as a parameter like every other value in this file. The old form
-  // interpolated std::to_string(*max_entries) into the text, which was safe
-  // only because the type happens to be uint64_t — one signature change away
-  // from being the single injectable statement in the repository.
-  if (max_entries.has_value()) {
-    sql += min_append_time_ms.has_value() ? " LIMIT $4" : " LIMIT $3";
-  }
-  sql += ";";
+    std::string sql =
+        "SELECT stream_id,\"offset\",payload_uuid::text,"
+        "COALESCE(floor(EXTRACT(EPOCH FROM event_time) * 1000)::bigint,0),"
+        "floor(EXTRACT(EPOCH FROM append_time) * 1000)::bigint,"
+        "COALESCE(duration_ns,0),COALESCE(tags::text,'') "
+        "FROM stream_entries WHERE stream_id=$1 AND \"offset\">=$2";
+    if (min_append_time_ms.has_value()) {
+      sql += " AND append_time>=to_timestamp($3 / 1000.0)";
+    }
+    sql += " ORDER BY \"offset\" ASC";
+    // Bound as a parameter like every other value in this file. The old form
+    // interpolated std::to_string(*max_entries) into the text, which was safe
+    // only because the type happens to be uint64_t — one signature change away
+    // from being the single injectable statement in the repository.
+    if (max_entries.has_value()) {
+      sql += min_append_time_ms.has_value() ? " LIMIT $4" : " LIMIT $3";
+    }
+    sql += ";";
 
-  pqxx::result res;
-  if (min_append_time_ms.has_value() && max_entries.has_value()) {
-    res = TX(t).Work().exec(sql, pqxx::params{stream_id, start_offset, *min_append_time_ms, *max_entries});
-  } else if (min_append_time_ms.has_value()) {
-    res = TX(t).Work().exec(sql, pqxx::params{stream_id, start_offset, *min_append_time_ms});
-  } else if (max_entries.has_value()) {
-    res = TX(t).Work().exec(sql, pqxx::params{stream_id, start_offset, *max_entries});
-  } else {
-    res = TX(t).Work().exec(sql, pqxx::params{stream_id, start_offset});
-  }
+    pqxx::result res;
+    if (min_append_time_ms.has_value() && max_entries.has_value()) {
+      res = TX(t).Work().exec(sql, pqxx::params{stream_id, start_offset, *min_append_time_ms, *max_entries});
+    } else if (min_append_time_ms.has_value()) {
+      res = TX(t).Work().exec(sql, pqxx::params{stream_id, start_offset, *min_append_time_ms});
+    } else if (max_entries.has_value()) {
+      res = TX(t).Work().exec(sql, pqxx::params{stream_id, start_offset, *max_entries});
+    } else {
+      res = TX(t).Work().exec(sql, pqxx::params{stream_id, start_offset});
+    }
 
-  for (const auto& row : res) {
-    model::StreamEntryRecord e;
-    e.stream_id      = row[0].as<uint64_t>();
-    e.offset         = row[1].as<uint64_t>();
-    e.payload_uuid   = row[2].c_str();
-    e.event_time_ms  = row[3].as<uint64_t>();
-    e.append_time_ms = row[4].as<uint64_t>();
-    e.duration_ns    = row[5].as<uint64_t>();
-    e.tags           = row[6].c_str();
-    out.push_back(std::move(e));
-  }
+    for (const auto& row : res) {
+      model::StreamEntryRecord e;
+      e.stream_id      = row[0].as<uint64_t>();
+      e.offset         = row[1].as<uint64_t>();
+      e.payload_uuid   = row[2].c_str();
+      e.event_time_ms  = row[3].as<uint64_t>();
+      e.append_time_ms = row[4].as<uint64_t>();
+      e.duration_ns    = row[5].as<uint64_t>();
+      e.tags           = row[6].c_str();
+      out.push_back(std::move(e));
+    }
 
-  return out;
+    return out;
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("ReadStreamEntries failed: ") + e.what());
+  }
 }
 
 std::optional<uint64_t> PgRepository::GetMaxStreamOffset(Transaction& t, uint64_t stream_id) {
-  auto res = TX(t).Work().exec("SELECT MAX(\"offset\") FROM stream_entries WHERE stream_id=$1;", pqxx::params{stream_id});
-  if (res.empty() || res[0][0].is_null()) {
-    return std::nullopt;
+  try {
+    auto res = TX(t).Work().exec("SELECT MAX(\"offset\") FROM stream_entries WHERE stream_id=$1;", pqxx::params{stream_id});
+    if (res.empty() || res[0][0].is_null()) {
+      return std::nullopt;
+    }
+    return res[0][0].as<uint64_t>();
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("GetMaxStreamOffset failed: ") + e.what());
   }
-  return res[0][0].as<uint64_t>();
 }
 
 std::vector<model::StreamEntryRecord> PgRepository::ReadStreamEntriesRange(Transaction& t, uint64_t stream_id, uint64_t start_offset,
                                                                            uint64_t end_offset) {
-  std::vector<model::StreamEntryRecord> out;
+  try {
+    std::vector<model::StreamEntryRecord> out;
 
-  auto res = TX(t).Work().exec(
-      "SELECT stream_id,\"offset\",payload_uuid::text,"
-      "COALESCE(floor(EXTRACT(EPOCH FROM event_time) * 1000)::bigint,0),"
-      "floor(EXTRACT(EPOCH FROM append_time) * 1000)::bigint,"
-      "COALESCE(duration_ns,0),COALESCE(tags::text,'') "
-      "FROM stream_entries WHERE stream_id=$1 AND \"offset\">=$2 AND \"offset\"<=$3 "
-      "ORDER BY \"offset\" ASC;",
-      pqxx::params{stream_id, start_offset, end_offset});
+    auto res = TX(t).Work().exec(
+        "SELECT stream_id,\"offset\",payload_uuid::text,"
+        "COALESCE(floor(EXTRACT(EPOCH FROM event_time) * 1000)::bigint,0),"
+        "floor(EXTRACT(EPOCH FROM append_time) * 1000)::bigint,"
+        "COALESCE(duration_ns,0),COALESCE(tags::text,'') "
+        "FROM stream_entries WHERE stream_id=$1 AND \"offset\">=$2 AND \"offset\"<=$3 "
+        "ORDER BY \"offset\" ASC;",
+        pqxx::params{stream_id, start_offset, end_offset});
 
-  for (const auto& row : res) {
-    model::StreamEntryRecord e;
-    e.stream_id      = row[0].as<uint64_t>();
-    e.offset         = row[1].as<uint64_t>();
-    e.payload_uuid   = row[2].c_str();
-    e.event_time_ms  = row[3].as<uint64_t>();
-    e.append_time_ms = row[4].as<uint64_t>();
-    e.duration_ns    = row[5].as<uint64_t>();
-    e.tags           = row[6].c_str();
-    out.push_back(std::move(e));
+    for (const auto& row : res) {
+      model::StreamEntryRecord e;
+      e.stream_id      = row[0].as<uint64_t>();
+      e.offset         = row[1].as<uint64_t>();
+      e.payload_uuid   = row[2].c_str();
+      e.event_time_ms  = row[3].as<uint64_t>();
+      e.append_time_ms = row[4].as<uint64_t>();
+      e.duration_ns    = row[5].as<uint64_t>();
+      e.tags           = row[6].c_str();
+      out.push_back(std::move(e));
+    }
+
+    return out;
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("ReadStreamEntriesRange failed: ") + e.what());
   }
-
-  return out;
 }
 
 Result PgRepository::TrimStreamEntriesToMaxCount(Transaction& t, uint64_t stream_id, uint64_t max_entries) {
@@ -566,20 +578,24 @@ Result PgRepository::CommitConsumerOffset(Transaction& t, const model::StreamCon
 
 std::optional<model::StreamConsumerOffsetRecord> PgRepository::GetConsumerOffset(Transaction& t, uint64_t stream_id,
                                                                                  const std::string& consumer_group) {
-  auto res = TX(t).Work().exec(
-      "SELECT stream_id,consumer_group,\"offset\",floor(EXTRACT(EPOCH FROM updated_at) * 1000)::bigint "
-      "FROM stream_consumer_offsets WHERE stream_id=$1 AND consumer_group=$2;",
-      pqxx::params{stream_id, consumer_group});
-  if (res.empty()) {
-    return std::nullopt;
-  }
+  try {
+    auto res = TX(t).Work().exec(
+        "SELECT stream_id,consumer_group,\"offset\",floor(EXTRACT(EPOCH FROM updated_at) * 1000)::bigint "
+        "FROM stream_consumer_offsets WHERE stream_id=$1 AND consumer_group=$2;",
+        pqxx::params{stream_id, consumer_group});
+    if (res.empty()) {
+      return std::nullopt;
+    }
 
-  model::StreamConsumerOffsetRecord r;
-  r.stream_id      = res[0][0].as<uint64_t>();
-  r.consumer_group = res[0][1].c_str();
-  r.offset         = res[0][2].as<uint64_t>();
-  r.updated_at_ms  = res[0][3].as<uint64_t>();
-  return r;
+    model::StreamConsumerOffsetRecord r;
+    r.stream_id      = res[0][0].as<uint64_t>();
+    r.consumer_group = res[0][1].c_str();
+    r.offset         = res[0][2].as<uint64_t>();
+    r.updated_at_ms  = res[0][3].as<uint64_t>();
+    return r;
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("GetConsumerOffset failed: ") + e.what());
+  }
 }
 
 } // namespace payload::db::postgres
