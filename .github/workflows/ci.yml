@@ -986,6 +986,12 @@ jobs:
     # -cuda tag.
     needs: [format, tidy, generated, build-test, python, python-lint, ui, integration-api, integration-api-tls, integration-object, e2e]
     runs-on: ${{ matrix.runner }}
+    # Per entry, because the self-hosted arm64 board has no ceiling of its own:
+    # GitHub allows a self-hosted job five days, so a hung build (a wedged
+    # ctest in the builder stage, a stalled registry push) held the only arm64
+    # runner and queued every later run behind it. Three hours is well over an
+    # uncached native build there; hosted amd64 builds get an hour.
+    timeout-minutes: ${{ matrix.timeout }}
     permissions:
       contents: read
       packages: write
@@ -999,24 +1005,28 @@ jobs:
             arch: amd64
             platform: linux/amd64
             runner: ubuntu-latest
+            timeout: 60
           - name: cuda
             file: docker/Dockerfile.cuda
             suffix: "-cuda"
             arch: amd64
             platform: linux/amd64
             runner: ubuntu-latest
+            timeout: 60
           - name: payloadctl
             file: docker/Dockerfile.payloadctl
             suffix: "-payloadctl"
             arch: amd64
             platform: linux/amd64
             runner: ubuntu-latest
+            timeout: 60
           - name: gateway
             file: docker/Dockerfile.gateway
             suffix: "-gateway"
             arch: amd64
             platform: linux/amd64
             runner: ubuntu-latest
+            timeout: 60
 
           # Native arm64 on the self-hosted board. No cuda entry — see above.
           # docker/Dockerfile runs ctest in its
@@ -1028,18 +1038,21 @@ jobs:
             arch: arm64
             platform: linux/arm64
             runner: [self-hosted, ARM64]
+            timeout: 180
           - name: payloadctl
             file: docker/Dockerfile.payloadctl
             suffix: "-payloadctl"
             arch: arm64
             platform: linux/arm64
             runner: [self-hosted, ARM64]
+            timeout: 180
           - name: gateway
             file: docker/Dockerfile.gateway
             suffix: "-gateway"
             arch: arm64
             platform: linux/arm64
             runner: [self-hosted, ARM64]
+            timeout: 180
     env:
       IMAGE: ghcr.io/${{ github.repository }}${{ matrix.suffix }}
     steps:

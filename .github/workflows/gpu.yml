@@ -47,6 +47,10 @@ jobs:
     # Self-hosted runner with an NVIDIA device. Needs Docker and the NVIDIA
     # Container Toolkit; the CUDA toolkit itself comes from the image.
     runs-on: [self-hosted, gpu]
+    # Self-hosted jobs otherwise get five days; a hung CUDA test would hold
+    # the only GPU runner that long. The uncached build plus the suite is
+    # well under this.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
