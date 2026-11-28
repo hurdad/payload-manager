@@ -46,7 +46,7 @@ services:
               count: all
               capabilities: [gpu]
     ports:
-      - "50056:50051"
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:50056:50051"
     volumes:
       - ../config/runtime-docker-gpu-postgres.yaml:/app/conf/runtime-docker-gpu-postgres.yaml:ro
       - payload-gpu-postgres-data:/var/lib/payload-manager

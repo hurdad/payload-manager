@@ -19,9 +19,9 @@ services:
       - --server.http.listen-addr=0.0.0.0:12345
       - --stability.level=generally-available
     ports:
-      - "4317:4317"   # OTLP gRPC
-      - "4318:4318"   # OTLP HTTP (available; payload-manager defaults to gRPC on 4317)
-      - "12345:12345" # Alloy UI
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:4317:4317"   # OTLP gRPC
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:4318:4318"   # OTLP HTTP (available; payload-manager defaults to gRPC on 4317)
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:12345:12345" # Alloy UI
     volumes:
       - ../observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
     depends_on:
@@ -35,7 +35,7 @@ services:
       - --storage.tsdb.path=/prometheus
       - --web.enable-remote-write-receiver
     ports:
-      - "9090:9090"
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:9090:9090"
     volumes:
       - ../observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
@@ -50,7 +50,7 @@ services:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
     ports:
-      - "3000:3000"
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:3000:3000"
     volumes:
       - ../observability/provisioning:/etc/grafana/provisioning:ro
       - ../observability/dashboards:/var/lib/grafana/dashboards:ro
@@ -63,9 +63,9 @@ services:
     restart: unless-stopped
     command: ["-config.file=/etc/tempo/tempo.yaml"]
     ports:
-      - "3200:3200"  # Tempo HTTP UI / query
-      - "9095:9095"  # Tempo gRPC query (Grafana streaming search)
-      - "4327:4317"  # OTLP gRPC (offset to avoid collision with alloy)
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:3200:3200"  # Tempo HTTP UI / query
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:9095:9095"  # Tempo gRPC query (Grafana streaming search)
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:4327:4317"  # OTLP gRPC (offset to avoid collision with alloy)
     volumes:
       - ../observability/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
       - tempo-data:/var/tempo

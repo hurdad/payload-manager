@@ -50,7 +50,7 @@ services:
       HTTP_ADDR: :8080
       DISK_ROOT_PATH: /var/lib/payload-manager/payloads
     ports:
-      - "8080:8080"
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:8080:8080"
     volumes:
       - e2e-data:/var/lib/payload-manager:ro
 

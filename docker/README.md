@@ -216,6 +216,24 @@ sends a byte.
 
 ## Compose files
 
+Every port a stack publishes is bound to `127.0.0.1`, so it is reachable from
+the machine running Docker and nowhere else. These stacks are for development
+and testing: the base stacks run without `server.auth`, so anyone who can reach
+50051 can read and delete every payload, and the observability stack's Grafana
+signs anyone in as a viewer and keeps the `admin`/`admin` login. Published on
+every interface, as they used to be, all of that was open to the network the
+host sits on. Docker's port publishing also bypasses a host firewall such as
+ufw.
+
+To reach a stack from another machine, set `PAYLOAD_BIND_ADDR` to the address to
+listen on, after turning on authentication (see
+[TLS and authentication](#tls-and-authentication)):
+
+```bash
+PAYLOAD_BIND_ADDR=0.0.0.0 docker compose -f docker/docker-compose.postgres.yml \
+                                     -f docker/docker-compose.tls.yml up -d
+```
+
 ### Base stacks
 
 Named for the catalog backend, which is the thing that actually differs between

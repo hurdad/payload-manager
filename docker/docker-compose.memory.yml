@@ -29,7 +29,7 @@ services:
     # ring tiers' shm segments — the same reason every other stack here does.
     ipc: host
     ports:
-      - "50052:50051"
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:50052:50051"
     volumes:
       - ../config/runtime-docker-memory.yaml:/app/conf/runtime-docker-memory.yaml:ro
       - payload-memory-data:/var/lib/payload-manager

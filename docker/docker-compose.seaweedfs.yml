@@ -40,7 +40,7 @@ services:
       # Development value only, like the credentials in s3.json.
       WEED_JWT_FILER_SIGNING_KEY: payload-dev-signing-key-not-for-production
     ports:
-      - "8333:8333"
+      - "${PAYLOAD_BIND_ADDR:-127.0.0.1}:8333:8333"
     volumes:
       - seaweedfs-data:/data
       - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
