@@ -13,7 +13,7 @@ std::string LeaseTable::Key(const payload::manager::v1::LeaseID& id) {
 }
 
 bool LeaseTable::IsExpired(const Lease& lease, Clock::time_point now) {
-  return lease.expires_at <= now;
+  return lease.deadline <= now;
 }
 
 Lease LeaseTable::Insert(const Lease& lease) {
@@ -45,9 +45,11 @@ Lease LeaseTable::Insert(const Lease& lease) {
     ++it;
   }
 
-  leases_[lease_key] = lease;
+  Lease stored       = lease;
+  stored.deadline    = now + std::chrono::duration_cast<Clock::duration>(lease.expires_at - std::chrono::system_clock::now());
+  leases_[lease_key] = stored;
   by_payload_.emplace(payload_key, lease_key);
-  return lease;
+  return stored;
 }
 
 void LeaseTable::Remove(const payload::manager::v1::LeaseID& lease_id) {

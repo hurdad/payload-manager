@@ -42,7 +42,7 @@ class LeaseTable {
   SweepResult SweepExpired();
 
  private:
-  using Clock = std::chrono::system_clock;
+  using Clock = std::chrono::steady_clock;
 
   std::mutex              mutex_;
   std::condition_variable release_cv_;
