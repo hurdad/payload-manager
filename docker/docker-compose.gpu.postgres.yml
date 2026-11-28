@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16
+    image: postgres:18.7
     restart: unless-stopped
     environment:
       POSTGRES_USER: payload
@@ -11,8 +11,11 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    # 18+ keeps its data in a versioned subdirectory (/var/lib/postgresql/18/docker)
+    # and refuses a mount at the old .../data. The volume is named for the major
+    # version so an existing 16 volume is left alone rather than failing to open.
     volumes:
-      - postgres-gpu-data:/var/lib/postgresql/data
+      - postgres18-gpu-data:/var/lib/postgresql
 
   payload-manager:
     build:
@@ -49,5 +52,5 @@ services:
       - payload-gpu-postgres-data:/var/lib/payload-manager
 
 volumes:
-  postgres-gpu-data:
+  postgres18-gpu-data:
   payload-gpu-postgres-data:

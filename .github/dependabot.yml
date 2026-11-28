@@ -45,6 +45,18 @@ updates:
       actions:
         patterns: ["*"]
 
+  # The service images the compose stacks pull (Postgres, SeaweedFS, Alloy,
+  # Prometheus, Grafana, Tempo). Nothing watched these: the observability
+  # stack sat a Prometheus major and two Grafana majors behind.
+  - package-ecosystem: docker-compose
+    directories:
+      - /docker
+    schedule:
+      interval: monthly
+    groups:
+      compose-images:
+        patterns: ["*"]
+
   # Base images for every Dockerfile under docker/.
   - package-ecosystem: docker
     directories:

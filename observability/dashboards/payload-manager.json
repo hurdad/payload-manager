@@ -115,7 +115,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(payload_request_count_Total_number_of_service_requests_total{host_name=~\"$hostname\"})",
+          "expr": "sum(payload_request_count_total{host_name=~\"$hostname\"})",
           "legendFormat": "total",
           "refId": "A"
         }
@@ -185,7 +185,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(payload_request_count_Total_number_of_service_requests_total{host_name=~\"$hostname\", success=\"false\"}) / sum(payload_request_count_Total_number_of_service_requests_total{host_name=~\"$hostname\"})",
+          "expr": "sum(payload_request_count_total{host_name=~\"$hostname\", success=\"false\"}) / sum(payload_request_count_total{host_name=~\"$hostname\"})",
           "legendFormat": "error %",
           "refId": "A"
         }
@@ -344,7 +344,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(rate(payload_request_count_Total_number_of_service_requests_total{host_name=~\"$hostname\"}[$__rate_interval]))",
+          "expr": "sum(rate(payload_request_count_total{host_name=~\"$hostname\"}[$__rate_interval]))",
           "legendFormat": "total"
         },
         {
@@ -353,7 +353,7 @@
             "uid": "prometheus"
           },
           "refId": "B",
-          "expr": "sum(rate(payload_request_count_Total_number_of_service_requests_total{host_name=~\"$hostname\", success=\"true\"}[$__rate_interval]))",
+          "expr": "sum(rate(payload_request_count_total{host_name=~\"$hostname\", success=\"true\"}[$__rate_interval]))",
           "legendFormat": "success"
         },
         {
@@ -362,7 +362,7 @@
             "uid": "prometheus"
           },
           "refId": "C",
-          "expr": "sum(rate(payload_request_count_Total_number_of_service_requests_total{host_name=~\"$hostname\", success=\"false\"}[$__rate_interval]))",
+          "expr": "sum(rate(payload_request_count_total{host_name=~\"$hostname\", success=\"false\"}[$__rate_interval]))",
           "legendFormat": "error"
         }
       ],
@@ -408,7 +408,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(rate(payload_request_count_Total_number_of_service_requests_total{host_name=~\"$hostname\"}[$__rate_interval])) by (route)",
+          "expr": "sum(rate(payload_request_count_total{host_name=~\"$hostname\"}[$__rate_interval])) by (route)",
           "legendFormat": "{{route}}"
         }
       ],
@@ -466,7 +466,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(rate(payload_request_latency_ms_End_to_end_request_latency_in_milliseconds_bucket{host_name=~\"$hostname\"}[$__rate_interval])) by (le)",
+          "expr": "sum(rate(payload_request_latency_ms_milliseconds_bucket{host_name=~\"$hostname\"}[$__rate_interval])) by (le)",
           "legendFormat": "{{le}}",
           "format": "heatmap"
         }
@@ -523,7 +523,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum(rate(payload_request_latency_ms_End_to_end_request_latency_in_milliseconds_bucket{host_name=~\"$hostname\"}[$__rate_interval])) by (le, route))",
+          "expr": "histogram_quantile(0.50, sum(rate(payload_request_latency_ms_milliseconds_bucket{host_name=~\"$hostname\"}[$__rate_interval])) by (le, route))",
           "legendFormat": "p50 {{route}}"
         },
         {
@@ -532,7 +532,7 @@
             "uid": "prometheus"
           },
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum(rate(payload_request_latency_ms_End_to_end_request_latency_in_milliseconds_bucket{host_name=~\"$hostname\"}[$__rate_interval])) by (le, route))",
+          "expr": "histogram_quantile(0.95, sum(rate(payload_request_latency_ms_milliseconds_bucket{host_name=~\"$hostname\"}[$__rate_interval])) by (le, route))",
           "legendFormat": "p95 {{route}}"
         },
         {
@@ -541,7 +541,7 @@
             "uid": "prometheus"
           },
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum(rate(payload_request_latency_ms_End_to_end_request_latency_in_milliseconds_bucket{host_name=~\"$hostname\"}[$__rate_interval])) by (le, route))",
+          "expr": "histogram_quantile(0.99, sum(rate(payload_request_latency_ms_milliseconds_bucket{host_name=~\"$hostname\"}[$__rate_interval])) by (le, route))",
           "legendFormat": "p99 {{route}}"
         }
       ],
@@ -914,7 +914,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "payload_spill_bytes_Total_bytes_moved_by_spill_operations_total{host_name=~\"$hostname\"}",
+          "expr": "payload_spill_bytes_total{host_name=~\"$hostname\"}",
           "legendFormat": "{{op}}",
           "refId": "A"
         }
@@ -941,7 +941,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(rate(payload_spill_duration_ms_Spill_operation_duration_in_milliseconds_bucket{host_name=~\"$hostname\"}[$__rate_interval])) by (le)",
+          "expr": "sum(rate(payload_spill_duration_ms_milliseconds_bucket{host_name=~\"$hostname\"}[$__rate_interval])) by (le)",
           "legendFormat": "{{le}}",
           "format": "heatmap"
         }
@@ -998,7 +998,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum(rate(payload_spill_bytes_Total_bytes_moved_by_spill_operations_total{host_name=~\"$hostname\"}[$__rate_interval])) by (host_name)",
+          "expr": "sum(rate(payload_spill_bytes_total{host_name=~\"$hostname\"}[$__rate_interval])) by (host_name)",
           "legendFormat": "{{host_name}}"
         }
       ],
