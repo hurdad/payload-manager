@@ -452,9 +452,12 @@ jobs:
           # their threads is reported as a race TSan cannot see the other side
           # of. The server-side concurrency, spill, lease and parity suites
           # all run.
+          # otlp_export, auth_processor (an in-process TLS server: gRPC and
+          # OpenSSL threads) and logging (real spans) hand off across those
+          # same uninstrumented libraries. They all run under ASan+UBSan.
           - name: tsan
             sanitize: thread
-            exclude_tests: "client_ring|client_rpc|client_data_path|observability_init"
+            exclude_tests: "client_ring|client_rpc|client_data_path|observability_init|otlp_export|auth_processor|unit_logging"
     container:
       image: ubuntu:26.04
       # seccomp=unconfined: TSan re-execs itself with ASLR disabled when the
@@ -475,8 +478,18 @@ jobs:
       ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
       UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
       # The suppressions only name libraries built without TSan; see the file.
-      TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1:report_signal_unsafe=0:suppressions=${{ github.workspace }}/tests/ci/tsan.supp"
+      # The path is added by the first step, not here: in a container job
+      # ${{ github.workspace }} is the host's path (/home/runner/work/...),
+      # which does not exist inside the container (/__w/...). TSan cannot
+      # read a missing suppressions file and exits 66 before main, which
+      # failed every test in this job.
+      TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1:report_signal_unsafe=0"
     steps:
+      - name: Point TSan at its suppressions
+        run: |
+          supp="$GITHUB_WORKSPACE/tests/ci/tsan.supp"
+          echo "TSAN_OPTIONS=${TSAN_OPTIONS}:suppressions=${supp}" >> "$GITHUB_ENV"
+
       - name: Bootstrap
         run: |
           apt-get update
