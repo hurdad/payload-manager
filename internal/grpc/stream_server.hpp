@@ -5,15 +5,19 @@
 #include <chrono>
 #include <memory>
 
+#include "internal/grpc/drainable.hpp"
 #include "internal/service/stream_service.hpp"
 #include "payload/manager/services/v1/payload_stream_service.grpc.pb.h"
 #include "payload/manager/v1.hpp"
 
 namespace payload::grpc {
 
-class StreamServer final : public payload::manager::v1::PayloadStreamService::Service {
+class StreamServer final : public payload::manager::v1::PayloadStreamService::Service, public Drainable {
  public:
-  static constexpr std::chrono::milliseconds kDefaultPollInterval{50};
+  // How long an idle subscriber waits for an append before checking again
+  // anyway. Appends wake it at once (StreamService::WaitForAppend), so this
+  // only bounds how soon a client that went away is noticed.
+  static constexpr std::chrono::milliseconds kDefaultPollInterval{1000};
 
   explicit StreamServer(std::shared_ptr<payload::service::StreamService> svc, std::chrono::milliseconds poll_interval = kDefaultPollInterval);
 
@@ -34,6 +38,8 @@ class StreamServer final : public payload::manager::v1::PayloadStreamService::Se
                               payload::manager::v1::GetCommittedResponse*) override;
 
   ::grpc::Status GetRange(::grpc::ServerContext*, const payload::manager::v1::GetRangeRequest*, payload::manager::v1::GetRangeResponse*) override;
+
+  void BeginShutdown() override;
 
  private:
   std::shared_ptr<payload::service::StreamService> service_;

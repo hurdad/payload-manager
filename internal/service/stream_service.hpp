@@ -1,8 +1,12 @@
 #pragma once
 
 #include <array>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "payload/manager/services/v1/payload_stream_service.pb.h"
@@ -29,7 +33,29 @@ class StreamService {
     uint64_t                                             next_offset{0};
   };
 
+  // The first batch of a Subscribe: resolves the start position. Observed
+  // like any RPC, once per Subscribe call.
   SubscribeBatch Subscribe(const payload::manager::v1::SubscribeRequest& req);
+
+  // The batches after it, from req.offset(). Not observed: a subscriber's
+  // follow-up reads are part of its one RPC, not requests of their own, and
+  // observing them made each idle subscriber a server span and a request
+  // count per poll.
+  SubscribeBatch PollSubscribe(const payload::manager::v1::SubscribeRequest& req);
+
+  // Appends to `stream` this process has committed. A subscriber reads it
+  // before querying, then waits for it to move instead of polling the
+  // database; the server is single-instance, so every append passes here.
+  uint64_t AppendSequence(const payload::manager::v1::StreamID& stream);
+
+  // Blocks until the stream's append sequence differs from `seen`, `timeout`
+  // passes or BeginShutdown is called; returns the sequence at that moment.
+  uint64_t WaitForAppend(const payload::manager::v1::StreamID& stream, uint64_t seen, std::chrono::milliseconds timeout);
+
+  // Wakes every waiting subscriber and makes ShuttingDown() true, so their
+  // streams end before the server's shutdown deadline.
+  void BeginShutdown();
+  bool ShuttingDown();
 
   void Commit(const payload::manager::v1::CommitRequest& req);
 
@@ -56,6 +82,13 @@ class StreamService {
   // by swapping a snapshot in memory (see internal/db/memory/memory_tx.cpp).
   std::shared_mutex                                    global_mu_;
   std::array<std::shared_mutex, kStreamLockShardCount> stream_mu_;
+
+  // Append notification (see AppendSequence). Keyed like Key().
+  void                                      NotifyAppend(const payload::manager::v1::StreamID& stream);
+  std::mutex                                append_mu_;
+  std::condition_variable                   append_cv_;
+  std::unordered_map<std::string, uint64_t> append_seq_;
+  bool                                      shutting_down_ = false;
 };
 
 } // namespace payload::service

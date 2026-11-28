@@ -352,9 +352,11 @@ message LoggingConfig {
 }
 
 message StreamConfig {
-  // Polling interval for the Subscribe long-poll loop when no new entries
-  // are available. Lower values reduce tail latency at the cost of CPU.
-  // Defaults to 50 ms when unset (zero).
+  // How long an idle Subscribe waits for an append before checking whether
+  // its client is still there. Appends wake subscribers at once, so this does
+  // not affect delivery latency, and an idle subscriber queries the database
+  // only when its stream has had an append. Defaults to 1000 ms when unset
+  // (zero).
   uint32 subscribe_poll_interval_ms = 1;
 }
 

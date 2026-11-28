@@ -1,7 +1,6 @@
 #include "stream_server.hpp"
 
 #include <chrono>
-#include <thread>
 
 #include "grpc_error.hpp"
 #include "payload/manager/v1.hpp"
@@ -52,39 +51,52 @@ StreamServer::StreamServer(std::shared_ptr<payload::service::StreamService> svc,
 ::grpc::Status StreamServer::Subscribe(::grpc::ServerContext* ctx, const payload::manager::v1::SubscribeRequest* req,
                                        ::grpc::ServerWriter<payload::manager::v1::SubscribeResponse>* writer) {
   try {
-    // Resolve the initial start offset and drain any existing entries.
-    auto initial = service_->Subscribe(*req);
-    for (const auto& response : initial.responses) {
-      if (!writer->Write(response)) {
-        return ::grpc::Status::OK;
-      }
-    }
+    // Read before the first query, so an append that lands between the query
+    // and the wait still wakes this subscriber.
+    uint64_t seen = service_->AppendSequence(req->stream());
 
-    // Long-poll loop: keep reading new entries until the client disconnects.
-    // Poll at poll_interval_ when idle; advance immediately when entries arrive.
+    // The start position and any existing entries. This is the observed part:
+    // one span and one request per Subscribe call.
+    auto batch = service_->Subscribe(*req);
 
     payload::manager::v1::SubscribeRequest poll_req;
     *poll_req.mutable_stream() = req->stream();
-    uint64_t next_offset       = initial.next_offset;
 
-    while (!ctx->IsCancelled()) {
-      poll_req.set_offset(next_offset);
-      auto batch = service_->Subscribe(poll_req);
+    for (;;) {
       for (const auto& response : batch.responses) {
         if (!writer->Write(response)) {
           return ::grpc::Status::OK;
         }
       }
-      next_offset = batch.next_offset;
       if (batch.responses.empty()) {
-        std::this_thread::sleep_for(poll_interval_);
+        // Caught up: wait for an append to this stream, and query only once
+        // there is one. It used to query every 50 ms, a transaction each
+        // time. The timeout is only for noticing a client that went away.
+        for (;;) {
+          if (ctx->IsCancelled() || service_->ShuttingDown()) return ::grpc::Status::OK;
+          const uint64_t now = service_->WaitForAppend(req->stream(), seen, poll_interval_);
+          if (now != seen) {
+            seen = now;
+            break;
+          }
+        }
+      } else {
+        // A full batch may have more behind it: read on at once.
+        seen = service_->AppendSequence(req->stream());
       }
+      if (ctx->IsCancelled() || service_->ShuttingDown()) break;
+      poll_req.set_offset(batch.next_offset);
+      batch = service_->PollSubscribe(poll_req);
     }
 
     return ::grpc::Status::OK;
   } catch (const std::exception& e) {
     return ToStatus(e);
   }
+}
+
+void StreamServer::BeginShutdown() {
+  service_->BeginShutdown();
 }
 
 ::grpc::Status StreamServer::Commit(::grpc::ServerContext*, const payload::manager::v1::CommitRequest* req, google::protobuf::Empty*) {

@@ -1,7 +1,9 @@
 #include "server.hpp"
 
+#include <chrono>
 #include <utility>
 
+#include "internal/grpc/drainable.hpp"
 #include "internal/grpc/otel_interceptor.hpp"
 
 namespace payload::runtime {
@@ -62,7 +64,15 @@ void Server::Wait() {
 
 void Server::Stop() {
   if (grpc_server_) {
-    grpc_server_->Shutdown();
+    // Subscribe streams run until told to stop, so tell them first.
+    for (const auto& service : services_) {
+      if (auto* drainable = dynamic_cast<payload::grpc::Drainable*>(service.get())) drainable->BeginShutdown();
+    }
+    // With a deadline: Shutdown() alone waits for every RPC to finish, and an
+    // RPC that never does (a subscriber, or one stuck on the database) held
+    // the process until the orchestrator killed it. Past the deadline gRPC
+    // cancels what is left.
+    grpc_server_->Shutdown(std::chrono::system_clock::now() + kShutdownDeadline);
     grpc_server_.reset();
   }
 }

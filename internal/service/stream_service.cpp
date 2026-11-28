@@ -196,6 +196,7 @@ void StreamService::DeleteStream(const DeleteStreamRequest& req) {
     ThrowIfError(ctx_.repository->DeleteStreamByName(*tx, req.stream().namespace_(), req.stream().name()), "delete stream");
     tx->Commit();
     payload::observability::Metrics::Instance().ForgetStream(StreamLabel(req.stream()));
+    NotifyAppend(req.stream()); // its subscribers read again, and get NotFound
   });
 }
 
@@ -235,6 +236,7 @@ AppendResponse StreamService::Append(const AppendRequest& req) {
     }
 
     tx->Commit();
+    NotifyAppend(req.stream());
 
     resp.set_first_offset(records.front().offset);
     resp.set_last_offset(records.back().offset);
@@ -264,6 +266,69 @@ ReadResponse StreamService::Read(const ReadRequest& req) {
     }
     return resp;
   });
+}
+
+StreamService::SubscribeBatch StreamService::PollSubscribe(const SubscribeRequest& req) {
+  std::shared_lock<std::shared_mutex> global_lock(global_mu_);
+  std::shared_lock<std::shared_mutex> stream_lock(StreamShard(req.stream()));
+  auto                                tx = ctx_.repository->Begin();
+
+  const auto stream = GetStreamOrThrow(*ctx_.repository, *tx, req.stream(), "subscribe");
+  const auto entries =
+      ctx_.repository->ReadStreamEntries(*tx, stream.stream_id, req.offset(), std::make_optional<uint64_t>(kMaxStreamReadBatch), std::nullopt);
+  tx->Commit();
+
+  SubscribeBatch batch;
+  batch.next_offset = req.offset();
+  batch.responses.reserve(entries.size());
+  for (const auto& entry : entries) {
+    SubscribeResponse response;
+    *response.mutable_entry() = ToProtoEntry(req.stream(), entry);
+    batch.responses.push_back(std::move(response));
+    batch.next_offset = entry.offset + 1;
+  }
+  return batch;
+}
+
+void StreamService::NotifyAppend(const StreamID& stream) {
+  {
+    // Never erased, DeleteStream included: a recreated stream restarting at a
+    // value a waiter already saw would leave that waiter asleep. It is one
+    // integer per stream name.
+    std::lock_guard lock(append_mu_);
+    ++append_seq_[Key(stream)];
+  }
+  append_cv_.notify_all();
+}
+
+uint64_t StreamService::AppendSequence(const StreamID& stream) {
+  std::lock_guard lock(append_mu_);
+  const auto      it = append_seq_.find(Key(stream));
+  return it == append_seq_.end() ? 0 : it->second;
+}
+
+uint64_t StreamService::WaitForAppend(const StreamID& stream, uint64_t seen, std::chrono::milliseconds timeout) {
+  const auto       key = Key(stream);
+  std::unique_lock lock(append_mu_);
+  const auto       current = [&] {
+    const auto it = append_seq_.find(key);
+    return it == append_seq_.end() ? uint64_t{0} : it->second;
+  };
+  append_cv_.wait_for(lock, timeout, [&] { return shutting_down_ || current() != seen; });
+  return current();
+}
+
+void StreamService::BeginShutdown() {
+  {
+    std::lock_guard lock(append_mu_);
+    shutting_down_ = true;
+  }
+  append_cv_.notify_all();
+}
+
+bool StreamService::ShuttingDown() {
+  std::lock_guard lock(append_mu_);
+  return shutting_down_;
 }
 
 StreamService::SubscribeBatch StreamService::Subscribe(const SubscribeRequest& req) {
