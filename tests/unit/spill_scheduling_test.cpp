@@ -33,6 +33,27 @@ TEST(SpillScheduling, SchedulerHoldsOneTaskPerPayload) {
   EXPECT_TRUE(scheduler.Enqueue(task));
 }
 
+TEST(SpillScheduling, ABestEffortSpillAlreadyQueuedIsNotReportedOk) {
+  Env  env;
+  auto ctx            = ServiceCtx(env.repo, env.manager);
+  ctx.spill_scheduler = std::make_shared<payload::spill::SpillScheduler>();
+  payload::service::CatalogService catalog(ctx);
+
+  const auto   id = env.Committed(64);
+  SpillRequest req;
+  *req.add_ids() = id;
+  req.set_policy(payload::manager::core::v1::SPILL_POLICY_BEST_EFFORT);
+  req.set_target_tier(TIER_DISK_HOT);
+
+  const auto first = catalog.Spill(req);
+  ASSERT_EQ(first.results_size(), 1);
+  EXPECT_TRUE(first.results(0).ok());
+  const auto second = catalog.Spill(req); // nothing has dequeued the first
+  ASSERT_EQ(second.results_size(), 1);
+  EXPECT_FALSE(second.results(0).ok());
+  EXPECT_NE(second.results(0).error_message().find("already scheduled"), std::string::npos);
+}
+
 TEST(SpillScheduling, SpillTakesAtMost512Ids) {
   Env                              env;
   payload::service::CatalogService catalog(ServiceCtx(env.repo, env.manager));

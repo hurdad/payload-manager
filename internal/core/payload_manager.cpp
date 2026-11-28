@@ -55,8 +55,12 @@ uint64_t PayloadManager::TierLimit(Tier tier) const {
   }
 }
 
-PayloadManager::TierReservation PayloadManager::ReserveTierBytes(Tier tier, uint64_t size_bytes) {
-  const uint64_t limit = TierLimit(tier);
+PayloadManager::TierReservation PayloadManager::ReserveTierBytes(Tier tier, uint64_t size_bytes, std::string_view operation) {
+  const uint64_t limit          = TierLimit(tier);
+  const bool     is_allocation  = operation == "allocate payload";
+  const auto     record_refusal = [&] {
+    if (is_allocation) payload::observability::Metrics::Instance().RecordAllocationFailure(TierName(tier));
+  };
 
   // Live free space, where the backend can report it. The configured cap only
   // bounds what this process has handed out; another container sharing the same
@@ -68,9 +72,9 @@ PayloadManager::TierReservation PayloadManager::ReserveTierBytes(Tier tier, uint
   // but there is no reason to hold a hot mutex across it.
   if (const auto storage_it = storage_.find(tier); storage_it != storage_.end() && storage_it->second) {
     if (const auto available = storage_it->second->AvailableBytes(); available.has_value() && *available < size_bytes) {
-      payload::observability::Metrics::Instance().RecordAllocationFailure(TierName(tier));
-      throw payload::util::ResourceExhausted("allocate payload: " + std::string(TierName(tier)) + " tier has only " + std::to_string(*available) +
-                                             " bytes free on the underlying medium, " + std::to_string(size_bytes) +
+      record_refusal();
+      throw payload::util::ResourceExhausted(std::string(operation) + ": " + std::string(TierName(tier)) + " tier has only " +
+                                             std::to_string(*available) + " bytes free on the underlying medium, " + std::to_string(size_bytes) +
                                              " requested (something outside this service may be consuming it)");
     }
   }
@@ -81,10 +85,10 @@ PayloadManager::TierReservation PayloadManager::ReserveTierBytes(Tier tier, uint
 
     // Compare as limit-current to avoid overflowing on current+size_bytes.
     if (limit != std::numeric_limits<uint64_t>::max() && (current > limit || size_bytes > limit - current)) {
-      payload::observability::Metrics::Instance().RecordAllocationFailure(TierName(tier));
-      throw payload::util::ResourceExhausted("allocate payload: " + std::string(TierName(tier)) + " tier is full (" + std::to_string(current) +
-                                             " + " + std::to_string(size_bytes) + " bytes would exceed the configured capacity of " +
-                                             std::to_string(limit) + " bytes)");
+      record_refusal();
+      throw payload::util::ResourceExhausted(std::string(operation) + ": " + std::string(TierName(tier)) + " tier is full (" +
+                                             std::to_string(current) + " + " + std::to_string(size_bytes) +
+                                             " bytes would exceed the configured capacity of " + std::to_string(limit) + " bytes)");
     }
     current += size_bytes;
   }
@@ -301,6 +305,21 @@ void PayloadManager::ThrowIfDeleting(const PayloadID& id) const {
   if (deleting_.count(Key(id)) != 0) {
     throw payload::util::NotFound("payload is being deleted");
   }
+}
+
+PayloadManager::ReadBack PayloadManager::ReadBackRecord(const PayloadID& id) {
+  ReadBack out;
+  try {
+    auto tx    = repository_->Begin();
+    out.record = repository_->GetPayload(*tx, Key(id));
+    tx->Commit();
+    out.readable = true;
+  } catch (const std::exception& e) {
+    PAYLOAD_LOG_WARN("could not read a payload's record back after a failed move; leaving both copies in place",
+                     {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
+                      payload::observability::StringField("error", e.what())});
+  }
+  return out;
 }
 
 PayloadManager::PayloadMutexHandle::~PayloadMutexHandle() {
@@ -1089,7 +1108,7 @@ PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier targ
   // writer to touch the tmpfs takes SIGBUS. Released unless the move commits.
   std::optional<TierReservation> reservation;
   if (source_tier != target) {
-    reservation.emplace(ReserveTierBytes(target, record->size_bytes));
+    reservation.emplace(ReserveTierBytes(target, record->size_bytes, "promote payload"));
   }
 
   // Move data between storage tiers when they differ.
@@ -1103,15 +1122,49 @@ PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier targ
       throw payload::util::InvalidState("promote payload: target storage tier is not available");
     }
 
-    auto buffer = src_it->second->Read(id);
-    dst_it->second->Write(id, buffer, /*fsync=*/false);
+    // The copy and the commit fail together. A failed update used to leave
+    // the target's copy behind with its reservation released, so for a
+    // promote into RAM a segment nothing counted or reclaimed.
+    bool copied = false;
+    try {
+      auto buffer = src_it->second->Read(id);
+      dst_it->second->Write(id, buffer, /*fsync=*/false);
+      copied      = true;
+      auto moved  = *record;
+      moved.tier  = target;
+      moved.state = IsDurableTier(target) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
+      moved.version++;
+      ThrowIfDbError(repository_->UpdatePayload(*tx, moved), "promote payload");
+      tx->Commit();
+      *record = moved;
+    } catch (...) {
+      if (!copied) throw;
+      // As in ExecuteSpill: a commit reported failed may have landed.
+      const auto back = ReadBackRecord(id);
+      if (back.readable && back.record && back.record->tier == target) {
+        PAYLOAD_LOG_WARN("promote: the commit was reported failed but had landed; keeping the moved copy",
+                         {payload::observability::StringField("payload_id", payload::util::ToString(Key(id)))});
+        *record = *back.record;
+      } else {
+        if (back.readable) {
+          try {
+            dst_it->second->Remove(id);
+          } catch (const std::exception& remove_err) {
+            PAYLOAD_LOG_WARN("promote: could not remove the target copy after a failed commit (orphaned target bytes)",
+                             {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
+                              payload::observability::StringField("error", remove_err.what())});
+            payload::observability::Metrics::Instance().RecordStorageOrphan(TierName(target));
+          }
+        }
+        throw;
+      }
+    }
+  } else {
+    record->state = IsDurableTier(target) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
+    record->version++;
+    ThrowIfDbError(repository_->UpdatePayload(*tx, *record), "promote payload");
+    tx->Commit();
   }
-
-  record->tier  = target;
-  record->state = IsDurableTier(target) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
-  record->version++;
-  ThrowIfDbError(repository_->UpdatePayload(*tx, *record), "promote payload");
-  tx->Commit();
   // The move is durable from here, so the target's bytes are kept even if
   // anything below throws.
   if (reservation) {
@@ -1293,6 +1346,13 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync, 
 
   const Tier source_tier = record->tier;
 
+  // A spill moves down. Moving up is Promote, which has its own trigger label
+  // and lease handling; through here it was recorded as a spill.
+  if (target != source_tier && target != TIER_VOID && !PlacementEngine::IsHigherTier(source_tier, target)) {
+    throw payload::util::InvalidArgument("spill payload: target tier " + Tier_Name(target) + " is not below the payload's tier " +
+                                         Tier_Name(source_tier) + "; use Promote to move it up");
+  }
+
   // Enforce require_durable: if set, only allow spill to a durable tier.
   if (record->require_durable && !IsDurableTier(target)) {
     throw payload::util::InvalidState("spill payload: eviction policy requires durable target tier");
@@ -1388,7 +1448,7 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync, 
     // their bytes to the target only after copying, so a burst of them could
     // push the hot disk past its configured capacity. Released unless the
     // move commits.
-    auto reservation = ReserveTierBytes(target, record->size_bytes);
+    auto reservation = ReserveTierBytes(target, record->size_bytes, "spill payload");
 
     // --- Phase 1: mark SPILLING before touching bytes ---
     record->state = PAYLOAD_STATE_SPILLING;
@@ -1421,34 +1481,50 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync, 
       tx2->Commit();
       *record = committed;
     } catch (...) {
-      if (copied) {
-        try {
-          dst_it->second->Remove(id);
-        } catch (const std::exception& remove_err) {
-          PAYLOAD_LOG_WARN("spill: could not remove the target copy after a failed commit (orphaned target bytes)",
-                           {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
-                            payload::observability::StringField("error", remove_err.what())});
-          payload::observability::Metrics::Instance().RecordStorageOrphan(TierName(target));
+      // Read the record before touching either copy. When the connection
+      // drops during COMMIT the server may have applied it although the
+      // client saw an error; removing the target first, as this used to,
+      // then deleted the only copy the catalog pointed at.
+      const auto back = ReadBackRecord(id);
+      if (back.readable && back.record && back.record->tier == target) {
+        PAYLOAD_LOG_WARN("spill: the commit was reported failed but had landed; keeping the moved copy",
+                         {payload::observability::StringField("payload_id", payload::util::ToString(Key(id)))});
+        *record = *back.record;
+      } else {
+        // The record still names the source (or the payload is gone), so the
+        // target copy is the orphan. Unreadable: leave everything as it is;
+        // a startup recovers a payload left SPILLING.
+        if (back.readable) {
+          if (copied) {
+            try {
+              dst_it->second->Remove(id);
+            } catch (const std::exception& remove_err) {
+              PAYLOAD_LOG_WARN("spill: could not remove the target copy after a failed commit (orphaned target bytes)",
+                               {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
+                                payload::observability::StringField("error", remove_err.what())});
+              payload::observability::Metrics::Instance().RecordStorageOrphan(TierName(target));
+            }
+          }
+          if (back.record) {
+            try {
+              auto revert_rec    = *back.record;
+              revert_rec.state   = IsDurableTier(static_cast<Tier>(revert_rec.tier)) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
+              revert_rec.version = revert_rec.version + 1;
+              auto tx_revert     = repository_->Begin();
+              ThrowIfDbError(repository_->UpdatePayload(*tx_revert, revert_rec), "spill revert");
+              tx_revert->Commit();
+              auto reverted_descriptor = ToPayloadDescriptor(revert_rec, shm_prefix_);
+              PopulateLocation(&reverted_descriptor);
+              CacheSnapshot(reverted_descriptor);
+            } catch (const std::exception& revert_err) {
+              PAYLOAD_LOG_WARN("spill: failed to revert SPILLING state after copy failure",
+                               {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
+                                payload::observability::StringField("error", revert_err.what())});
+            }
+          }
         }
+        throw;
       }
-      try {
-        auto tx_revert  = repository_->Begin();
-        auto revert_rec = repository_->GetPayload(*tx_revert, payload::util::FromProto(id));
-        if (revert_rec.has_value()) {
-          revert_rec->state = IsDurableTier(static_cast<Tier>(revert_rec->tier)) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
-          revert_rec->version++;
-          repository_->UpdatePayload(*tx_revert, *revert_rec);
-          tx_revert->Commit();
-          auto reverted_descriptor = ToPayloadDescriptor(*revert_rec, shm_prefix_);
-          PopulateLocation(&reverted_descriptor);
-          CacheSnapshot(reverted_descriptor);
-        }
-      } catch (const std::exception& revert_err) {
-        PAYLOAD_LOG_WARN("spill: failed to revert SPILLING state after copy failure",
-                         {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
-                          payload::observability::StringField("error", revert_err.what())});
-      }
-      throw;
     }
     reservation.Commit(); // the target's bytes were reserved up front; keep them
   } else {

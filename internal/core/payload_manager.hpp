@@ -300,7 +300,20 @@ class PayloadManager {
   };
 
   // Throws payload::util::ResourceExhausted when the tier cannot take the bytes.
-  TierReservation ReserveTierBytes(payload::manager::v1::Tier tier, uint64_t size_bytes);
+  // `operation` ("allocate payload", "spill payload", "promote payload")
+  // prefixes the error, and only an allocation counts as an allocation
+  // failure: a spill refused for a full target is not a producer's failure.
+  TierReservation ReserveTierBytes(payload::manager::v1::Tier tier, uint64_t size_bytes, std::string_view operation = "allocate payload");
+
+  // The payload's catalog record, read in a transaction of its own after a
+  // move failed. `readable` is false when the catalog could not be read at
+  // all, in which case nothing is known about whether the move's commit
+  // landed and neither copy may be removed.
+  struct ReadBack {
+    bool                                    readable = false;
+    std::optional<db::model::PayloadRecord> record;
+  };
+  ReadBack ReadBackRecord(const payload::manager::v1::PayloadID& id);
 
   // Hard cap for a tier, or UINT64_MAX when uncapped / not configured.
   uint64_t TierLimit(payload::manager::v1::Tier tier) const;

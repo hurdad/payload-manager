@@ -147,7 +147,15 @@ SpillResponse CatalogService::Spill(const SpillRequest& req) {
           task.id          = id;
           task.target_tier = effective_target;
           task.fsync       = req.fsync();
-          ctx_.spill_scheduler->Enqueue(task);
+          // The queue holds one task per payload. When one is already there
+          // this request's target and fsync are not what will run, so say so
+          // rather than reporting a spill that was never scheduled.
+          if (!ctx_.spill_scheduler->Enqueue(task)) {
+            result->set_ok(false);
+            result->set_error_message("spill: a spill of this payload is already scheduled; retry once it has finished");
+            continue;
+          }
+          payload::observability::Metrics::Instance().SetSpillQueueDepth(ctx_.spill_scheduler->QueueDepth());
           result->set_ok(true);
           // No descriptor: data movement has not completed yet.
         } else {
