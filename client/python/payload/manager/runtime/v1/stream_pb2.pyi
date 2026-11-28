@@ -124,7 +124,7 @@ class SubscribeRequest(_message.Message):
     from_beginning: bool
     from_latest: bool
     max_inflight: int
-    def __init__(self, stream: _Optional[_Union[StreamID, _Mapping]] = ..., offset: _Optional[int] = ..., from_beginning: bool = ..., from_latest: bool = ..., max_inflight: _Optional[int] = ...) -> None: ...
+    def __init__(self, stream: _Optional[_Union[StreamID, _Mapping]] = ..., offset: _Optional[int] = ..., from_beginning: _Optional[bool] = ..., from_latest: _Optional[bool] = ..., max_inflight: _Optional[int] = ...) -> None: ...
 
 class SubscribeResponse(_message.Message):
     __slots__ = ("entry",)

@@ -3,7 +3,7 @@ services:
   # stack needs one. Without it payload-manager retried DNS ten times, exited 2,
   # and the gateway and e2e containers never started at all.
   postgres:
-    image: postgres:18.7
+    image: postgres:19.0
     environment:
       POSTGRES_USER: payload
       POSTGRES_PASSWORD: payload

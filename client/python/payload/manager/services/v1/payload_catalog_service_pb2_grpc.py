@@ -9,7 +9,7 @@ from payload.manager.catalog.v1 import lineage_pb2 as payload_dot_manager_dot_ca
 from payload.manager.runtime.v1 import lifecycle_pb2 as payload_dot_manager_dot_runtime_dot_v1_dot_lifecycle__pb2
 from payload.manager.runtime.v1 import tiering_pb2 as payload_dot_manager_dot_runtime_dot_v1_dot_tiering__pb2
 
-GRPC_GENERATED_VERSION = '1.75.1'
+GRPC_GENERATED_VERSION = '1.85.4'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
@@ -22,14 +22,14 @@ except ImportError:
 if _version_not_supported:
     raise RuntimeError(
         f'The grpc package installed is at version {GRPC_VERSION},'
-        + f' but the generated code in payload/manager/services/v1/payload_catalog_service_pb2_grpc.py depends on'
+        + ' but the generated code in payload/manager/services/v1/payload_catalog_service_pb2_grpc.py depends on'
         + f' grpcio>={GRPC_GENERATED_VERSION}.'
         + f' Please upgrade your grpc module to grpcio>={GRPC_GENERATED_VERSION}'
         + f' or downgrade your generated code using grpcio-tools<={GRPC_VERSION}.'
     )
 
 
-class PayloadCatalogServiceStub(object):
+class PayloadCatalogServiceStub:
     """
     PayloadCatalogService
 
@@ -130,7 +130,7 @@ class PayloadCatalogServiceStub(object):
                 _registered_method=True)
 
 
-class PayloadCatalogServiceServicer(object):
+class PayloadCatalogServiceServicer:
     """
     PayloadCatalogService
 
@@ -403,7 +403,7 @@ def add_PayloadCatalogServiceServicer_to_server(servicer, server):
 
 
  # This class is part of an EXPERIMENTAL API.
-class PayloadCatalogService(object):
+class PayloadCatalogService:
     """
     PayloadCatalogService
 

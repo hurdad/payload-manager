@@ -35,7 +35,7 @@ class GetLineageRequest(_message.Message):
     id: _id_pb2.PayloadID
     upstream: bool
     max_depth: int
-    def __init__(self, id: _Optional[_Union[_id_pb2.PayloadID, _Mapping]] = ..., upstream: bool = ..., max_depth: _Optional[int] = ...) -> None: ...
+    def __init__(self, id: _Optional[_Union[_id_pb2.PayloadID, _Mapping]] = ..., upstream: _Optional[bool] = ..., max_depth: _Optional[int] = ...) -> None: ...
 
 class GetLineageResponse(_message.Message):
     __slots__ = ("edges", "truncated")
@@ -43,4 +43,4 @@ class GetLineageResponse(_message.Message):
     TRUNCATED_FIELD_NUMBER: _ClassVar[int]
     edges: _containers.RepeatedCompositeFieldContainer[LineageEdge]
     truncated: bool
-    def __init__(self, edges: _Optional[_Iterable[_Union[LineageEdge, _Mapping]]] = ..., truncated: bool = ...) -> None: ...
+    def __init__(self, edges: _Optional[_Iterable[_Union[LineageEdge, _Mapping]]] = ..., truncated: _Optional[bool] = ...) -> None: ...

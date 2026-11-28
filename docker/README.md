@@ -230,12 +230,13 @@ and nothing else.
 | `docker-compose.postgres.yml` | PostgreSQL | — | 50051 |
 | `docker-compose.gpu.postgres.yml` | PostgreSQL | yes | 50056 |
 
-PostgreSQL is 18. Its image keeps data in a versioned subdirectory and refuses
-a volume mounted at the old `/var/lib/postgresql/data`, and 16's data files do
-not open under 18. So the volumes are new (`postgres18-data`,
-`postgres18-gpu-data`), and a stack that ran on 16 starts with an empty
-catalog. The old volume is left in place: `pg_dump` from it with a
-`postgres:16` container if its contents matter, or `docker volume rm` it.
+PostgreSQL is 19. Since 18 its image keeps data in a versioned subdirectory and
+refuses a volume mounted at the old `/var/lib/postgresql/data`, and one major's
+data files do not open under the next. So each major gets its own volume
+(`postgres19-data`, `postgres19-gpu-data`), and a stack that ran on 16 or 18
+starts with an empty catalog. The old volume (`postgres18-data`, or the
+unversioned one from 16) is left in place: `pg_dump` from it with a container of
+its own major if its contents matter, or `docker volume rm` it.
 
 ### Gateway stacks
 

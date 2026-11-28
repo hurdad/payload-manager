@@ -165,8 +165,8 @@ RUN PYSITE="$(python3 -c 'import site; print(site.getsitepackages()[0])')" \
 # Floors dictated by the committed stubs, not chosen -- see the note in
 # Dockerfile.examples.python and the one in client/python/setup.py.
 RUN pip3 install --no-cache-dir --break-system-packages \
-    "grpcio>=1.75.1" \
-    "protobuf>=6.31.1"
+    "grpcio>=1.85.4" \
+    "protobuf>=7.35.1"
 
 # Copy the cmake-generated Python client stubs and examples
 COPY client/python /app/client/python

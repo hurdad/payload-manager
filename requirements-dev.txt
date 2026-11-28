@@ -1,5 +1,5 @@
-# Python tools CI installs, pinned here rather than inline in the workflow so
-# Dependabot (the pip entry in .github/dependabot.yml) can see and bump them.
+# Python tools CI installs, pinned in one place rather than inline in the
+# workflow. Bumped by hand; see docs/DEPENDENCIES.md.
 # The client's own dependencies are floors in client/python/setup.py.
 #
 # grpcio-tools is deliberately not here: it must match the version that

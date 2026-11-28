@@ -18,8 +18,8 @@ setup(
     # gencode version. Regenerating with an older toolchain lowers both; the
     # two numbers must move together with client/python/payload/.
     install_requires=[
-        "grpcio>=1.75.1",
-        "protobuf>=6.31.1",
+        "grpcio>=1.85.4",
+        "protobuf>=7.35.1",
         "pyarrow>=14",
     ],
     extras_require={

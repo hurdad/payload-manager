@@ -6,7 +6,7 @@ import warnings
 from google.protobuf import empty_pb2 as google_dot_protobuf_dot_empty__pb2
 from payload.manager.runtime.v1 import stream_pb2 as payload_dot_manager_dot_runtime_dot_v1_dot_stream__pb2
 
-GRPC_GENERATED_VERSION = '1.75.1'
+GRPC_GENERATED_VERSION = '1.85.4'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
@@ -19,14 +19,14 @@ except ImportError:
 if _version_not_supported:
     raise RuntimeError(
         f'The grpc package installed is at version {GRPC_VERSION},'
-        + f' but the generated code in payload/manager/services/v1/payload_stream_service_pb2_grpc.py depends on'
+        + ' but the generated code in payload/manager/services/v1/payload_stream_service_pb2_grpc.py depends on'
         + f' grpcio>={GRPC_GENERATED_VERSION}.'
         + f' Please upgrade your grpc module to grpcio>={GRPC_GENERATED_VERSION}'
         + f' or downgrade your generated code using grpcio-tools<={GRPC_VERSION}.'
     )
 
 
-class PayloadStreamServiceStub(object):
+class PayloadStreamServiceStub:
     """Service-level contract:
     - CreateStream/DeleteStream manage stream lifecycle and retention state.
     - Append writes ordered records; Read and Subscribe consume records by offset.
@@ -84,7 +84,7 @@ class PayloadStreamServiceStub(object):
                 _registered_method=True)
 
 
-class PayloadStreamServiceServicer(object):
+class PayloadStreamServiceServicer:
     """Service-level contract:
     - CreateStream/DeleteStream manage stream lifecycle and retention state.
     - Append writes ordered records; Read and Subscribe consume records by offset.
@@ -199,7 +199,7 @@ def add_PayloadStreamServiceServicer_to_server(servicer, server):
 
 
  # This class is part of an EXPERIMENTAL API.
-class PayloadStreamService(object):
+class PayloadStreamService:
     """Service-level contract:
     - CreateStream/DeleteStream manage stream lifecycle and retention state.
     - Append writes ordered records; Read and Subscribe consume records by offset.

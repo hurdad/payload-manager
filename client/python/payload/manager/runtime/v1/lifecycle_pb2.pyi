@@ -31,7 +31,7 @@ class AllocatePayloadRequest(_message.Message):
     no_evict: bool
     eviction_policy: _policy_pb2.EvictionPolicy
     labels: _containers.ScalarMap[str, str]
-    def __init__(self, size_bytes: _Optional[int] = ..., preferred_tier: _Optional[_Union[_types_pb2.Tier, str]] = ..., ttl_ms: _Optional[int] = ..., no_evict: bool = ..., eviction_policy: _Optional[_Union[_policy_pb2.EvictionPolicy, _Mapping]] = ..., labels: _Optional[_Mapping[str, str]] = ...) -> None: ...
+    def __init__(self, size_bytes: _Optional[int] = ..., preferred_tier: _Optional[_Union[_types_pb2.Tier, str]] = ..., ttl_ms: _Optional[int] = ..., no_evict: _Optional[bool] = ..., eviction_policy: _Optional[_Union[_policy_pb2.EvictionPolicy, _Mapping]] = ..., labels: _Optional[_Mapping[str, str]] = ...) -> None: ...
 
 class AllocatePayloadResponse(_message.Message):
     __slots__ = ("payload_descriptor", "object_upload_path")
@@ -71,7 +71,7 @@ class DeleteRequest(_message.Message):
     FORCE_FIELD_NUMBER: _ClassVar[int]
     id: _id_pb2.PayloadID
     force: bool
-    def __init__(self, id: _Optional[_Union[_id_pb2.PayloadID, _Mapping]] = ..., force: bool = ...) -> None: ...
+    def __init__(self, id: _Optional[_Union[_id_pb2.PayloadID, _Mapping]] = ..., force: _Optional[bool] = ...) -> None: ...
 
 class PayloadSummary(_message.Message):
     __slots__ = ("id", "tier", "state", "size_bytes", "created_at_ms", "expires_at_ms", "active_leases", "labels")

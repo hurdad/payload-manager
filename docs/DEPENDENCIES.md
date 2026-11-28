@@ -4,7 +4,7 @@ Every third-party version payload-manager builds against, and — more important
 — where each one is pinned. The numbers below are a snapshot; the file paths are
 the contract. When they disagree, the file wins.
 
-Versions current as of 2026-09-15, on **Ubuntu 26.04 LTS (Resolute Raccoon)**,
+Versions current as of 2026-11-27, on **Ubuntu 26.04 LTS (Resolute Raccoon)**,
 which is the base for every image and every C++ CI job.
 
 ## 1. Where versions are pinned
@@ -32,7 +32,13 @@ when changing one.
 
 Installed by `docker/Dockerfile` and by `setup-cpp-deps` for the C++ CI jobs.
 These are Ubuntu's own builds; they move with Ubuntu security updates, so treat
-the versions as "what 26.04 shipped", not as pins.
+the versions as "what 26.04 ships today", not as pins. Only the Arrow packages
+carry an `=version`; everything else installs unversioned, so a fresh image or
+CI run picks up Ubuntu's updates without a change here. The table was refreshed
+from `apt-get update` + `apt-cache policy` in a clean `ubuntu:26.04`.
+
+The project stays on 26.04 LTS. 26.10 is out but is an interim release with
+nine months of support.
 
 | Package | Version | Used for |
 |---|---|---|
@@ -40,8 +46,8 @@ the versions as "what 26.04 shipped", not as pins.
 | `cmake` | 4.2.3-2ubuntu2 | build system (project requires ≥ 3.20) |
 | `ninja-build` | 1.13.2-1 | build driver |
 | `pkg-config` | 2.5.1-4 | dependency discovery |
-| `git` | 1:2.53.0-1ubuntu1 | source control |
-| `protobuf-compiler` / `libprotobuf-dev` | 3.21.12-15ubuntu1 | C++ protobuf runtime and `protoc` |
+| `git` | 1:2.53.0-1ubuntu1.1 | source control |
+| `protobuf-compiler` / `libprotobuf-dev` | 3.21.12-15ubuntu1.1 | C++ protobuf runtime and `protoc` |
 | `protobuf-compiler-grpc` / `libgrpc++-dev` / `libgrpc-dev` | 1.51.1-8ubuntu1 | C++ gRPC |
 | `libyaml-cpp-dev` | 0.8.0+dfsg-9 | config parsing |
 | `libpqxx-dev` | 7.10.0-2build1 | PostgreSQL metadata backend |
@@ -49,17 +55,17 @@ the versions as "what 26.04 shipped", not as pins.
 | `libspdlog-dev` | 1:1.15.3+ds-1build1 | logging |
 | `libjemalloc-dev` | 5.3.0-4 | allocator (`-DPAYLOAD_MANAGER_ENABLE_JEMALLOC=ON`) |
 | `opentelemetry-cpp-dev` | 1.23.0-3build1 | metrics and tracing |
-| `libcurl4-openssl-dev` | 8.18.0-1ubuntu2.5 | OTLP/HTTP exporter |
+| `libcurl4-openssl-dev` | 8.18.0-1ubuntu2.8 | OTLP/HTTP exporter |
 | `libgtest-dev` | 1.17.0-1build1 | unit tests |
-| `libssl-dev` | 3.5.5-1ubuntu3.5 | TLS |
+| `libssl-dev` | 3.5.5-1ubuntu3.7 | TLS |
 | `libre2-dev` | 20250805-1build3 | Arrow dependency |
 | `libutf8proc-dev` | 2.10.0-2 | Arrow dependency |
-| `libxml2-dev` | 2.15.2+dfsg-0.1ubuntu0.1 | Arrow dependency |
-| `zlib1g-dev` | 1:1.3.dfsg+really1.3.1-1ubuntu3.1 | compression |
+| `libxml2-dev` | 2.15.2+dfsg-0.1ubuntu0.3 | Arrow dependency |
+| `zlib1g-dev` | 1:1.3.dfsg+really1.3.1-1ubuntu3.2 | compression |
 | `liblz4-dev` | 1.10.0-8 | compression |
 | `libzstd-dev` | 1.5.7+dfsg-3 | compression |
 | `libsnappy-dev` | 1.2.2-2 | compression |
-| `libbrotli-dev` | 1.2.0-3build1 | compression |
+| `libbrotli-dev` | 1.2.0-3ubuntu0.1 | compression |
 | `libbz2-dev` | 1.0.8-6ubuntu0.1 | compression |
 
 `opentelemetry-cpp-dev` and the Arrow dependencies live in **universe**, which
@@ -122,7 +128,8 @@ base image.
 CI resolves the compiler through `setup-go`'s `go-version-file: gateway/go.mod`,
 so it builds on the `toolchain` line — 1.27.4, which `scripts/codegen.sh` also
 uses to build the protoc plugins. The release image builds on
-`golang:1.27-bookworm`, the same minor.
+`golang:1.27-trixie`, the same minor, on the Debian release the
+`distroless/static-debian13` runtime comes from.
 
 A dependency bump that raises the `go` line above the `toolchain` line makes
 `go mod tidy` delete the `toolchain` line, and `scripts/codegen.sh` refuses to
@@ -140,21 +147,23 @@ produced them.
 
 | Package | Floor |
 |---|---|
-| `grpcio` | ≥ 1.75.1 |
-| `protobuf` | ≥ 6.31.1 |
+| `grpcio` | ≥ 1.85.4 |
+| `protobuf` | ≥ 7.35.1 |
 | `pyarrow` | ≥ 14 |
 | `opentelemetry-api` (extra `otel`) | ≥ 1.20 |
 
 The example images install the same floors plus a pinned pyarrow:
 
-- `docker/Dockerfile.examples.python` — `python:3.14-slim`, `pyarrow==26.0.1`,
+- `docker/Dockerfile.examples.python` — `python:3.15-slim`, `pyarrow==26.0.1`,
   `numpy>=1.25`, `googleapis-common-protos>=1.56`. pyarrow comes from the
   published wheel, so this image needs no compiler.
 - `docker/Dockerfile.examples.python.cuda` — builds Arrow C++ and pyarrow from
   source with `PYARROW_WITH_CUDA=1`, because no published wheel or deb ships
   `pyarrow.cuda`.
 
-CI's Python job runs on **3.14**, matching the example image's base.
+CI's Python jobs run on **3.15**, matching the example image's base. The CUDA
+example image uses Ubuntu 26.04's own interpreter (3.14). The client supports
+3.10 and up (`python_requires`).
 
 ## 6. UI
 
@@ -186,30 +195,45 @@ Bumped by hand, like everything else here.
 | `Dockerfile.test`, `Dockerfile.test.s3` | `ubuntu:26.04` | test stacks |
 | `Dockerfile.examples.cpp` | `ubuntu:26.04` | C++ examples |
 | `Dockerfile.cuda`, `Dockerfile.examples.cuda`, `Dockerfile.examples.python.cuda` | `nvidia/cuda:13.5.0-{devel,runtime}-ubuntu26.04` | GPU builds |
-| `Dockerfile.examples.python` | `python:3.14-slim` | Python examples |
-| `Dockerfile.gateway` | `node:26-alpine` → `golang:1.27-bookworm` → `gcr.io/distroless/static-debian13:nonroot` | gateway + UI |
+| `Dockerfile.examples.python` | `python:3.15-slim` | Python examples |
+| `Dockerfile.gateway` | `node:26-alpine` → `golang:1.27-trixie` → `gcr.io/distroless/static-debian13:nonroot` | gateway + UI |
 | `Dockerfile.e2e` | `mcr.microsoft.com/playwright:v1.65.1-noble` | Playwright |
 
-`ARROW_VERSION` is an `ARG`, not a `FROM`, so Dependabot does not track it. Eight
+`ARROW_VERSION` is an `ARG`, not a `FROM`. Eight
 Dockerfiles declare `ARG ARROW_VERSION=26.0.1`; `Dockerfile.examples.python`
 spells the same number `PYARROW_VERSION`, since it installs the wheel rather
 than building Arrow. All nine must be changed by hand, together.
 
 ## 8. GitHub Actions
 
+Every `uses:` is pinned to a full commit SHA, with the tag in a trailing comment.
+Bump both together, and check the SHA against the tag (`git ls-remote --tags`).
+
 | Action | Version |
 |---|---|
-| `actions/checkout` | v7 |
-| `actions/setup-go` | v7 |
-| `actions/setup-python` | v7 |
-| `actions/upload-artifact` | v7 |
-| `actions/download-artifact` | v8 |
-| `docker/setup-buildx-action` | v3 |
-| `docker/login-action` | v4 |
-| `docker/metadata-action` | v6 |
-| `docker/build-push-action` | v6 |
-| `codecov/codecov-action` | v6 |
-| `codecov/test-results-action` | v1 |
+| `actions/checkout` | v7.0.1 |
+| `actions/setup-go` | v7.1.0 |
+| `actions/setup-node` | v7.1.0 |
+| `actions/setup-python` | v7.1.0 |
+| `actions/upload-artifact` | v7.0.2 |
+| `actions/download-artifact` | v8.0.2 |
+| `docker/setup-buildx-action` | v4.4.1 |
+| `docker/login-action` | v4.8.0 |
+| `docker/metadata-action` | v6.2.0 |
+| `docker/build-push-action` | v7.4.0 |
+| `codecov/codecov-action` | v7.1.1 |
+| `github/codeql-action` (`init`, `analyze`) | v4.39.5 |
+
+Tools CI runs at a pinned version rather than through an action:
+
+| Tool | Version | Where |
+|---|---|---|
+| `gotestsum` | v1.13.0 | `ci.yml`, `go run` |
+| `govulncheck` | v1.10.0 | `ci.yml`, `go run` |
+| Trivy | 0.76.2 (by digest) | `ci.yml` image scan |
+| Syft | v1.57.2 (by digest) | `ci.yml` SBOM |
+| Node | 26 (LTS) | `ci.yml` `node-version` |
+| Python lint/test tools | `requirements-dev.txt` | pytest, ruff, mypy, pip-audit, stubs |
 
 ## 9. Code generation, and what must move together
 
@@ -222,7 +246,7 @@ every input, because CI fails when regenerating produces a diff:
 | `protoc-gen-go` | v1.36.12 |
 | `protoc-gen-go-grpc` | v1.6.2 |
 | `protoc-gen-grpc-gateway` / `protoc-gen-openapiv2` | v2.34.0 |
-| `grpcio-tools` | 1.75.1 |
+| `grpcio-tools` | 1.85.4 |
 
 The Go toolchain that *compiles* those plugins is read out of `gateway/go.mod`
 rather than taken from the machine, because building the same plugin under a
@@ -249,3 +273,18 @@ These couplings are not enforced by any tool. Each has already broken once:
 - **`ARROW_VERSION` across the eight Dockerfiles that declare it,
   `PYARROW_VERSION` in `Dockerfile.examples.python`, `setup-cpp-deps`'
   `arrow-version` default, and the codename in the Arrow apt URL.**
+
+## 10. Service images in the compose stacks
+
+| Image | Version | Used by |
+|---|---|---|
+| `postgres` | 19.0 | catalog in every Postgres stack, CI services |
+| `chrislusf/seaweedfs` | 4.55 | object tier (S3) |
+| `grafana/alloy` | v1.22.0 | observability stack |
+| `prom/prometheus` | v3.16.0 | observability stack |
+| `grafana/grafana` | 13.3.2 | observability stack |
+| `grafana/tempo` | 3.1.1 | observability stack |
+
+A Postgres major bump needs a new data volume, because one major cannot open
+another's files; see `docker/README.md`. The client library is still Ubuntu's
+libpq 18, which talks to a 19 server without trouble.

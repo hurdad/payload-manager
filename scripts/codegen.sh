@@ -30,7 +30,7 @@ BUF_VERSION="v1.75.0"
 PROTOC_GEN_GO="v1.36.12"
 PROTOC_GEN_GO_GRPC="v1.6.2"
 GRPC_GATEWAY="v2.34.0"
-GRPCIO_TOOLS="1.75.1"
+GRPCIO_TOOLS="1.85.4"
 
 # Read the toolchain out of go.mod so it cannot drift from what CI resolves
 # through setup-go's go-version-file.
