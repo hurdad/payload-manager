@@ -19,7 +19,6 @@
 #include "internal/grpc/ring_server.hpp"
 #include "internal/grpc/stream_server.hpp"
 #include "internal/lease/lease_manager.hpp"
-#include "internal/lineage/lineage_graph.hpp"
 #include "internal/metadata/metadata_cache.hpp"
 #include "internal/observability/logging.hpp"
 #include "internal/ring/ring_metrics_publisher.hpp"
@@ -172,7 +171,6 @@ Application Build(const payload::runtime::config::RuntimeConfig& config) {
       lease_cfg.has_max_lease() ? static_cast<uint64_t>(lease_cfg.max_lease().seconds() * 1000 + lease_cfg.max_lease().nanos() / 1'000'000) : 120'000;
   auto lease_mgr      = std::make_shared<lease::LeaseManager>(default_lease_ms, max_lease_ms);
   auto metadata_cache = std::make_shared<metadata::MetadataCache>();
-  auto lineage_graph  = std::make_shared<lineage::LineageGraph>();
   auto repository     = BuildRepository(config);
 
   auto payload_manager = std::make_shared<core::PayloadManager>(storage_map, lease_mgr, repository, metadata_cache);
@@ -405,7 +403,6 @@ Application Build(const payload::runtime::config::RuntimeConfig& config) {
   ctx.ring_mgr              = ring_manager.get();
   ctx.manager               = payload_manager;
   ctx.metadata              = metadata_cache;
-  ctx.lineage               = lineage_graph;
   ctx.repository            = repository;
   ctx.lease_mgr             = lease_mgr;
   ctx.spill_scheduler       = spill_scheduler;

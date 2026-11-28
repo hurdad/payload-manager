@@ -30,7 +30,6 @@ set(INTERNAL_SRC
 
         # metadata + lineage
         metadata/metadata_cache.cpp
-        lineage/lineage_graph.cpp
 
         # services
         service/data_service.cpp

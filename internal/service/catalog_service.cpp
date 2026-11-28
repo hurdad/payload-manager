@@ -14,7 +14,6 @@
 #include "internal/db/model/metadata_event_record.hpp"
 #include "internal/db/model/metadata_record.hpp"
 #include "internal/lease/lease_manager.hpp"
-#include "internal/lineage/lineage_graph.hpp"
 #include "internal/metadata/metadata_cache.hpp"
 #include "internal/observability/logging.hpp"
 #include "internal/observability/spans.hpp"
@@ -191,10 +190,6 @@ void CatalogService::AddLineage(const AddLineageRequest& req) {
       ThrowIfDbError(ctx_.repository->InsertLineage(*tx, record), "insert lineage");
     }
     tx->Commit();
-
-    if (ctx_.lineage) {
-      ctx_.lineage->Add(req);
-    }
   });
 }
 

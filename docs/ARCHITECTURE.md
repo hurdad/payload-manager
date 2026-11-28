@@ -260,7 +260,7 @@ the GPU tier is the better choice. On integrated hardware it is the only one tha
 - **Configuration:** protobuf-backed config loading in `internal/config`.
 - **Observability:** tracing and metrics in `internal/observability`.
 - **Utility primitives:** time and UUID helpers in `internal/util`.
-- **Lineage:** graph model and traversal in `internal/lineage`.
+- **Lineage:** edges live in the repository (`payload_lineage`); `CatalogService::GetLineage` walks them breadth-first with a depth ceiling and an edge cap.
 
 ## 5. Control flow (high-level)
 

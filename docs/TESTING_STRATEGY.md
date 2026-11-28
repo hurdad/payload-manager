@@ -49,7 +49,6 @@ Why this default:
 Actual layout (reflect current state):
 
 - `tests/unit/*.cpp` — most unit tests live directly under `tests/unit/` (e.g., `lease_table_test.cpp`, `catalog_service_test.cpp`)
-- `tests/unit/internal/lineage/` — subsystem tests that map closely to source paths
 - `tests/unit/client/` — C++ client unit tests
 - `tests/integration/...` for process/db/storage/gRPC coverage
 
@@ -107,13 +106,12 @@ Approach:
 Targets:
 
 - `internal/util/*`
-- `internal/lineage/*`
 - `internal/metadata/*`
 
 Cases:
 
 - UUID/time formatting/parsing determinism.
-- Lineage graph cycle detection and traversal correctness.
+- Lineage traversal (`CatalogService::GetLineage`): cycles, the depth ceiling and the edge cap.
 - Metadata cache consistency and eviction behavior.
 
 ## 4) Integration test plan
@@ -203,7 +201,7 @@ Initial CMake setup:
 ### Phase 1: Foundation
 
 - Introduce test framework, CTest wiring, and CI unit lane.
-- Add unit tests for `util`, `lease`, and `lineage` modules.
+- Add unit tests for `util` and `lease` modules.
 
 ### Phase 2: Contracts
 

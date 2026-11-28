@@ -12,7 +12,6 @@
 #include "internal/grpc/data_server.hpp"
 #include "internal/grpc/stream_server.hpp"
 #include "internal/lease/lease_manager.hpp"
-#include "internal/lineage/lineage_graph.hpp"
 #include "internal/metadata/metadata_cache.hpp"
 #include "internal/service/catalog_service.hpp"
 #include "internal/service/data_service.hpp"
@@ -62,7 +61,6 @@ payload::service::ServiceContext BuildServiceContext() {
                                                       std::make_shared<payload::lease::LeaseManager>(), repository);
   ctx.repository = repository;
   ctx.metadata   = std::make_shared<payload::metadata::MetadataCache>();
-  ctx.lineage    = std::make_shared<payload::lineage::LineageGraph>();
   return ctx;
 }
 
