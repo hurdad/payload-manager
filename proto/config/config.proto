@@ -125,6 +125,22 @@ message AuthConfig {
   // issuer. 0 selects 60s. Keep it small: it is the window in which an expired
   // token still works.
   uint64 clock_skew_seconds = 5;
+
+  // Authorization. A token's scopes decide which RPCs it may call:
+  // payload:read < payload:write < payload:admin, each including the ones
+  // before it (see internal/auth/scopes.hpp for which RPC needs which). They
+  // are read from this claim, a space-separated string or an array of
+  // strings. Empty selects "scope", the OAuth 2.0 name; set "scp" for issuers
+  // that use that.
+  string scope_claim = 7;
+
+  // What a token with none of the three scopes may do.
+  //   false (the default): everything, as before scopes existed, so tokens
+  //     minted before then keep working. The service logs a warning at
+  //     startup while this is off.
+  //   true: nothing. Every call is PERMISSION_DENIED.
+  // A token that does carry one of the scopes is held to it either way.
+  bool require_scopes = 8;
 }
 
 // ------------------------------------------------------------------

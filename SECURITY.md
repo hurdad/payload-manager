@@ -63,12 +63,33 @@ token without TLS, which would put the credential on the wire in cleartext,
 and a client certificate without a CA, which authenticates this end while
 leaving the peer unverified.
 
-**What authentication does and does not give you.** A valid token grants every
-RPC — there is no per-caller or per-route authorization, so every authenticated
-caller can do everything. Tokens are stateless bearer credentials with no
-revocation list, so a leaked token is valid until its `exp`; keep expiries
-short. `exp` is required, and a token without one is rejected rather than
-treated as valid forever.
+**What authentication does and does not give you.** Tokens are stateless
+bearer credentials with no revocation list, so a leaked token is valid until
+its `exp`; keep expiries short. `exp` is required, and a token without one is
+rejected rather than treated as valid forever.
+
+**Scopes.** What a valid token may call depends on its scopes. There are three,
+and each includes the ones before it:
+
+| Scope | Allows |
+|-------|--------|
+| `payload:read` | Resolve, lease and release payloads; list them and walk lineage; map, lease and release ring slots; read, subscribe to and range over streams, and commit a consumer group's offset |
+| `payload:write` | Everything above, plus allocate, commit, import, delete, promote, spill, prefetch, pin and unpin, lineage, metadata and labels; produce to rings; create, append to and delete streams |
+| `payload:admin` | Everything, including the admin service and any RPC not classified above |
+
+They come from the token's `scope` claim, either the OAuth 2.0 space-separated
+string (`"scope": "payload:read"`) or an array of strings. Set
+`server.auth.scope_claim` for an issuer that uses another name, such as `scp`.
+Scopes belonging to other services are ignored. The check runs before
+dispatch, on the method path, so a refused call never reaches a service. It
+fails with `PERMISSION_DENIED`, naming the scope the call needs.
+
+`server.auth.require_scopes` decides what a token carrying none of the three
+may do. It defaults to `false`: such a token may call everything, as before
+scopes existed, so existing tokens keep working, and the service warns at every
+startup. Set it to `true` once your tokens carry scopes. The table lives in
+`internal/auth/scopes.cpp`. A unit test fails for any RPC missing from it, and
+until an RPC is listed it needs `payload:admin`.
 
 The HTTP gateway serves HTTPS when `-tls-cert`/`-tls-key` are set and forwards
 the caller's token to payload-manager; it never substitutes one of its own, so

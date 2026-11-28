@@ -20,6 +20,9 @@ payload_manager_add_unit_test(payload_manager_unit_data_permissions data_permiss
 payload_manager_add_unit_test(payload_manager_unit_config_loader config_loader_test.cpp "config")
 payload_manager_add_unit_test(payload_manager_unit_server_credentials server_credentials_test.cpp "config;server;tls")
 payload_manager_add_unit_test(payload_manager_unit_jwt_verifier jwt_verifier_test.cpp "auth;tls")
+payload_manager_add_unit_test(payload_manager_unit_auth_processor auth_processor_test.cpp "auth;tls")
+# Reads the service protos to check every RPC has a scope.
+target_compile_definitions(payload_manager_unit_auth_processor PRIVATE PAYLOAD_MANAGER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 payload_manager_add_unit_test(payload_manager_unit_metrics_options metrics_options_test.cpp "config;metrics")
 payload_manager_add_unit_test(payload_manager_unit_logging logging_test.cpp "observability;logging")
 payload_manager_add_unit_test(payload_manager_unit_grpc_status grpc_status_test.cpp "grpc")

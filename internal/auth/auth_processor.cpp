@@ -1,5 +1,6 @@
 #include "internal/auth/auth_processor.hpp"
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -11,15 +12,15 @@ namespace payload::auth {
 namespace {
 
 constexpr char             kAuthorizationKey[] = "authorization";
+constexpr char             kPathKey[]          = ":path";
 constexpr std::string_view kBearerPrefix       = "Bearer ";
 
 /// Identity is published into the AuthContext under these names so anything
-/// downstream can read it via ServerContext::auth_context(). Nothing does yet —
-/// authorization is not per-caller today — but recording it is what makes a
-/// future authorization change a matter of reading the context rather than
-/// re-verifying the token.
+/// downstream can read it via ServerContext::auth_context(): who called, and
+/// the scope they were allowed in with.
 constexpr char kSubjectProperty[] = "payload.subject";
 constexpr char kIssuerProperty[]  = "payload.issuer";
+constexpr char kScopeProperty[]   = "payload.scope";
 
 /// Case-insensitive prefix match. HTTP/2 lowercases header names, so the key
 /// arrives as "authorization", but the *value*'s scheme is case-insensitive per
@@ -39,7 +40,7 @@ bool StripBearer(std::string_view value, std::string_view* token) {
 
 } // namespace
 
-AuthProcessor::AuthProcessor(std::unique_ptr<TokenVerifier> verifier) : verifier_(std::move(verifier)) {
+AuthProcessor::AuthProcessor(std::unique_ptr<TokenVerifier> verifier, AuthorizationPolicy policy) : verifier_(std::move(verifier)), policy_(policy) {
 }
 
 grpc::Status AuthProcessor::Process(const InputMetadata& auth_metadata, grpc::AuthContext* context, OutputMetadata* consumed_auth_metadata,
@@ -69,7 +70,27 @@ grpc::Status AuthProcessor::Process(const InputMetadata& auth_metadata, grpc::Au
     return grpc::Status(grpc::StatusCode::UNAUTHENTICATED, "invalid bearer token");
   }
 
+  // Authorization. The token is genuine; may it make this call?
+  std::optional<Scope> granted;
+  if (outcome.identity.scopes) granted = HighestScope(*outcome.identity.scopes);
+  if (!granted && !policy_.require_scopes) granted = Scope::kAdmin; // unscoped tokens keep full access
+
+  const auto path_entry = auth_metadata.find(kPathKey);
+  const auto path = path_entry == auth_metadata.end() ? std::string_view() : std::string_view(path_entry->second.data(), path_entry->second.length());
+  const auto required = RequiredScope(path);
+  if (!granted || *granted < required.scope) {
+    payload::observability::Metrics::Instance().RecordAuthRejection("insufficient_scope");
+    PAYLOAD_LOG_WARN(
+        "refused an RPC the token's scope does not cover",
+        {payload::observability::StringField("method", std::string(path)), payload::observability::StringField("subject", outcome.identity.subject),
+         payload::observability::StringField("required", std::string(ScopeName(required.scope)))});
+    // Saying which scope is needed tells the caller nothing about the token
+    // and everything about what to ask its issuer for.
+    return grpc::Status(grpc::StatusCode::PERMISSION_DENIED, std::string("this call needs scope ") + std::string(ScopeName(required.scope)));
+  }
+
   if (context != nullptr) {
+    context->AddProperty(kScopeProperty, std::string(ScopeName(*granted)));
     if (!outcome.identity.subject.empty()) {
       context->AddProperty(kSubjectProperty, outcome.identity.subject);
       // Makes ServerContext::auth_context()->GetPeerIdentity() return the

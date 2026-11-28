@@ -134,10 +134,18 @@ std::shared_ptr<grpc::ServerCredentials> BuildServerCredentials(const cfg::Serve
     // Installed on the credentials, not as an interceptor: gRPC runs a
     // processor before dispatch, so a rejected call never reaches a service and
     // none of the 31 RPC methods needs to know authentication exists.
-    creds->SetAuthMetadataProcessor(std::make_shared<payload::auth::AuthProcessor>(payload::auth::MakeJwtVerifier(config.auth())));
+    payload::auth::AuthorizationPolicy policy;
+    policy.require_scopes = config.auth().require_scopes();
+    creds->SetAuthMetadataProcessor(std::make_shared<payload::auth::AuthProcessor>(payload::auth::MakeJwtVerifier(config.auth()), policy));
     PAYLOAD_LOG_INFO("bearer token authentication enabled",
                      {payload::observability::StringField("issuer", config.auth().issuer().empty() ? "(any)" : config.auth().issuer()),
-                      payload::observability::StringField("audience", config.auth().audience().empty() ? "(any)" : config.auth().audience())});
+                      payload::observability::StringField("audience", config.auth().audience().empty() ? "(any)" : config.auth().audience()),
+                      payload::observability::StringField("require_scopes", policy.require_scopes ? "true" : "false")});
+    if (!policy.require_scopes) {
+      PAYLOAD_LOG_WARN(
+          "server.auth.require_scopes is off: a valid token without a payload:read/write/admin scope may call every RPC, "
+          "including Delete and the admin service. Give tokens scopes and turn it on.");
+    }
   }
 
   return creds;

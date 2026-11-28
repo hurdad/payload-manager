@@ -10,6 +10,7 @@ set(INTERNAL_SRC
         # runtime
         auth/auth_processor.cpp
         auth/jwt_verifier.cpp
+        auth/scopes.cpp
         runtime/credentials.cpp
         runtime/server.cpp
 

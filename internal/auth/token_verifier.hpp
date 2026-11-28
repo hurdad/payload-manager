@@ -7,19 +7,25 @@
 // and AuthProcessor should not have to change when it is.
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "config/config.pb.h"
 
 namespace payload::auth {
 
-/// What a valid token said about its bearer. Claims only — no authorization
-/// decision is derived from these today; every authenticated caller may call
-/// every RPC. They exist so log lines can attribute a request to someone.
+/// What a valid token said about its bearer. AuthProcessor decides what the
+/// bearer may call from `scopes` (see scopes.hpp); subject and issuer are for
+/// attributing requests in logs.
 struct VerifiedIdentity {
   std::string subject;
   std::string issuer;
+  /// The scope claim's entries; nullopt when the token has no scope claim at
+  /// all, which AuthorizationPolicy::require_scopes treats differently from an
+  /// empty one only in what it logs.
+  std::optional<std::vector<std::string>> scopes;
 };
 
 /// Outcome of verification. `error` is a short, bounded reason suitable for a

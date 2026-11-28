@@ -129,12 +129,12 @@ else
 fi
 
 echo "==> minting a development token"
-# exp is DAYS out. iat is now. "sub" names the bearer so log lines and any
-# future per-caller work have something to attribute to.
+# exp is DAYS out. iat is now. "sub" names the bearer for log lines, and
+# payload:admin lets it call every RPC under server.auth.require_scopes.
 now=$(date +%s)
 exp=$((now + DAYS * 86400))
 header='{"alg":"HS256","typ":"JWT"}'
-payload="{\"sub\":\"dev\",\"iss\":\"payload-manager-dev\",\"aud\":\"payload-manager\",\"iat\":${now},\"exp\":${exp}}"
+payload="{\"sub\":\"dev\",\"iss\":\"payload-manager-dev\",\"aud\":\"payload-manager\",\"scope\":\"payload:admin\",\"iat\":${now},\"exp\":${exp}}"
 
 h=$(printf '%s' "$header"  | b64url)
 p=$(printf '%s' "$payload" | b64url)

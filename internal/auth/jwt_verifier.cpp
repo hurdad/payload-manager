@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -125,6 +126,27 @@ bool AudienceMatches(const google::protobuf::Struct& claims, const std::string& 
   return false;
 }
 
+/// The scope claim: RFC 8693's space-separated string, or the array of
+/// strings some issuers (Azure AD's "scp", for one) use. nullopt when the claim
+/// is absent or is neither shape, so a malformed claim grants nothing.
+std::optional<std::vector<std::string>> ScopeClaim(const google::protobuf::Struct& claims, const std::string& name) {
+  const auto* v = Field(claims, name);
+  if (!v) return std::nullopt;
+  std::vector<std::string> scopes;
+  if (v->kind_case() == google::protobuf::Value::kStringValue) {
+    std::istringstream in(v->string_value());
+    for (std::string s; in >> s;) scopes.push_back(std::move(s));
+    return scopes;
+  }
+  if (v->kind_case() == google::protobuf::Value::kListValue) {
+    for (const auto& entry : v->list_value().values()) {
+      if (entry.kind_case() == google::protobuf::Value::kStringValue) scopes.push_back(entry.string_value());
+    }
+    return scopes;
+  }
+  return std::nullopt;
+}
+
 /// Coordinate width of an EC key, which is half the length of a JWS ECDSA
 /// signature over it. P-256 gives 32, so a 64-byte signature.
 size_t EcCoordinateBytes(const EVP_PKEY* key) {
@@ -170,8 +192,13 @@ enum class Algorithm { kHs256, kAsymmetric };
 
 class JwtVerifier final : public TokenVerifier {
  public:
-  JwtVerifier(Algorithm algorithm, std::string key_material, std::string issuer, std::string audience, uint64_t clock_skew_seconds)
-      : algorithm_(algorithm), issuer_(std::move(issuer)), audience_(std::move(audience)), clock_skew_seconds_(clock_skew_seconds) {
+  JwtVerifier(Algorithm algorithm, std::string key_material, std::string issuer, std::string audience, uint64_t clock_skew_seconds,
+              std::string scope_claim)
+      : algorithm_(algorithm),
+        issuer_(std::move(issuer)),
+        audience_(std::move(audience)),
+        clock_skew_seconds_(clock_skew_seconds),
+        scope_claim_(scope_claim.empty() ? std::string("scope") : std::move(scope_claim)) {
     if (algorithm_ == Algorithm::kHs256) {
       // Trimmed so that a key file written with `echo` and one written without
       // a trailing newline are the same key. Otherwise the signing side and the
@@ -250,7 +277,7 @@ class JwtVerifier final : public TokenVerifier {
     if (!issuer_.empty() && StringClaim(claims, "iss") != issuer_) return VerifyOutcome::Failure("wrong_issuer");
     if (!audience_.empty() && !AudienceMatches(claims, audience_)) return VerifyOutcome::Failure("wrong_audience");
 
-    return VerifyOutcome::Success(VerifiedIdentity{StringClaim(claims, "sub"), StringClaim(claims, "iss")});
+    return VerifyOutcome::Success(VerifiedIdentity{StringClaim(claims, "sub"), StringClaim(claims, "iss"), ScopeClaim(claims, scope_claim_)});
   }
 
  private:
@@ -343,6 +370,7 @@ class JwtVerifier final : public TokenVerifier {
   std::string issuer_;
   std::string audience_;
   uint64_t    clock_skew_seconds_;
+  std::string scope_claim_;
 };
 
 } // namespace
@@ -361,10 +389,10 @@ std::unique_ptr<TokenVerifier> MakeJwtVerifier(const cfg::AuthConfig& config) {
 
   if (has_hs256) {
     return std::make_unique<JwtVerifier>(Algorithm::kHs256, ReadFileOrThrow(config.jwt_hs256_key_file(), "jwt_hs256_key_file"), config.issuer(),
-                                         config.audience(), skew);
+                                         config.audience(), skew, config.scope_claim());
   }
   return std::make_unique<JwtVerifier>(Algorithm::kAsymmetric, ReadFileOrThrow(config.jwt_public_key_file(), "jwt_public_key_file"), config.issuer(),
-                                       config.audience(), skew);
+                                       config.audience(), skew, config.scope_claim());
 }
 
 } // namespace payload::auth

@@ -23,6 +23,8 @@ server:
     jwt_hs256_key_file: "/app/certs/jwt-hs256.key"
     issuer: "payload-manager-dev"
     audience: "payload-manager"
+    # The dev token carries payload:admin; a token without a scope gets nothing.
+    require_scopes: true
 
 database:
   postgres:

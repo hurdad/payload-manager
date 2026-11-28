@@ -82,7 +82,11 @@ server:
     issuer: ""                   # empty means the claim is not checked
     audience: ""
     clock_skew_seconds: 60       # 0 selects 60
+    scope_claim: ""              # empty selects "scope"; "scp" for issuers that use that
+    require_scopes: true         # tokens without payload:read/write/admin get nothing
 ```
+
+Which RPCs each scope allows is in [SECURITY.md](../SECURITY.md#transport-security-and-authentication-are-off-by-default). `require_scopes` defaults to `false`, which lets unscoped tokens call everything (the behaviour before scopes) and warns at startup.
 
 `enabled` exists so a templated config can render the block unconditionally and
 flip one value rather than adding and removing the block. A present-but-disabled

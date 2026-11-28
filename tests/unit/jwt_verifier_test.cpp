@@ -12,12 +12,16 @@
 // than by a check that could be forgotten.
 
 #include <gtest/gtest.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
 
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "config/config.pb.h"
 #include "internal/auth/token_verifier.hpp"
@@ -417,3 +421,66 @@ TEST_F(JwtTest, AKeyFileWithATrailingNewlineIsTheSameKey) {
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// The scope claim
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string B64Url(const std::string& in) {
+  std::string out(4 * ((in.size() + 2) / 3) + 1, '\0');
+  const int   n =
+      EVP_EncodeBlock(reinterpret_cast<unsigned char*>(out.data()), reinterpret_cast<const unsigned char*>(in.data()), static_cast<int>(in.size()));
+  out.resize(static_cast<size_t>(n));
+  for (auto& c : out) {
+    if (c == '+') c = '-';
+    if (c == '/') c = '_';
+  }
+  while (!out.empty() && out.back() == '=') out.pop_back();
+  return out;
+}
+
+// An HS256 token over `payload_json`, signed with kHs256Key.
+std::string MintHs256(const std::string& payload_json) {
+  const std::string signing_input = B64Url(R"({"alg":"HS256","typ":"JWT"})") + "." + B64Url(payload_json);
+  unsigned char     mac[EVP_MAX_MD_SIZE];
+  unsigned int      mac_len = 0;
+  HMAC(EVP_sha256(), kHs256Key, static_cast<int>(std::strlen(kHs256Key)), reinterpret_cast<const unsigned char*>(signing_input.data()),
+       signing_input.size(), mac, &mac_len);
+  return signing_input + "." + B64Url(std::string(reinterpret_cast<char*>(mac), mac_len));
+}
+
+} // namespace
+
+TEST_F(JwtTest, AMintedTokenVerifies) {
+  // Guards the helper: if this fails, the scope tests below prove nothing.
+  const auto outcome = Hs256()->Verify(MintHs256(R"({"sub":"minted","exp":4102444800})"));
+  ASSERT_TRUE(outcome.ok) << outcome.error;
+  EXPECT_EQ(outcome.identity.subject, "minted");
+  EXPECT_FALSE(outcome.identity.scopes.has_value()) << "no scope claim is not the same as an empty one";
+}
+
+TEST_F(JwtTest, TheScopeClaimIsASpaceSeparatedStringOrAnArray) {
+  const auto spaced = Hs256()->Verify(MintHs256(R"({"sub":"a","exp":4102444800,"scope":"openid  payload:read payload:write"})"));
+  ASSERT_TRUE(spaced.ok) << spaced.error;
+  ASSERT_TRUE(spaced.identity.scopes.has_value());
+  EXPECT_EQ(*spaced.identity.scopes, (std::vector<std::string>{"openid", "payload:read", "payload:write"}));
+
+  const auto listed = Hs256()->Verify(MintHs256(R"({"sub":"a","exp":4102444800,"scope":["payload:admin",7,"x"]})"));
+  ASSERT_TRUE(listed.ok) << listed.error;
+  EXPECT_EQ(*listed.identity.scopes, (std::vector<std::string>{"payload:admin", "x"})) << "non-strings are dropped";
+
+  const auto odd = Hs256()->Verify(MintHs256(R"({"sub":"a","exp":4102444800,"scope":{"payload:admin":true}})"));
+  ASSERT_TRUE(odd.ok) << odd.error;
+  EXPECT_FALSE(odd.identity.scopes.has_value()) << "a claim of neither shape grants nothing";
+}
+
+TEST_F(JwtTest, TheScopeClaimNameIsConfigurable) {
+  AuthConfig config;
+  config.set_jwt_hs256_key_file(hs256_key_path_);
+  config.set_scope_claim("scp");
+  const auto outcome = MakeJwtVerifier(config)->Verify(MintHs256(R"({"exp":4102444800,"scope":"payload:admin","scp":["payload:read"]})"));
+  ASSERT_TRUE(outcome.ok) << outcome.error;
+  EXPECT_EQ(*outcome.identity.scopes, (std::vector<std::string>{"payload:read"}));
+}
