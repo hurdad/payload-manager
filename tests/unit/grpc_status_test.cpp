@@ -203,3 +203,58 @@ TEST(GrpcStatus, AllocateOversizedBytesReturnsInvalidArgument) {
   const auto status = server.AllocatePayload(&grpc_ctx, &req, &resp);
   EXPECT_EQ(status.error_code(), ::grpc::StatusCode::INVALID_ARGUMENT);
 }
+
+// Every unary stream RPC on a stream that does not exist maps the service's
+// exception to NOT_FOUND rather than letting it escape the handler or
+// reporting INTERNAL.
+TEST(GrpcStatus, StreamRpcsOnAMissingStreamReturnNotFound) {
+  auto                        ctx            = BuildServiceContext();
+  auto                        stream_service = std::make_shared<payload::service::StreamService>(ctx);
+  payload::grpc::StreamServer server(stream_service);
+  auto                        missing = [](auto& req) {
+    req.mutable_stream()->set_namespace_("ns");
+    req.mutable_stream()->set_name("absent");
+  };
+
+  {
+    payload::manager::v1::AppendRequest req;
+    missing(req);
+    req.add_items()->set_duration_ns(1);
+    payload::manager::v1::AppendResponse resp;
+    ::grpc::ServerContext                grpc_ctx;
+    EXPECT_EQ(server.Append(&grpc_ctx, &req, &resp).error_code(), ::grpc::StatusCode::NOT_FOUND) << "Append";
+  }
+  {
+    payload::manager::v1::ReadRequest req;
+    missing(req);
+    payload::manager::v1::ReadResponse resp;
+    ::grpc::ServerContext              grpc_ctx;
+    EXPECT_EQ(server.Read(&grpc_ctx, &req, &resp).error_code(), ::grpc::StatusCode::NOT_FOUND) << "Read";
+  }
+  {
+    payload::manager::v1::CommitRequest req;
+    missing(req);
+    req.set_consumer_group("g");
+    req.set_offset(1);
+    google::protobuf::Empty resp;
+    ::grpc::ServerContext   grpc_ctx;
+    EXPECT_EQ(server.Commit(&grpc_ctx, &req, &resp).error_code(), ::grpc::StatusCode::NOT_FOUND) << "Commit";
+  }
+  {
+    payload::manager::v1::GetCommittedRequest req;
+    missing(req);
+    req.set_consumer_group("g");
+    payload::manager::v1::GetCommittedResponse resp;
+    ::grpc::ServerContext                      grpc_ctx;
+    EXPECT_EQ(server.GetCommitted(&grpc_ctx, &req, &resp).error_code(), ::grpc::StatusCode::NOT_FOUND) << "GetCommitted";
+  }
+  {
+    payload::manager::v1::GetRangeRequest req;
+    missing(req);
+    req.set_start_offset(0);
+    req.set_end_offset(10);
+    payload::manager::v1::GetRangeResponse resp;
+    ::grpc::ServerContext                  grpc_ctx;
+    EXPECT_EQ(server.GetRange(&grpc_ctx, &req, &resp).error_code(), ::grpc::StatusCode::NOT_FOUND) << "GetRange";
+  }
+}

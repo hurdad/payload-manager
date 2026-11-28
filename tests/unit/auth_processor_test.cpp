@@ -15,10 +15,6 @@
 #include <grpcpp/security/credentials.h>
 #include <grpcpp/security/server_credentials.h>
 #include <gtest/gtest.h>
-#include <openssl/evp.h>
-#include <openssl/pem.h>
-#include <openssl/x509.h>
-#include <openssl/x509v3.h>
 
 #include <filesystem>
 #include <fstream>
@@ -33,6 +29,7 @@
 #include "internal/auth/scopes.hpp"
 #include "payload/manager/services/v1/payload_admin_service.grpc.pb.h"
 #include "payload/manager/services/v1/payload_catalog_service.grpc.pb.h"
+#include "tests/unit/test_pki.hpp"
 
 namespace {
 
@@ -220,49 +217,6 @@ namespace {
 
 namespace v1 = payload::manager::services::v1;
 
-struct SelfSigned {
-  std::string cert_pem;
-  std::string key_pem;
-};
-
-// A P-256 certificate for "localhost", made in-process so the test needs no
-// files and no openssl(1).
-SelfSigned MakeSelfSigned() {
-  EVP_PKEY* key = EVP_EC_gen("P-256");
-  X509*     x   = X509_new();
-  X509_set_version(x, 2);
-  ASN1_INTEGER_set(X509_get_serialNumber(x), 1);
-  X509_gmtime_adj(X509_getm_notBefore(x), -60);
-  X509_gmtime_adj(X509_getm_notAfter(x), 3600);
-  X509_set_pubkey(x, key);
-  X509_NAME* name = X509_get_subject_name(x);
-  X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("localhost"), -1, -1, 0);
-  X509_set_issuer_name(x, name);
-  X509V3_CTX ctx;
-  X509V3_set_ctx_nodb(&ctx);
-  X509V3_set_ctx(&ctx, x, x, nullptr, nullptr, 0);
-  X509_EXTENSION* san = X509V3_EXT_conf_nid(nullptr, &ctx, NID_subject_alt_name, "DNS:localhost");
-  X509_add_ext(x, san, -1);
-  X509_EXTENSION_free(san);
-  X509_sign(x, key, EVP_sha256());
-
-  auto to_string = [](BIO* bio) {
-    char*       data = nullptr;
-    const long  n    = BIO_get_mem_data(bio, &data);
-    std::string s(data, static_cast<size_t>(n));
-    BIO_free(bio);
-    return s;
-  };
-  BIO* cert_bio = BIO_new(BIO_s_mem());
-  PEM_write_bio_X509(cert_bio, x);
-  BIO* key_bio = BIO_new(BIO_s_mem());
-  PEM_write_bio_PrivateKey(key_bio, key, nullptr, nullptr, 0, nullptr, nullptr);
-  SelfSigned out{to_string(cert_bio), to_string(key_bio)};
-  X509_free(x);
-  EVP_PKEY_free(key);
-  return out;
-}
-
 // Admin.Stats reports back what the processor put in the AuthContext.
 class EchoAdmin final : public v1::PayloadAdminService::Service {
  public:
@@ -295,7 +249,7 @@ class OkCatalog final : public v1::PayloadCatalogService::Service {
 class TlsAuthTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    pki_ = MakeSelfSigned();
+    pki_ = payload::test::MakeSelfSigned();
     grpc::SslServerCredentialsOptions opts;
     opts.pem_key_cert_pairs.push_back({pki_.key_pem, pki_.cert_pem});
     auto creds = grpc::SslServerCredentials(opts);
@@ -337,7 +291,7 @@ class TlsAuthTest : public ::testing::Test {
     return v1::PayloadCatalogService::NewStub(channel_)->ListPayloads(&ctx, {}, &resp);
   }
 
-  SelfSigned                     pki_;
+  payload::test::SelfSigned      pki_;
   int                            port_ = 0;
   EchoAdmin                      admin_;
   OkCatalog                      catalog_;

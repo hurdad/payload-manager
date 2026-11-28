@@ -24,6 +24,12 @@ payload_manager_add_unit_test(payload_manager_unit_auth_processor auth_processor
 # Labelled parity too, so the Postgres single-instance case runs where a
 # database is provided; elsewhere it skips.
 payload_manager_add_unit_test(payload_manager_unit_factory factory_test.cpp "factory;shm;parity")
+if(PAYLOAD_MANAGER_ENABLE_POSTGRES)
+  payload_manager_add_unit_test(payload_manager_unit_pg_repository_errors pg_repository_errors_test.cpp "db;postgres;parity")
+  # Both bootstrap the schema on the shared test database; two first-time
+  # bootstraps at once can collide on Postgres' catalog, so never in parallel.
+  set_tests_properties(payload_manager_unit_factory payload_manager_unit_pg_repository_errors PROPERTIES RESOURCE_LOCK postgres)
+endif()
 # Reads the service protos to check every RPC has a scope.
 target_compile_definitions(payload_manager_unit_auth_processor PRIVATE PAYLOAD_MANAGER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 payload_manager_add_unit_test(payload_manager_unit_metrics_options metrics_options_test.cpp "config;metrics")
@@ -117,6 +123,9 @@ if(PAYLOAD_MANAGER_ENABLE_OTEL)
   # provider construction plus every instrument registration — which the rest
   # of the suite never reaches because it never switches observability on.
   payload_manager_add_unit_test(payload_manager_unit_observability_init observability_init_test.cpp "observability;otel")
+  # The same paths with a loopback OTLP/HTTP receiver, so the export itself and
+  # the observable-gauge callbacks it triggers are exercised and checked.
+  payload_manager_add_unit_test(payload_manager_unit_otlp_export otlp_export_test.cpp "observability;otel")
 endif()
 
 if(PAYLOAD_MANAGER_ENABLE_ARROW_CUDA)

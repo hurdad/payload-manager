@@ -22,6 +22,7 @@
 
 #include "config/config.pb.h"
 #include "internal/runtime/credentials.hpp"
+#include "tests/unit/test_pki.hpp"
 
 namespace {
 
@@ -446,4 +447,51 @@ TEST_F(CredentialsTest, ApplyingToAMissingSocketFails) {
   ServerConfig c;
   c.set_socket_mode("0660");
   EXPECT_THROW(ApplySocketPermissions({"unix:" + (dir_ / "gone.sock").string()}, ResolveSocketPermissions(c)), std::runtime_error);
+}
+
+// ---------------------------------------------------------------------------
+// TLS and auth with real material
+//
+// The cases above only reach the refusal paths. These load a certificate,
+// key, client CA and HS256 key from disk, as a TLS deployment does.
+// ---------------------------------------------------------------------------
+
+namespace {
+ServerConfig TlsConfig(const std::string& cert, const std::string& key) {
+  ServerConfig config;
+  config.set_bind_address("127.0.0.1:0");
+  config.mutable_tls()->set_cert_file(cert);
+  config.mutable_tls()->set_key_file(key);
+  return config;
+}
+} // namespace
+
+TEST_F(CredentialsTest, ACertificateAndKeyServeTls) {
+  const auto pki  = payload::test::MakeSelfSigned();
+  auto       conf = TlsConfig(Write("cert.pem", pki.cert_pem), Write("key.pem", pki.key_pem));
+  EXPECT_NE(BuildServerCredentials(conf), nullptr);
+}
+
+TEST_F(CredentialsTest, AClientCaTurnsOnMutualTls) {
+  const auto pki  = payload::test::MakeSelfSigned();
+  auto       conf = TlsConfig(Write("cert.pem", pki.cert_pem), Write("key.pem", pki.key_pem));
+  conf.mutable_tls()->set_client_ca_file(Write("ca.pem", pki.cert_pem));
+  EXPECT_NE(BuildServerCredentials(conf), nullptr);
+
+  conf.mutable_tls()->set_client_ca_file((dir_ / "absent-ca.pem").string());
+  EXPECT_THROW(BuildServerCredentials(conf), std::runtime_error) << "a named CA that cannot be read must not fall back to no client auth";
+}
+
+TEST_F(CredentialsTest, AuthOverTlsInstallsTheProcessorWithEitherScopePolicy) {
+  const auto pki  = payload::test::MakeSelfSigned();
+  auto       conf = TlsConfig(Write("cert.pem", pki.cert_pem), Write("key.pem", pki.key_pem));
+  conf.mutable_auth()->set_jwt_hs256_key_file(Write("hs256.key", "0123456789abcdef0123456789abcdef"));
+  conf.mutable_auth()->set_issuer("pm");
+  EXPECT_NE(BuildServerCredentials(conf), nullptr);
+  conf.mutable_auth()->set_require_scopes(true);
+  EXPECT_NE(BuildServerCredentials(conf), nullptr);
+
+  // Present but switched off: TLS still served, auth not installed.
+  conf.mutable_auth()->set_enabled(false);
+  EXPECT_NE(BuildServerCredentials(conf), nullptr);
 }

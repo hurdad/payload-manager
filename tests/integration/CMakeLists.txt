@@ -17,6 +17,7 @@ target_link_libraries(payload_manager_integration_repository_parity
 )
 
 payload_manager_register_test(payload_manager_integration_repository_parity "integration;db;parity")
+set_tests_properties(payload_manager_integration_repository_parity PROPERTIES RESOURCE_LOCK postgres)
 
 # ---------------------------------------------------------------------------
 # API integration test — requires a live payload-manager at PAYLOAD_MANAGER_ENDPOINT

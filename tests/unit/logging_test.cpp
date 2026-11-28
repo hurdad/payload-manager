@@ -22,6 +22,7 @@
 #include <string>
 
 #include "config/config.pb.h"
+#include "internal/observability/spans.hpp"
 
 namespace {
 
@@ -197,5 +198,93 @@ TEST_F(LoggingTest, InitializeLoggingIsNotRepeatable) {
   payload::observability::InitializeLogging(config);
   EXPECT_THROW(payload::observability::InitializeLogging(config), spdlog::spdlog_ex);
 }
+
+// ---------------------------------------------------------------------------
+// Pattern and trace context
+// ---------------------------------------------------------------------------
+
+TEST_F(LoggingTest, PatternComesFromConfigAndTheEnvironmentOverridesIt) {
+  RuntimeConfig config;
+  config.mutable_logging()->set_pattern("cfg %v");
+  EXPECT_NO_THROW(payload::observability::InitializeLogging(config));
+  spdlog::drop_all();
+  ::setenv("PAYLOAD_LOG_PATTERN", "env %v", 1);
+  EXPECT_NO_THROW(payload::observability::InitializeLogging(config));
+}
+
+#ifdef ENABLE_OTEL
+namespace {
+// Hex ids, as the log line carries them.
+bool HasHexField(const std::string& line, const std::string& key, size_t hex_len) {
+  const auto at = line.find(key + "=");
+  if (at == std::string::npos) return false;
+  const auto value = line.substr(at + key.size() + 1, hex_len);
+  return value.size() == hex_len && value.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+} // namespace
+
+TEST_F(LoggingTest, LinesInsideASpanCarryItsTraceAndSpanIds) {
+  // Spans need a real tracer; the exporter's endpoint is never reached because
+  // nothing is flushed until shutdown, and a refused export is harmless.
+  payload::observability::OtlpConfig otlp;
+  otlp.endpoint  = "http://127.0.0.1:1";
+  otlp.transport = payload::observability::OtlpTransport::kHttpProtobuf;
+  ASSERT_TRUE(payload::observability::InitializeTracing(otlp));
+
+  RuntimeConfig config;
+  config.mutable_logging()->set_include_trace_context(true);
+  payload::observability::InitializeLogging(config);
+  CaptureWithPattern(); // keep the trace-context setting, capture the output
+
+  LogInfo("outside");
+  {
+    payload::observability::SpanScope span("pm.logging.test");
+    LogInfo("with-fields", {StringField("k", "v")});
+    LogInfo("bare");
+  }
+  payload::observability::ShutdownTracing();
+
+  std::istringstream lines(Captured());
+  std::string        outside, with_fields, bare;
+  std::getline(lines, outside);
+  std::getline(lines, with_fields);
+  std::getline(lines, bare);
+  EXPECT_EQ(outside, "outside") << "no span, no ids";
+  EXPECT_EQ(with_fields.rfind("with-fields k=v trace_id=", 0), 0u) << with_fields;
+  EXPECT_TRUE(HasHexField(with_fields, "trace_id", 32)) << with_fields;
+  EXPECT_TRUE(HasHexField(with_fields, "span_id", 16)) << with_fields;
+  EXPECT_EQ(bare.rfind("bare trace_id=", 0), 0u) << bare;
+}
+
+TEST_F(LoggingTest, TheEnvironmentSwitchesTraceContextOnAndOff) {
+  payload::observability::OtlpConfig otlp;
+  otlp.endpoint  = "http://127.0.0.1:1";
+  otlp.transport = payload::observability::OtlpTransport::kHttpProtobuf;
+  ASSERT_TRUE(payload::observability::InitializeTracing(otlp));
+
+  RuntimeConfig config;
+  config.mutable_logging()->set_include_trace_context(true);
+  ::setenv("PAYLOAD_LOG_INCLUDE_TRACE_CONTEXT", "0", 1);
+  payload::observability::InitializeLogging(config);
+  CaptureWithPattern();
+  {
+    payload::observability::SpanScope span("pm.logging.env-off");
+    LogInfo("off");
+  }
+  spdlog::drop_all();
+  ::setenv("PAYLOAD_LOG_INCLUDE_TRACE_CONTEXT", "true", 1);
+  config.mutable_logging()->set_include_trace_context(false);
+  payload::observability::InitializeLogging(config);
+  CaptureWithPattern();
+  {
+    payload::observability::SpanScope span("pm.logging.env-on");
+    LogInfo("on");
+  }
+  payload::observability::ShutdownTracing();
+  const auto out = Captured();
+  EXPECT_NE(out.find("off\n"), std::string::npos) << out;
+  EXPECT_NE(out.find("on trace_id="), std::string::npos) << out;
+}
+#endif
 
 } // namespace

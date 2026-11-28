@@ -14,6 +14,7 @@
 #include <arrow/filesystem/s3fs.h>
 #include <arrow/result.h>
 #include <arrow/status.h>
+#include <arrow/util/key_value_metadata.h>
 #include <gtest/gtest.h>
 
 #include <cstdlib>
@@ -277,6 +278,219 @@ TEST(ResolveFileSystem, RelativeAndEmptyLocalPathsAreAccepted) {
     EXPECT_EQ(result->second, path);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Every credential choice, and every refusal
+//
+// Each case below builds options only: nothing is signed or sent, so these
+// run with no cloud account and no network. What they pin down is that every
+// value of each credentials enum reaches the matching Arrow Configure*() call,
+// and that impossible combinations fail at config load rather than at the
+// first request.
+// ---------------------------------------------------------------------------
+
+TEST(ToArrowS3Options, EveryCredentialsKindIsAccepted) {
+  namespace s3 = pb::arrow::fs::s3;
+  s3::S3Options anonymous;
+  anonymous.set_credentials_kind(s3::S3_CREDENTIALS_KIND_ANONYMOUS);
+  auto a = ToArrowS3Options(anonymous);
+  ASSERT_TRUE(a.ok()) << a.status().ToString();
+  EXPECT_EQ(a->credentials_kind, arrow::fs::S3CredentialsKind::Anonymous);
+
+  s3::S3Options role;
+  role.set_credentials_kind(s3::S3_CREDENTIALS_KIND_ROLE);
+  role.set_role_arn("arn:aws:iam::123456789012:role/payload");
+  role.set_session_name("pm");
+  role.set_external_id("ext");
+  role.set_load_frequency(600);
+  auto r = ToArrowS3Options(role);
+  ASSERT_TRUE(r.ok()) << r.status().ToString();
+  EXPECT_EQ(r->credentials_kind, arrow::fs::S3CredentialsKind::Role);
+  EXPECT_EQ(r->role_arn, "arn:aws:iam::123456789012:role/payload");
+  EXPECT_EQ(r->session_name, "pm");
+  EXPECT_EQ(r->external_id, "ext");
+  EXPECT_EQ(r->load_frequency, 600);
+
+  s3::S3Options web;
+  web.set_credentials_kind(s3::S3_CREDENTIALS_KIND_WEB_IDENTITY);
+  auto w = ToArrowS3Options(web);
+  ASSERT_TRUE(w.ok()) << w.status().ToString();
+  EXPECT_EQ(w->credentials_kind, arrow::fs::S3CredentialsKind::WebIdentity);
+
+  s3::S3Options unknown;
+  unknown.set_credentials_kind(static_cast<s3::S3CredentialsKind>(99));
+  EXPECT_FALSE(ToArrowS3Options(unknown).ok());
+}
+
+TEST(ToArrowS3Options, KeysWithAnotherCredentialsKindAreRefused) {
+  // Keys alongside ANONYMOUS would be silently dropped; say so instead.
+  pb::arrow::fs::s3::S3Options p;
+  p.set_credentials_kind(pb::arrow::fs::s3::S3_CREDENTIALS_KIND_ANONYMOUS);
+  p.set_access_key("AKIA");
+  p.set_secret_key("secret");
+  const auto result = ToArrowS3Options(p);
+  ASSERT_FALSE(result.ok());
+  EXPECT_NE(result.status().message().find("S3_CREDENTIALS_KIND_EXPLICIT"), std::string::npos) << result.status().ToString();
+}
+
+#ifdef PAYLOAD_MANAGER_ARROW_AZURE
+TEST(ToArrowAzureOptions, EveryCredentialKindIsAccepted) {
+  namespace az = pb::arrow::fs::azure;
+  for (int k = az::AzureCredentialKind_MIN; k <= az::AzureCredentialKind_MAX; ++k) {
+    const auto kind = static_cast<az::AzureCredentialKind>(k);
+    if (!az::AzureCredentialKind_IsValid(k)) continue;
+    az::AzureOptions p;
+    p.set_account_name("acct");
+    auto* c = p.mutable_credentials();
+    c->set_kind(kind);
+    c->set_storage_shared_key("c2VjcmV0"); // base64, as the account key is
+    c->set_sas_token("sv=2024-01-01&sig=x");
+    c->set_tenant_id("00000000-0000-0000-0000-000000000001");
+    c->set_client_id("00000000-0000-0000-0000-000000000002");
+    c->set_client_secret("s");
+    const auto result = ToArrowAzureOptions(p);
+    EXPECT_TRUE(result.ok()) << az::AzureCredentialKind_Name(kind) << ": " << result.status().ToString();
+  }
+}
+
+TEST(ToArrowAzureOptions, AnUnknownCredentialKindAndDefaultMetadata) {
+  pb::arrow::fs::azure::AzureOptions p;
+  p.set_account_name("acct");
+  p.mutable_credentials()->set_kind(static_cast<pb::arrow::fs::azure::AzureCredentialKind>(99));
+  EXPECT_FALSE(ToArrowAzureOptions(p).ok());
+
+  p.mutable_credentials()->set_kind(pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_ANONYMOUS);
+  p.set_dfs_storage_authority("127.0.0.1:10001");
+  p.set_dfs_storage_scheme("http");
+  (*p.mutable_default_metadata())["owner"] = "payload-manager";
+  const auto result                        = ToArrowAzureOptions(p);
+  ASSERT_TRUE(result.ok()) << result.status().ToString();
+  EXPECT_EQ(result->dfs_storage_authority, "127.0.0.1:10001");
+  EXPECT_EQ(result->dfs_storage_scheme, "http");
+  ASSERT_NE(result->default_metadata, nullptr);
+  EXPECT_EQ(result->default_metadata->Get("owner").ValueOr(""), "payload-manager");
+}
+#endif
+
+#ifdef PAYLOAD_MANAGER_ARROW_HDFS
+TEST(ToArrowHdfsOptions, OutOfRangeValuesAreRefused) {
+  pb::arrow::fs::hdfs::HdfsOptions port;
+  port.set_host("namenode");
+  port.set_port(70000);
+  EXPECT_FALSE(ToArrowHdfsOptions(port).ok());
+  port.set_port(-1);
+  EXPECT_FALSE(ToArrowHdfsOptions(port).ok());
+
+  pb::arrow::fs::hdfs::HdfsOptions buffer;
+  buffer.set_buffer_size(-1);
+  EXPECT_FALSE(ToArrowHdfsOptions(buffer).ok());
+
+  pb::arrow::fs::hdfs::HdfsOptions block;
+  block.set_default_block_size(-1);
+  EXPECT_FALSE(ToArrowHdfsOptions(block).ok());
+}
+#endif
+
+TEST(ObjectCompression, AnUnknownValueIsRefused) {
+  EXPECT_FALSE(ObjectCompression(static_cast<pbs::Compression>(99)).ok());
+}
+
+// ---------------------------------------------------------------------------
+// ResolveFileSystem, per backend
+//
+// Constructing a filesystem does not contact it, so each backend can be
+// resolved here with nothing listening.
+// ---------------------------------------------------------------------------
+
+TEST(ResolveFileSystem, S3OptionsBuildAnS3FilesystemAndStripTheScheme) {
+  pbs::FileSystemOptions opts;
+  auto*                  s3 = opts.mutable_s3();
+  s3->set_credentials_kind(pb::arrow::fs::s3::S3_CREDENTIALS_KIND_ANONYMOUS);
+  s3->set_region("us-east-1");
+  s3->set_endpoint_override("127.0.0.1:1");
+  s3->set_scheme("http");
+  auto result = ResolveFileSystem("s3://bucket/prefix", pbs::FILE_SYSTEM_S3, opts);
+  ASSERT_TRUE(result.ok()) << result.status().ToString();
+  EXPECT_EQ(result->first->type_name(), "s3");
+  EXPECT_EQ(result->second, "bucket/prefix");
+
+  // A bad block is refused before any filesystem is made.
+  s3->set_scheme("ftp");
+  EXPECT_FALSE(ResolveFileSystem("s3://bucket/prefix", pbs::FILE_SYSTEM_S3, opts).ok());
+}
+
+TEST(ResolveFileSystem, WithoutOptionsTheUriDecides) {
+  // AUTO on a plain path is the local filesystem.
+  auto local = ResolveFileSystem("/var/lib/payload", pbs::FILE_SYSTEM_AUTO, {});
+  ASSERT_TRUE(local.ok()) << local.status().ToString();
+  EXPECT_EQ(local->first->type_name(), "local");
+  EXPECT_EQ(local->second, "/var/lib/payload");
+
+  // A named backend with no options block falls back to the URI's own query
+  // parameters.
+  auto s3 = ResolveFileSystem("s3://bucket/prefix?region=us-east-1&endpoint_override=127.0.0.1:1&scheme=http", pbs::FILE_SYSTEM_S3, {});
+  ASSERT_TRUE(s3.ok()) << s3.status().ToString();
+  EXPECT_EQ(s3->first->type_name(), "s3");
+  EXPECT_EQ(s3->second, "bucket/prefix");
+
+  EXPECT_FALSE(ResolveFileSystem("not-a-uri", pbs::FILE_SYSTEM_S3, {}).ok());
+}
+
+#ifdef PAYLOAD_MANAGER_ARROW_GCS
+TEST(ResolveFileSystem, GcsOptionsBuildAGcsFilesystemForEachCredentialChoice) {
+  for (int which = 0; which < 4; ++which) {
+    pbs::FileSystemOptions opts;
+    auto*                  gcs = opts.mutable_gcs();
+    gcs->set_endpoint_override("127.0.0.1:1");
+    gcs->set_scheme("http");
+    gcs->set_default_bucket_location("EU");
+    gcs->set_retry_limit_seconds(1.5);
+    gcs->set_project_id("payload");
+    (*gcs->mutable_default_metadata())["owner"] = "payload-manager";
+    auto* c                                     = gcs->mutable_credentials();
+    if (which == 1) c->set_anonymous(true);
+    if (which == 2) {
+      c->set_access_token("ya29.token");
+      c->mutable_expiration()->set_seconds(4102444800);
+    }
+    if (which == 3) c->set_access_token("ya29.token"); // no expiration
+    auto result = ResolveFileSystem("gs://bucket/prefix", pbs::FILE_SYSTEM_GCS, opts);
+    ASSERT_TRUE(result.ok()) << which << ": " << result.status().ToString();
+    EXPECT_EQ(result->first->type_name(), "gcs") << which;
+    EXPECT_EQ(result->second, "bucket/prefix") << which;
+  }
+}
+#endif
+
+#ifdef PAYLOAD_MANAGER_ARROW_AZURE
+TEST(ResolveFileSystem, AzureOptionsBuildAnAzureFilesystem) {
+  pbs::FileSystemOptions opts;
+  auto*                  az = opts.mutable_azure();
+  az->set_account_name("acct");
+  az->set_blob_storage_authority("127.0.0.1:10000");
+  az->set_blob_storage_scheme("http");
+  az->mutable_credentials()->set_kind(pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_ANONYMOUS);
+  auto result = ResolveFileSystem("abfs://container@acct.dfs.core.windows.net/prefix", pbs::FILE_SYSTEM_AZURE, opts);
+  ASSERT_TRUE(result.ok()) << result.status().ToString();
+  EXPECT_EQ(result->first->type_name(), "abfs");
+
+  az->mutable_credentials()->set_kind(static_cast<pb::arrow::fs::azure::AzureCredentialKind>(99));
+  EXPECT_FALSE(ResolveFileSystem("abfs://container@acct.dfs.core.windows.net/prefix", pbs::FILE_SYSTEM_AZURE, opts).ok());
+}
+#endif
+
+#ifdef PAYLOAD_MANAGER_ARROW_HDFS
+TEST(ResolveFileSystem, HdfsWithoutAJvmFailsCleanly) {
+  // There is no libhdfs/JVM in the test image, so connecting must come back
+  // as an error status rather than a crash.
+  pbs::FileSystemOptions opts;
+  opts.mutable_hdfs()->set_host("127.0.0.1");
+  opts.mutable_hdfs()->set_port(1);
+  EXPECT_FALSE(ResolveFileSystem("hdfs://127.0.0.1:1/prefix", pbs::FILE_SYSTEM_HDFS, opts).ok());
+  opts.mutable_hdfs()->set_port(-1);
+  EXPECT_FALSE(ResolveFileSystem("hdfs://127.0.0.1:1/prefix", pbs::FILE_SYSTEM_HDFS, opts).ok());
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Unwrap / ReadAll

@@ -381,3 +381,47 @@ TEST(StreamServiceConcurrency, MemoryBackendCommitStillSupportsConsumerOffsets) 
   const auto committed = service.GetCommitted(get_req);
   EXPECT_EQ(committed.offset(), 1u);
 }
+
+// What an entry carries survives the store: event time, duration and tags go
+// in as protobuf, are stored as millis and JSON, and come back unchanged.
+TEST(StreamServiceEntries, EventTimeDurationAndTagsRoundTrip) {
+  ServiceContext ctx;
+  ctx.repository = std::make_shared<MemoryRepository>();
+  StreamService service(ctx);
+  const auto    stream = MakeStream("round-trip");
+  service.CreateStream(CreateRequest(stream));
+
+  AppendRequest req;
+  *req.mutable_stream()       = stream;
+  AppendItem* item            = req.add_items();
+  *item->mutable_payload_id() = payload::util::ToProto(payload::util::GenerateUUID());
+  item->mutable_event_time()->set_seconds(1'700'000'000);
+  item->mutable_event_time()->set_nanos(250'000'000);
+  item->set_duration_ns(42);
+  (*item->mutable_tags())["sensor"] = "a";
+  (*item->mutable_tags())["band"]   = "x";
+  req.add_items()->mutable_payload_id()->CopyFrom(payload::util::ToProto(payload::util::GenerateUUID())); // no time, no tags
+  service.Append(req);
+
+  const auto read = service.Read(ReadFromStart(stream));
+  ASSERT_EQ(read.entries_size(), 2);
+  const auto& e = read.entries(0);
+  EXPECT_EQ(e.event_time().seconds(), 1'700'000'000);
+  EXPECT_EQ(e.event_time().nanos(), 250'000'000) << "stored at millisecond precision";
+  EXPECT_EQ(e.duration_ns(), 42u);
+  ASSERT_EQ(e.tags_size(), 2);
+  EXPECT_EQ(e.tags().at("sensor"), "a");
+  EXPECT_EQ(e.tags().at("band"), "x");
+  EXPECT_FALSE(read.entries(1).has_event_time()) << "an unset event time stays unset";
+  EXPECT_EQ(read.entries(1).tags_size(), 0);
+  EXPECT_GT(read.entries(1).append_time().seconds(), 0);
+}
+
+TEST(StreamServiceEntries, CreatingAStreamTwiceIsAlreadyExists) {
+  ServiceContext ctx;
+  ctx.repository = std::make_shared<MemoryRepository>();
+  StreamService service(ctx);
+  const auto    stream = MakeStream("twice");
+  service.CreateStream(CreateRequest(stream));
+  EXPECT_THROW(service.CreateStream(CreateRequest(stream)), payload::util::AlreadyExists);
+}
