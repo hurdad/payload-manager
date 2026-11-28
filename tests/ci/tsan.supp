@@ -1,0 +1,63 @@
+# ThreadSanitizer suppressions for code payload-manager does not own.
+#
+# gRPC, abseil and protobuf come from the system packages, which are not built
+# with -fsanitize=thread. TSan cannot see their internal synchronisation (the
+# completion-queue handoff, abseil's mutexes and GraphCycles, the event engine's
+# epoll fd), so it reports the handoff of every request and response between
+# their threads as a race.
+#
+# Deliberately not `race:libgrpc.so`: a race suppression matches any frame in
+# either stack, and every service handler runs on a gRPC thread, so that one
+# line would hide a race in our own handlers too. called_from_lib only stops
+# TSan intercepting calls (memcpy, free, epoll_wait, ...) made from inside
+# these libraries.
+called_from_lib:libgrpc.so
+called_from_lib:libgrpc++.so
+called_from_lib:libgpr.so
+called_from_lib:libprotobuf.so
+called_from_lib:libabsl_graphcycles_internal.so
+called_from_lib:libabsl_synchronization.so
+called_from_lib:libabsl_base.so
+called_from_lib:libabsl_cord.so
+called_from_lib:libabsl_cord_internal.so
+called_from_lib:libabsl_cordz_info.so
+called_from_lib:libabsl_strings.so
+# Arrow's memory pool (libarrow) initialises and locks its own mutexes in
+# uninstrumented code, which TSan reports against PayloadManager::Allocate.
+# A race suppression, not called_from_lib: the latter also hides the lock
+# libarrow takes inside the dynamic loader but not the matching unlock, and
+# every binary then reports "unlock of an unlocked mutex" in ld-linux.
+race:libarrow.so
+
+# The wire buffer itself. A request or response is serialised into a gRPC
+# slice on one thread and parsed from it on another; the handoff happens in
+# libgrpc, but the reads and writes are protobuf code inlined into our
+# binaries, so called_from_lib cannot reach them. These frames only appear in
+# message (de)serialisation and buffer teardown, never in a handler's own logic.
+race:grpc::SerializationTraits
+race:grpc::ProtoBufferReader
+race:grpc::ProtoBufferWriter
+race:grpc_byte_buffer_destroy
+race:grpc_slice_malloc_large
+race:grpc::ServerContextBase::~ServerContextBase
+
+# OpenTelemetry's SDK (export threads, the periodic metric reader) is a
+# system library built without TSan, like gRPC above.
+called_from_lib:libopentelemetry_common.so
+called_from_lib:libopentelemetry_trace.so
+called_from_lib:libopentelemetry_metrics.so
+called_from_lib:libopentelemetry_logs.so
+called_from_lib:libopentelemetry_resources.so
+called_from_lib:libopentelemetry_exporter_otlp_grpc.so
+called_from_lib:libopentelemetry_exporter_otlp_grpc_client.so
+called_from_lib:libopentelemetry_exporter_otlp_grpc_metrics.so
+called_from_lib:libopentelemetry_exporter_otlp_grpc_log.so
+called_from_lib:libopentelemetry_otlp_recordable.so
+called_from_lib:libopentelemetry_proto.so
+called_from_lib:libopentelemetry_proto_grpc.so
+called_from_lib:libopentelemetry_exporter_ostream_span.so
+called_from_lib:libopentelemetry_exporter_otlp_http.so
+called_from_lib:libopentelemetry_exporter_otlp_http_client.so
+called_from_lib:libopentelemetry_exporter_otlp_http_log.so
+called_from_lib:libopentelemetry_exporter_otlp_http_metric.so
+called_from_lib:libopentelemetry_http_client_curl.so

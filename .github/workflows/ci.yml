@@ -203,9 +203,14 @@ jobs:
           # main package's nine tests (download credential propagation, the
           # header matcher, backend TLS dial options) out of CI entirely.
           # gen/ has no tests, so widening it costs nothing.
+          # -race: the gateway's handlers run concurrently and share the
+          # backend connection and the download path's lease client.
           go run gotest.tools/gotestsum@v1.13.0 \
             --junitfile ../go-test-results.xml --format testname \
-            -- ./...
+            -- -race ./...
+          # staticcheck finds what vet does not: unused results, deprecated
+          # calls, impossible conditions. Generated stubs are excluded.
+          go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 . ./middleware/...
           # Known-vulnerability check on what the gateway actually calls. The
           # second audit found grpc 1.83.0, x/net 0.57.0 and x/text 0.40.0 still
           # pinned weeks after fixes existed, because the only thing watching
@@ -279,7 +284,10 @@ jobs:
       # make target" instead of saying what is actually wrong.
       - name: Configure
         run: |
+          # WARNINGS_AS_ERRORS: the project warning set (cmake/BuildChecks.cmake)
+          # is clean, and this is what keeps it that way.
           cmake -S . -B build -G Ninja \
+            -DPAYLOAD_MANAGER_WARNINGS_AS_ERRORS=ON \
             -DPAYLOAD_MANAGER_ENABLE_COVERAGE=ON \
             -DPAYLOAD_MANAGER_ENABLE_OTEL=ON \
             -DPAYLOAD_MANAGER_ENABLE_PYTHON_PROTO=ON \
@@ -398,6 +406,92 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.xml
           fail_ci_if_error: true
+
+  # ---------------------------------------------------------------------------
+  # Sanitizers
+  # ---------------------------------------------------------------------------
+  # The unit and parity suites again, built with AddressSanitizer +
+  # UndefinedBehaviorSanitizer and, separately, ThreadSanitizer (the two cannot
+  # share a binary). A report fails the test: -fno-sanitize-recover for UB,
+  # halt_on_error for the runtimes.
+  sanitizers:
+    name: Sanitizers (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: asan-ubsan
+            sanitize: address,undefined
+            exclude_tests: ""
+          # The four excluded suites drive a real in-process gRPC client and
+          # server (or the OpenTelemetry SDK). Those libraries are system
+          # packages built without TSan, so every request handoff between
+          # their threads is reported as a race TSan cannot see the other side
+          # of. The server-side concurrency, spill, lease and parity suites
+          # all run.
+          - name: tsan
+            sanitize: thread
+            exclude_tests: "client_ring|client_rpc|client_data_path|observability_init"
+    container:
+      image: ubuntu:26.04
+      # seccomp=unconfined: TSan re-execs itself with ASLR disabled when the
+      # kernel's mmap randomisation is wider than its shadow layout allows,
+      # and Docker's default profile refuses that personality() call.
+      options: --shm-size=1g --security-opt seccomp=unconfined
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: payload
+          POSTGRES_PASSWORD: payload
+          POSTGRES_DB: payload_manager
+        options: >-
+          --health-cmd "pg_isready -U payload -d payload_manager"
+          --health-interval 10s --health-timeout 5s --health-retries 10
+    env:
+      ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
+      UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+      # The suppressions only name libraries built without TSan; see the file.
+      TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1:report_signal_unsafe=0:suppressions=${{ github.workspace }}/tests/ci/tsan.supp"
+    steps:
+      - name: Bootstrap
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git wget
+
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-cpp-deps
+        with:
+          arrow-version: ${{ env.ARROW_VERSION }}
+
+      # RelWithDebInfo so the reports carry line numbers without -O0 hiding
+      # the timing-dependent paths TSan is here for.
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DPAYLOAD_MANAGER_SANITIZE=${{ matrix.sanitize }} \
+            -DPAYLOAD_MANAGER_ENABLE_OTEL=ON \
+            -DBUILD_TESTING=ON
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Unit tests
+        run: |
+          args=(--test-dir build --output-on-failure -E "integration")
+          if [ -n "${{ matrix.exclude_tests }}" ]; then
+            args=(--test-dir build --output-on-failure -E "integration|${{ matrix.exclude_tests }}")
+          fi
+          ctest "${args[@]}" --timeout 900
+
+      - name: Repository parity against Postgres
+        env:
+          PAYLOAD_TEST_POSTGRES_URI: "postgresql://payload:payload@postgres:5432/payload_manager"
+        run: ctest --test-dir build --output-on-failure -L parity --timeout 900
 
   # ---------------------------------------------------------------------------
   # Python client

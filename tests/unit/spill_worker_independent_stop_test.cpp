@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
@@ -37,19 +38,26 @@ class SimpleBackend final : public payload::storage::StorageBackend {
     if (!r.ok()) throw std::runtime_error("alloc");
     std::shared_ptr<arrow::Buffer> buf(std::move(*r));
     if (size > 0) std::memset(buf->mutable_data(), 0, size);
+    std::lock_guard<std::mutex> lock(mu_);
     bufs_[id.value()] = buf;
     return buf;
   }
   std::shared_ptr<arrow::Buffer> Read(const payload::manager::v1::PayloadID& id) override {
+    std::lock_guard<std::mutex> lock(mu_);
     return bufs_.at(id.value());
   }
   void Write(const payload::manager::v1::PayloadID& id, const std::shared_ptr<arrow::Buffer>& b, bool) override {
+    std::lock_guard<std::mutex> lock(mu_);
     bufs_[id.value()] = b;
   }
   void Remove(const payload::manager::v1::PayloadID& id) override {
+    std::lock_guard<std::mutex> lock(mu_);
     bufs_.erase(id.value());
   }
+  // Polled by the test thread while the spill worker writes: the real stores
+  // lock, and so must this, or TSan (rightly) reports the test itself.
   bool Has(const payload::manager::v1::PayloadID& id) const {
+    std::lock_guard<std::mutex> lock(mu_);
     return bufs_.count(id.value()) > 0;
   }
   payload::manager::v1::Tier TierType() const override {
@@ -58,6 +66,7 @@ class SimpleBackend final : public payload::storage::StorageBackend {
 
  private:
   payload::manager::v1::Tier                                      tier_;
+  mutable std::mutex                                              mu_;
   std::unordered_map<std::string, std::shared_ptr<arrow::Buffer>> bufs_;
 };
 
