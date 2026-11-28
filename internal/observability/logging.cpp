@@ -148,6 +148,10 @@ void ShutdownLogging() {
 }
 
 void Log(spdlog::level::level_enum level, std::string_view message, std::span<const LogField> fields) {
+  // After ShutdownLogging there is no default logger, and spdlog::log would
+  // dereference null. main destroys everything that logs first; this covers
+  // anything that still slips through.
+  if (spdlog::default_logger_raw() == nullptr) return;
   auto serialized_fields = SerializeFields(fields);
   auto trace_fields      = TraceContextFields();
 

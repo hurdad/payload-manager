@@ -5,6 +5,7 @@
 #include <csignal>
 #include <cstdio>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -25,12 +26,14 @@ void HandleSignal(int) {
 }
 
 static void HandleSigsegv(int /*sig*/) {
-  void*  buf[64];
-  int    n   = backtrace(buf, 64);
-  char** sym = backtrace_symbols(buf, n);
-  (void)fprintf(stderr, "\n[SIGSEGV] backtrace (%d frames):\n", n);
-  for (int i = 0; i < n; ++i) (void)fprintf(stderr, "  %s\n", sym ? sym[i] : "??");
-  (void)fflush(stderr);
+  void* buf[64];
+  int   n = backtrace(buf, 64);
+  // Only async-signal-safe calls: backtrace_symbols mallocs, so a crash inside
+  // the allocator deadlocked here instead of printing anything. (backtrace
+  // itself can allocate on its first call, which is why main calls it once.)
+  static constexpr char kHeader[] = "\n[SIGSEGV] backtrace:\n";
+  (void)!write(STDERR_FILENO, kHeader, sizeof(kHeader) - 1);
+  backtrace_symbols_fd(buf, n, STDERR_FILENO);
   _exit(139);
 }
 
@@ -112,17 +115,26 @@ int main(int argc, char** argv) {
     // ------------------------------------------------------------
     // Build application (dependency graph)
     // ------------------------------------------------------------
-    auto app = payload::factory::Build(config);
+    // Both on the heap so shutdown can destroy them, in order, before the
+    // telemetry they log and report through: the tiering loop, spill workers
+    // and ring publisher in `app` kept running while logging was shut down,
+    // and a warning from one of them then dereferenced the destroyed logger.
+    auto app = std::make_unique<payload::factory::Application>(payload::factory::Build(config));
 
     // ------------------------------------------------------------
     // Start server
     // ------------------------------------------------------------
 
-    Server server(bind_addresses, std::move(credentials), std::move(app.grpc_services));
+    auto  server_holder = std::make_unique<Server>(bind_addresses, std::move(credentials), std::move(app->grpc_services));
+    auto& server        = *server_holder;
 
     // Register signal handlers before starting server to avoid race window.
     (void)std::signal(SIGINT, HandleSignal);
     (void)std::signal(SIGTERM, HandleSignal);
+    {
+      void* warm[1];
+      (void)backtrace(warm, 1); // loads libgcc now, not inside the handler
+    }
     (void)std::signal(SIGSEGV, HandleSigsegv);
 
     {
@@ -146,6 +158,10 @@ int main(int argc, char** argv) {
     PAYLOAD_LOG_INFO("Shutting down payload manager");
 
     server.Stop();
+    // The services (RingService holds pointers into app's ring state), then
+    // the background workers, then telemetry.
+    server_holder.reset();
+    app.reset();
     payload::observability::ShutdownLogging();
     payload::observability::ShutdownMetrics();
     payload::observability::ShutdownTracing();
