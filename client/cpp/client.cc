@@ -2,7 +2,10 @@
 
 #include <arrow/filesystem/filesystem.h>
 #include <arrow/filesystem/s3fs.h>
+#include <arrow/io/compressed.h>
+#include <arrow/io/memory.h>
 #include <arrow/status.h>
+#include <arrow/util/compression.h>
 #include <arrow/util/logging.h>
 #ifdef PAYLOAD_CLIENT_ENABLE_OTEL
 #include <opentelemetry/context/propagation/global_propagator.h>
@@ -201,6 +204,58 @@ arrow::Result<MMapRegion> AlignAndMap(int fd, uint64_t offset, uint64_t length, 
   return MMapRegion{base, map_size, delta};
 }
 
+// Object-tier payloads are fetched through Arrow's filesystems from the URI
+// the descriptor carries. The server stores an object compressed when its
+// config says so, and names the codec in the extension (<uuid>.bin.zst etc.,
+// each that codec's standard file format), so the name is all it takes.
+arrow::Compression::type CodecFromObjectUri(std::string_view uri) {
+  struct Ext {
+    std::string_view         suffix;
+    arrow::Compression::type codec;
+  };
+  static constexpr Ext kExts[] = {{".zst", arrow::Compression::ZSTD},
+                                  {".lz4", arrow::Compression::LZ4_FRAME},
+                                  {".gz", arrow::Compression::GZIP},
+                                  {".br", arrow::Compression::BROTLI},
+                                  {".bz2", arrow::Compression::BZ2}};
+  for (const auto& e : kExts) {
+    if (uri.size() > e.suffix.size() && uri.ends_with(e.suffix)) return e.codec;
+  }
+  return arrow::Compression::UNCOMPRESSED;
+}
+
+// With an injected filesystem (an S3 client pointed at a private endpoint,
+// say) the URI's scheme is dropped and the rest is the path, as for uploads.
+arrow::Result<std::shared_ptr<arrow::Buffer>> ReadObjectUri(const std::string& uri, uint64_t length_hint,
+                                                            const std::shared_ptr<arrow::fs::FileSystem>& injected) {
+  std::string                            path;
+  std::shared_ptr<arrow::fs::FileSystem> fs = injected;
+  if (fs) {
+    const auto scheme_end = uri.find("://");
+    path                  = scheme_end != std::string::npos ? uri.substr(scheme_end + 3) : uri;
+  } else {
+    if (uri.starts_with("s3://") || uri.starts_with("S3://")) ARROW_RETURN_NOT_OK(arrow::fs::EnsureS3Initialized());
+    ARROW_ASSIGN_OR_RAISE(fs, arrow::fs::FileSystemFromUriOrPath(uri, &path));
+  }
+  const auto codec_type = CodecFromObjectUri(uri);
+  if (codec_type == arrow::Compression::UNCOMPRESSED) {
+    ARROW_ASSIGN_OR_RAISE(auto file, fs->OpenInputFile(path));
+    ARROW_ASSIGN_OR_RAISE(auto size, file->GetSize());
+    return file->Read(size);
+  }
+  ARROW_ASSIGN_OR_RAISE(auto codec, arrow::util::Codec::Create(codec_type));
+  ARROW_ASSIGN_OR_RAISE(auto raw, fs->OpenInputStream(path));
+  ARROW_ASSIGN_OR_RAISE(auto in, arrow::io::CompressedInputStream::Make(codec.get(), raw));
+  ARROW_ASSIGN_OR_RAISE(auto out, arrow::io::BufferOutputStream::Create(static_cast<int64_t>(length_hint > 0 ? length_hint : 4096)));
+  for (;;) {
+    ARROW_ASSIGN_OR_RAISE(auto chunk, in->Read(1 << 20));
+    if (chunk->size() == 0) break;
+    ARROW_RETURN_NOT_OK(out->Write(chunk));
+  }
+  ARROW_RETURN_NOT_OK(in->Close());
+  return out->Finish();
+}
+
 arrow::Result<std::shared_ptr<arrow::Buffer>> MMapReadOnly(int fd, uint64_t offset, uint64_t length) {
   if (length == 0) return std::make_shared<arrow::Buffer>(nullptr, 0);
   ARROW_ASSIGN_OR_RAISE(auto r, AlignAndMap(fd, offset, length, PROT_READ));
@@ -333,11 +388,10 @@ arrow::Status UploadToObjectPath(const std::string& upload_uri, const std::share
     if (upload_uri.starts_with("s3://") || upload_uri.starts_with("S3://")) {
       ARROW_RETURN_NOT_OK(arrow::fs::EnsureS3Initialized());
     }
-    // FromUriOrPath, not FromUri: for any object store other than S3 the
-    // service hands out a plain path (ObjectArrowStore::GetUploadUri adds a
-    // scheme only for S3), which FileSystemFromUri rejects with "URI has empty
-    // scheme". Every upload to a local or NFS-backed object tier failed unless
-    // the caller injected a filesystem.
+    // FromUriOrPath, not FromUri: a local or NFS-backed object tier hands out
+    // a plain path, which FileSystemFromUri rejects with "URI has empty
+    // scheme". Every upload to one failed unless the caller injected a
+    // filesystem.
     ARROW_ASSIGN_OR_RAISE(effective_fs, arrow::fs::FileSystemFromUriOrPath(upload_uri, &path));
   }
 
@@ -764,6 +818,10 @@ arrow::Result<std::shared_ptr<arrow::Buffer>> PayloadClient::OpenReadableBuffer(
   if (descriptor.has_ram()) {
     ARROW_ASSIGN_OR_RAISE(int fd, OpenShm(descriptor.ram().shm_name(), false));
     return MMapReadOnly(fd, 0, length);
+  }
+
+  if (descriptor.has_disk() && descriptor.tier() == payload::manager::v1::TIER_OBJECT) {
+    return ReadObjectUri(descriptor.disk().path(), length, object_fs_);
   }
 
   if (descriptor.has_disk()) {

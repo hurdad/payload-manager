@@ -1,10 +1,15 @@
 #include "object_arrow_store.hpp"
 
 #include <arrow/filesystem/s3fs.h>
+#include <arrow/io/compressed.h>
 #include <arrow/io/interfaces.h>
+#include <arrow/io/memory.h>
 #include <arrow/result.h>
 #include <google/protobuf/util/json_util.h>
 #include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <vector>
 
 #include "internal/storage/common/arrow_utils.hpp"
 #include "internal/storage/common/path_utils.hpp"
@@ -31,8 +36,46 @@ std::string Key(const PayloadID& id) {
 
 } // namespace
 
-ObjectArrowStore::ObjectArrowStore(std::shared_ptr<arrow::fs::FileSystem> fs, std::string root_path, bool is_s3)
-    : fs_(std::move(fs)), root_path_(std::move(root_path)), is_s3_(is_s3) {
+namespace {
+
+std::string Join(const std::string& root, const std::string& name) {
+  if (root.empty()) return name;
+  return root.back() == '/' ? root + name : root + "/" + name;
+}
+
+payload::manager::catalog::v1::CompressionType ToSidecarCompression(arrow::Compression::type codec) {
+  using payload::manager::catalog::v1::CompressionType;
+  switch (codec) {
+    case arrow::Compression::ZSTD:
+      return CompressionType::COMPRESSION_ZSTD;
+    case arrow::Compression::LZ4_FRAME:
+      return CompressionType::COMPRESSION_LZ4;
+    case arrow::Compression::GZIP:
+      return CompressionType::COMPRESSION_GZIP;
+    case arrow::Compression::BROTLI:
+      return CompressionType::COMPRESSION_BROTLI;
+    case arrow::Compression::BZ2:
+      return CompressionType::COMPRESSION_BZ2;
+    default:
+      return CompressionType::COMPRESSION_NONE;
+  }
+}
+
+std::unique_ptr<arrow::util::Codec> MakeCodec(arrow::Compression::type codec, const std::optional<int>& level) {
+  return Unwrap(level ? arrow::util::Codec::Create(codec, *level) : arrow::util::Codec::Create(codec));
+}
+
+} // namespace
+
+ObjectArrowStore::ObjectArrowStore(std::shared_ptr<arrow::fs::FileSystem> fs, std::string root_path, bool is_s3, Options options)
+    : fs_(std::move(fs)), root_path_(std::move(root_path)), is_s3_(is_s3), options_(std::move(options)) {
+  if (options_.uri_root.empty()) {
+    options_.uri_root = is_s3_ ? "s3://" + root_path_ : root_path_;
+  } else if (is_s3_ && options_.uri_root.find("://") == std::string::npos) {
+    options_.uri_root = "s3://" + options_.uri_root; // a bucket named without its scheme
+  }
+  // Fail at startup, not at the first spill, on a codec or level Arrow refuses.
+  if (options_.codec != arrow::Compression::UNCOMPRESSED) (void)MakeCodec(options_.codec, options_.level);
   // Ensure the root exists before anything tries to write into it.
   //
   // allow_bucket_creation is an S3Options flag that Arrow consults in
@@ -92,13 +135,30 @@ std::string ObjectArrowStore::SidecarObjectPath(const PayloadID& id) const {
 std::string ObjectArrowStore::GetUploadUri(const PayloadID& id) const {
   const auto key = Key(id);
   common::ValidatePayloadId(key);
-  std::string path;
-  if (!root_path_.empty() && root_path_.back() == '/') {
-    path = root_path_ + key + ".bin";
-  } else {
-    path = root_path_ + "/" + key + ".bin";
+  return Join(options_.uri_root, key + ".bin");
+}
+
+std::string ObjectArrowStore::ObjectUri(const PayloadID& id) const {
+  const auto key = Key(id);
+  common::ValidatePayloadId(key);
+  const auto found = Locate(id);
+  const auto ext   = found ? CompressionExtension(found->codec) : CompressionExtension(options_.codec);
+  return Join(options_.uri_root, key + ".bin" + std::string(ext));
+}
+
+std::optional<ObjectArrowStore::Located> ObjectArrowStore::Locate(const PayloadID& id) const {
+  const auto                            base = ObjectPath(id);
+  std::vector<arrow::Compression::type> order{options_.codec};
+  if (options_.codec != arrow::Compression::UNCOMPRESSED) order.push_back(arrow::Compression::UNCOMPRESSED);
+  for (const auto codec : kObjectCodecs) {
+    if (codec != options_.codec) order.push_back(codec);
   }
-  return is_s3_ ? ("s3://" + path) : path;
+  for (const auto codec : order) {
+    const auto path = base + std::string(CompressionExtension(codec));
+    auto       info = Unwrap(fs_->GetFileInfo(path));
+    if (info.type() == arrow::fs::FileType::File) return Located{path, codec, info.size()};
+  }
+  return std::nullopt;
 }
 
 /*
@@ -112,18 +172,48 @@ std::shared_ptr<arrow::Buffer> ObjectArrowStore::Allocate(const PayloadID&, uint
   Download full object
 */
 std::shared_ptr<arrow::Buffer> ObjectArrowStore::Read(const PayloadID& id) {
-  auto input = Unwrap(fs_->OpenInputFile(ObjectPath(id)));
-  auto size  = Unwrap(input->GetSize());
-  return Unwrap(input->Read(size));
+  const auto found = Locate(id);
+  if (!found) {
+    // Same error an uncompressed read of a missing object always gave.
+    auto input = Unwrap(fs_->OpenInputFile(ObjectPath(id)));
+    return Unwrap(input->Read(Unwrap(input->GetSize())));
+  }
+  if (found->codec == arrow::Compression::UNCOMPRESSED) {
+    auto input = Unwrap(fs_->OpenInputFile(found->path));
+    return Unwrap(input->Read(Unwrap(input->GetSize())));
+  }
+  // The decompressed size is not recorded anywhere the stream can see, so
+  // read until EOF. The codec must outlive the stream that borrows it.
+  auto              codec  = MakeCodec(found->codec, std::nullopt);
+  auto              raw    = Unwrap(fs_->OpenInputStream(found->path));
+  auto              in     = Unwrap(arrow::io::CompressedInputStream::Make(codec.get(), raw));
+  auto              out    = Unwrap(arrow::io::BufferOutputStream::Create(std::max<int64_t>(found->stored_bytes * 2, 4096)));
+  constexpr int64_t kChunk = 1 << 20;
+  for (;;) {
+    auto chunk = Unwrap(in->Read(kChunk));
+    if (chunk->size() == 0) break;
+    Unwrap(out->Write(chunk));
+  }
+  Unwrap(in->Close());
+  return Unwrap(out->Finish());
 }
 
+// The payload's size, not the object's: for a compressed object that means
+// decompressing it. PayloadManager takes the size from the catalog instead
+// wherever it has one, so this is the fallback.
 uint64_t ObjectArrowStore::Size(const PayloadID& id) {
-  auto info = Unwrap(fs_->GetFileInfo(ObjectPath(id)));
-  return static_cast<uint64_t>(info.size());
+  const auto found = Locate(id);
+  if (!found) {
+    auto info = Unwrap(fs_->GetFileInfo(ObjectPath(id)));
+    return static_cast<uint64_t>(info.size());
+  }
+  if (found->codec == arrow::Compression::UNCOMPRESSED) return static_cast<uint64_t>(found->stored_bytes);
+  return static_cast<uint64_t>(Read(id)->size());
 }
 
-// A missing object is not an error from GetFileInfo, just a kNotFound type
-// with size -1, so Size() alone cannot tell "absent" from "huge".
+// What a client uploaded for ImportPayload, which is always the uncompressed
+// <uuid>.bin. A missing object is not an error from GetFileInfo, just a
+// kNotFound type with size -1, so Size() alone cannot tell "absent" from "huge".
 std::optional<uint64_t> ObjectArrowStore::StoredSize(const PayloadID& id) {
   auto info = Unwrap(fs_->GetFileInfo(ObjectPath(id)));
   if (info.type() != arrow::fs::FileType::File || info.size() < 0) return std::nullopt;
@@ -136,11 +226,18 @@ std::optional<uint64_t> ObjectArrowStore::StoredSize(const PayloadID& id) {
   fsync flag ignored — object stores are atomic per PUT.
 */
 void ObjectArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::Buffer>& buffer, bool /*fsync*/) {
-  const auto path = ObjectPath(id);
+  const auto path = ObjectPath(id) + std::string(CompressionExtension(options_.codec));
   spdlog::debug("[obj] Write begin path={} size={}", path, buffer ? buffer->size() : -1L);
   auto out = Unwrap(fs_->OpenOutputStream(path));
-  Unwrap(out->Write(buffer->data(), buffer->size()));
-  Unwrap(out->Close());
+  if (options_.codec == arrow::Compression::UNCOMPRESSED) {
+    Unwrap(out->Write(buffer->data(), buffer->size()));
+    Unwrap(out->Close());
+  } else {
+    auto codec      = MakeCodec(options_.codec, options_.level);
+    auto compressed = Unwrap(arrow::io::CompressedOutputStream::Make(codec.get(), out));
+    Unwrap(compressed->Write(buffer->data(), buffer->size()));
+    Unwrap(compressed->Close()); // flushes the frame and closes the object
+  }
   spdlog::debug("[obj] Write closed OK path={}", path);
 }
 
@@ -148,7 +245,14 @@ void ObjectArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::B
   Delete object and sidecar (sidecar removal is best-effort).
 */
 void ObjectArrowStore::Remove(const PayloadID& id) {
-  Unwrap(fs_->DeleteFile(ObjectPath(id)));
+  // Every variant: a payload written once uncompressed and again after the
+  // codec changed would otherwise leave one behind.
+  bool removed = false;
+  while (const auto found = Locate(id)) {
+    Unwrap(fs_->DeleteFile(found->path));
+    removed = true;
+  }
+  if (!removed) Unwrap(fs_->DeleteFile(ObjectPath(id))); // the error a missing object always gave
   (void)fs_->DeleteFile(SidecarObjectPath(id));
 }
 
@@ -159,8 +263,16 @@ void ObjectArrowStore::WriteSidecar(const PayloadID& id, const payload::manager:
   google::protobuf::util::JsonPrintOptions opts;
   opts.add_whitespace = true;
 
+  // Record how the payload's object is stored, for anyone reading the archive
+  // without the catalog.
+  auto with_codec = meta;
+  if (const auto found = Locate(id)) with_codec.mutable_compression()->set_type(ToSidecarCompression(found->codec));
+  if (options_.level && *options_.level >= 0 && with_codec.compression().type() != payload::manager::catalog::v1::COMPRESSION_NONE) {
+    with_codec.mutable_compression()->set_level(static_cast<uint32_t>(*options_.level));
+  }
+
   std::string json;
-  auto        status = google::protobuf::util::MessageToJsonString(meta, &json, opts);
+  auto        status = google::protobuf::util::MessageToJsonString(with_codec, &json, opts);
   if (!status.ok()) {
     throw std::runtime_error("WriteSidecar: serialization failed: " + status.ToString());
   }

@@ -471,6 +471,41 @@ class TestObjectBuffer(unittest.TestCase):
         self.assertEqual(result.lease_id, lease_id_bytes)
 
 
+class TestCompressedObjectBuffer(unittest.TestCase):
+    """storage.object.compression: the object's extension names its codec."""
+
+    def test_each_codec_is_decompressed_from_a_real_file(self):
+        data = bytes(range(256)) * 512
+        client, _ = _make_client()
+        with tempfile.TemporaryDirectory() as d:
+            for ext, codec in (("zst", "zstd"), ("lz4", "lz4"), ("gz", "gzip"), ("br", "brotli"), ("bz2", "bz2")):
+                if not pa.Codec.is_available(codec):
+                    continue
+                path = os.path.join(d, f"p.bin.{ext}")
+                with pa.CompressedOutputStream(path, codec) as out:
+                    out.write(data)
+                self.assertLess(os.path.getsize(path), len(data), codec)
+                desc = _make_object_descriptor(path=path, length_bytes=len(data))
+                mmap_obj, buf = client._OpenReadableBuffer(desc)
+                self.assertIsNone(mmap_obj)
+                self.assertEqual(buf.to_pybytes(), data, codec)
+
+    def test_an_uncompressed_object_is_read_as_is(self):
+        client, _ = _make_client()
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "p.bin")
+            with open(path, "wb") as f:
+                f.write(b"plain bytes")
+            _, buf = client._OpenReadableBuffer(_make_object_descriptor(path=path, length_bytes=11))
+            self.assertEqual(buf.to_pybytes(), b"plain bytes")
+
+    def test_codec_from_object_uri(self):
+        self.assertEqual(_mod._codec_from_object_uri("s3://b/x.bin.zst"), "zstd")
+        self.assertEqual(_mod._codec_from_object_uri("gs://b/x.bin.lz4"), "lz4")
+        self.assertIsNone(_mod._codec_from_object_uri("s3://b/x.bin"))
+        self.assertIsNone(_mod._codec_from_object_uri(".gz"))
+
+
 # ---------------------------------------------------------------------------
 # Lease cleanup on read error
 # ---------------------------------------------------------------------------

@@ -406,13 +406,22 @@ void PayloadManager::PopulateLocation(PayloadDescriptor* descriptor) {
       return;
     }
     case TIER_OBJECT: {
-      // Object storage is exposed via DiskLocation (path-based); the descriptor's
-      // tier field distinguishes TIER_OBJECT from TIER_DISK_HOT at the client side.
-      const auto   size = backend->Size(id);
-      DiskLocation disk;
+      // Object storage is exposed via DiskLocation; the descriptor's tier field
+      // distinguishes TIER_OBJECT from TIER_DISK_HOT at the client side. The
+      // path is the object's full URI, codec extension included, which is all
+      // a client needs to fetch and decode it. It used to be a bare
+      // "<uuid>.bin", which no client could resolve to an object.
+      //
+      // The length is the payload's, from the catalog when the descriptor
+      // already has it: for a compressed object the store can only learn it
+      // by decompressing.
+      const uint64_t known = descriptor->has_disk() ? descriptor->disk().length_bytes() : 0;
+      const auto     size  = known > 0 ? known : backend->Size(id);
+      const auto*    obj   = dynamic_cast<const payload::storage::ObjectArrowStore*>(backend.get());
+      DiskLocation   disk;
       disk.set_length_bytes(size);
       disk.set_offset_bytes(0);
-      disk.set_path(payload::util::ToString(Key(id)) + ".bin");
+      disk.set_path(obj ? obj->ObjectUri(id) : payload::util::ToString(Key(id)) + ".bin");
       *descriptor->mutable_disk() = disk;
       return;
     }

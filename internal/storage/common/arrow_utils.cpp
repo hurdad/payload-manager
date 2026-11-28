@@ -25,16 +25,6 @@ namespace payload::storage::common {
 
 namespace {
 
-// Used only by the optional filesystems (GCS, Azure, HDFS) Arrow may be built without.
-[[maybe_unused]] std::unordered_map<std::string, std::string> ToStdMap(const google::protobuf::Map<std::string, std::string>& proto_map) {
-  std::unordered_map<std::string, std::string> result;
-  result.reserve(static_cast<size_t>(proto_map.size()));
-  for (const auto& [key, value] : proto_map) {
-    result.emplace(key, value);
-  }
-  return result;
-}
-
 std::shared_ptr<const arrow::KeyValueMetadata> ToKeyValueMetadata(const google::protobuf::Map<std::string, std::string>& proto_map) {
   std::vector<std::string> keys;
   std::vector<std::string> values;
@@ -51,6 +41,171 @@ std::shared_ptr<const arrow::KeyValueMetadata> ToKeyValueMetadata(const google::
 }
 
 } // namespace
+
+arrow::Result<arrow::fs::S3Options> ToArrowS3Options(const pb::arrow::fs::s3::S3Options& proto) {
+  // S3Options' constructor DCHECKs IsS3Initialized(), and the credentials
+  // provider (a shared_ptr) must be set via Configure*Credentials(): just
+  // assigning credentials_kind leaves it null and null-derefs in
+  // AWSAuthV4Signer::SignRequest when the first request is signed.
+  ARROW_RETURN_NOT_OK(arrow::fs::EnsureS3Initialized());
+
+  // Start from Arrow's defaults and override only what the configuration set.
+  // Copying every field unconditionally used to replace Arrow's defaults with
+  // proto3 zero values: an omitted tls_verify_certificates turned certificate
+  // checking off, an omitted scheme was "", both timeouts became 0.
+  arrow::fs::S3Options options;
+
+  const bool has_keys = !proto.access_key().empty() || !proto.secret_key().empty() || !proto.session_token().empty();
+  const auto kind     = proto.has_credentials_kind()
+                            ? proto.credentials_kind()
+                            : (has_keys ? pb::arrow::fs::s3::S3_CREDENTIALS_KIND_EXPLICIT : pb::arrow::fs::s3::S3_CREDENTIALS_KIND_DEFAULT);
+  if (has_keys && kind != pb::arrow::fs::s3::S3_CREDENTIALS_KIND_EXPLICIT) {
+    return arrow::Status::Invalid("s3: access_key/secret_key/session_token are only used with S3_CREDENTIALS_KIND_EXPLICIT, but credentials_kind is ",
+                                  pb::arrow::fs::s3::S3CredentialsKind_Name(kind));
+  }
+  switch (kind) {
+    case pb::arrow::fs::s3::S3_CREDENTIALS_KIND_ANONYMOUS:
+      options.ConfigureAnonymousCredentials();
+      break;
+    case pb::arrow::fs::s3::S3_CREDENTIALS_KIND_EXPLICIT:
+      // This used to fall through to the default provider chain, silently
+      // ignoring the choice: the proto had nowhere to put the keys.
+      if (proto.access_key().empty() || proto.secret_key().empty()) {
+        return arrow::Status::Invalid("s3: S3_CREDENTIALS_KIND_EXPLICIT needs both access_key and secret_key");
+      }
+      options.ConfigureAccessKey(proto.access_key(), proto.secret_key(), proto.session_token());
+      break;
+    case pb::arrow::fs::s3::S3_CREDENTIALS_KIND_ROLE:
+      if (proto.role_arn().empty()) return arrow::Status::Invalid("s3: S3_CREDENTIALS_KIND_ROLE needs role_arn");
+      options.ConfigureAssumeRoleCredentials(proto.role_arn(), proto.session_name(), proto.external_id(),
+                                             proto.has_load_frequency() ? proto.load_frequency() : options.load_frequency);
+      break;
+    case pb::arrow::fs::s3::S3_CREDENTIALS_KIND_WEB_IDENTITY:
+      options.ConfigureAssumeRoleWithWebIdentityCredentials();
+      break;
+    case pb::arrow::fs::s3::S3_CREDENTIALS_KIND_DEFAULT:
+      options.ConfigureDefaultCredentials();
+      break;
+    default:
+      return arrow::Status::Invalid("s3: unknown credentials_kind ", static_cast<int>(kind));
+  }
+
+  if (proto.has_smart_defaults()) options.smart_defaults = proto.smart_defaults();
+  options.region = proto.region();
+  if (proto.has_connect_timeout()) options.connect_timeout = proto.connect_timeout();
+  if (proto.has_request_timeout()) options.request_timeout = proto.request_timeout();
+  options.endpoint_override = proto.endpoint_override();
+  if (proto.has_scheme()) {
+    if (proto.scheme() != "http" && proto.scheme() != "https") {
+      return arrow::Status::Invalid("s3: scheme must be \"http\" or \"https\", got \"", proto.scheme(), "\"");
+    }
+    options.scheme = proto.scheme();
+  }
+  options.role_arn     = proto.role_arn();
+  options.session_name = proto.session_name();
+  options.external_id  = proto.external_id();
+  if (proto.has_load_frequency()) options.load_frequency = proto.load_frequency();
+  if (proto.has_proxy_options()) {
+    const auto& p                  = proto.proxy_options();
+    options.proxy_options.scheme   = p.scheme();
+    options.proxy_options.host     = p.host();
+    options.proxy_options.username = p.username();
+    options.proxy_options.password = p.password();
+    if (p.has_port()) options.proxy_options.port = p.port();
+  }
+  options.force_virtual_addressing = proto.force_virtual_addressing();
+  if (proto.has_background_writes()) options.background_writes = proto.background_writes();
+  options.allow_bucket_creation                     = proto.allow_bucket_creation();
+  options.allow_bucket_deletion                     = proto.allow_bucket_deletion();
+  options.check_directory_existence_before_creation = proto.check_directory_existence_before_creation();
+  options.allow_delayed_open                        = proto.allow_delayed_open();
+  options.default_metadata                          = ToKeyValueMetadata(proto.default_metadata());
+  if (!proto.sse_customer_key().empty() && proto.sse_customer_key().size() != 32) {
+    return arrow::Status::Invalid("s3: sse_customer_key must be the raw 32-byte AES-256 key, got ", proto.sse_customer_key().size(), " bytes");
+  }
+  options.sse_customer_key = proto.sse_customer_key();
+  options.tls_ca_file_path = proto.tls_ca_file_path();
+  options.tls_ca_dir_path  = proto.tls_ca_dir_path();
+  if (proto.has_tls_verify_certificates()) options.tls_verify_certificates = proto.tls_verify_certificates();
+  if (proto.has_retry_max_attempts()) {
+    if (proto.retry_max_attempts() < 1) return arrow::Status::Invalid("s3: retry_max_attempts must be at least 1");
+    options.retry_strategy = arrow::fs::S3RetryStrategy::GetAwsStandardRetryStrategy(proto.retry_max_attempts());
+  }
+  return options;
+}
+
+#ifdef PAYLOAD_MANAGER_ARROW_AZURE
+arrow::Result<arrow::fs::AzureOptions> ToArrowAzureOptions(const pb::arrow::fs::azure::AzureOptions& proto) {
+  // As for S3: Arrow's defaults stand unless the configuration sets a field.
+  arrow::fs::AzureOptions options;
+  options.account_name = proto.account_name();
+  if (proto.has_blob_storage_authority()) options.blob_storage_authority = proto.blob_storage_authority();
+  if (proto.has_dfs_storage_authority()) options.dfs_storage_authority = proto.dfs_storage_authority();
+  if (proto.has_blob_storage_scheme()) options.blob_storage_scheme = proto.blob_storage_scheme();
+  if (proto.has_dfs_storage_scheme()) options.dfs_storage_scheme = proto.dfs_storage_scheme();
+  options.default_metadata = ToKeyValueMetadata(proto.default_metadata());
+  if (proto.has_background_writes()) options.background_writes = proto.background_writes();
+
+  const auto& c = proto.credentials();
+  switch (c.kind()) {
+    case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_DEFAULT:
+      ARROW_RETURN_NOT_OK(options.ConfigureDefaultCredential());
+      break;
+    case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_ANONYMOUS:
+      ARROW_RETURN_NOT_OK(options.ConfigureAnonymousCredential());
+      break;
+    case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_STORAGE_SHARED_KEY:
+      ARROW_RETURN_NOT_OK(options.ConfigureAccountKeyCredential(c.storage_shared_key()));
+      break;
+    case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_SAS_TOKEN:
+      ARROW_RETURN_NOT_OK(options.ConfigureSASCredential(c.sas_token()));
+      break;
+    case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_CLIENT_SECRET:
+      ARROW_RETURN_NOT_OK(options.ConfigureClientSecretCredential(c.tenant_id(), c.client_id(), c.client_secret()));
+      break;
+    case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_MANAGED_IDENTITY:
+      ARROW_RETURN_NOT_OK(options.ConfigureManagedIdentityCredential(c.client_id()));
+      break;
+    case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_CLI:
+      ARROW_RETURN_NOT_OK(options.ConfigureCLICredential());
+      break;
+    case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_WORKLOAD_IDENTITY:
+      ARROW_RETURN_NOT_OK(options.ConfigureWorkloadIdentityCredential());
+      break;
+    case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_ENVIRONMENT:
+      ARROW_RETURN_NOT_OK(options.ConfigureEnvironmentCredential());
+      break;
+    default:
+      return arrow::Status::Invalid("azure: unsupported credential kind ", static_cast<int>(c.kind()));
+  }
+  return options;
+}
+#endif
+
+#ifdef PAYLOAD_MANAGER_ARROW_HDFS
+arrow::Result<arrow::fs::HdfsOptions> ToArrowHdfsOptions(const pb::arrow::fs::hdfs::HdfsOptions& proto) {
+  // Arrow 23+ keeps the connection settings private behind Configure*(); the
+  // public connection_config this used to assign no longer exists.
+  arrow::fs::HdfsOptions options;
+  if (proto.port() < 0 || proto.port() > 65535) return arrow::Status::Invalid("hdfs: port must be 0-65535, got ", proto.port());
+  options.ConfigureEndPoint(proto.host(), proto.port());
+  if (!proto.user().empty()) options.ConfigureUser(proto.user());
+  if (!proto.kerb_ticket().empty()) options.ConfigureKerberosTicketCachePath(proto.kerb_ticket());
+  for (const auto& [key, value] : proto.extra_conf()) options.ConfigureExtraConf(key, value);
+  if (proto.buffer_size() < 0) return arrow::Status::Invalid("hdfs: buffer_size must not be negative");
+  options.ConfigureBufferSize(proto.buffer_size());
+  if (proto.has_replication()) {
+    // HdfsOptions::replication is int16_t; a larger value used to be narrowed.
+    if (proto.replication() < 1 || proto.replication() > 32767) {
+      return arrow::Status::Invalid("hdfs: replication must be 1-32767, got ", proto.replication());
+    }
+    options.ConfigureReplication(static_cast<int16_t>(proto.replication()));
+  }
+  if (proto.default_block_size() < 0) return arrow::Status::Invalid("hdfs: default_block_size must not be negative");
+  options.ConfigureBlockSize(proto.default_block_size());
+  return options;
+}
+#endif
 
 arrow::Result<std::pair<std::shared_ptr<arrow::fs::FileSystem>, std::string>> ResolveFileSystem(
     const std::string& path, pb::arrow::storage::FileSystem filesystem, const pb::arrow::storage::FileSystemOptions& filesystem_options) {
@@ -69,57 +224,7 @@ arrow::Result<std::pair<std::shared_ptr<arrow::fs::FileSystem>, std::string>> Re
     case pb::arrow::storage::FileSystemOptions::kS3: {
       const auto& proto_options = filesystem_options.s3();
 
-      // S3Options constructor DCHECKs IsS3Initialized(), and the credentials
-      // provider (a shared_ptr) must be set via Configure*Credentials() — just
-      // assigning credentials_kind leaves it null and causes a null-deref in
-      // AWSAuthV4Signer::SignRequest when the first S3 request is signed.
-      ARROW_RETURN_NOT_OK(arrow::fs::EnsureS3Initialized());
-
-      arrow::fs::S3Options options;
-
-      // Set credentials provider based on the configured kind.
-      switch (proto_options.credentials_kind()) {
-        case pb::arrow::fs::s3::S3_CREDENTIALS_KIND_ANONYMOUS:
-          options.ConfigureAnonymousCredentials();
-          break;
-        case pb::arrow::fs::s3::S3_CREDENTIALS_KIND_ROLE:
-          options.ConfigureAssumeRoleCredentials(proto_options.role_arn(), proto_options.session_name(), proto_options.external_id());
-          break;
-        case pb::arrow::fs::s3::S3_CREDENTIALS_KIND_WEB_IDENTITY:
-          options.ConfigureAssumeRoleWithWebIdentityCredentials();
-          break;
-        default:
-          // DEFAULT and EXPLICIT both use the default provider chain (env vars,
-          // ~/.aws/credentials, EC2 metadata, etc.).
-          options.ConfigureDefaultCredentials();
-          break;
-      }
-
-      options.smart_defaults    = proto_options.smart_defaults();
-      options.region            = proto_options.region();
-      options.connect_timeout   = proto_options.connect_timeout();
-      options.request_timeout   = proto_options.request_timeout();
-      options.endpoint_override = proto_options.endpoint_override();
-      options.scheme            = proto_options.scheme();
-      options.role_arn          = proto_options.role_arn();
-      options.session_name      = proto_options.session_name();
-      options.external_id       = proto_options.external_id();
-      options.load_frequency    = proto_options.load_frequency();
-      options.proxy_options     = arrow::fs::S3ProxyOptions{
-          proto_options.proxy_options().scheme(),   proto_options.proxy_options().host(),     proto_options.proxy_options().port(),
-          proto_options.proxy_options().username(), proto_options.proxy_options().password(),
-      };
-      options.force_virtual_addressing                  = proto_options.force_virtual_addressing();
-      options.background_writes                         = proto_options.background_writes();
-      options.allow_bucket_creation                     = proto_options.allow_bucket_creation();
-      options.allow_bucket_deletion                     = proto_options.allow_bucket_deletion();
-      options.check_directory_existence_before_creation = proto_options.check_directory_existence_before_creation();
-      options.allow_delayed_open                        = proto_options.allow_delayed_open();
-      options.default_metadata                          = ToKeyValueMetadata(proto_options.default_metadata());
-      options.sse_customer_key        = std::string(proto_options.sse_customer_key().begin(), proto_options.sse_customer_key().end());
-      options.tls_ca_file_path        = proto_options.tls_ca_file_path();
-      options.tls_ca_dir_path         = proto_options.tls_ca_dir_path();
-      options.tls_verify_certificates = proto_options.tls_verify_certificates();
+      ARROW_ASSIGN_OR_RAISE(auto options, ToArrowS3Options(proto_options));
 
       // Strip the s3:// scheme prefix to get the bucket/prefix path.
       // Avoid resolve_uri_path() for S3: that helper calls FileSystemFromUri
@@ -176,51 +281,8 @@ arrow::Result<std::pair<std::shared_ptr<arrow::fs::FileSystem>, std::string>> Re
     }
     case pb::arrow::storage::FileSystemOptions::kAzure: {
 #ifdef PAYLOAD_MANAGER_ARROW_AZURE
-      const auto&             proto_options = filesystem_options.azure();
-      arrow::fs::AzureOptions options;
-      options.account_name           = proto_options.account_name();
-      options.blob_storage_authority = proto_options.blob_storage_authority();
-      options.dfs_storage_authority  = proto_options.dfs_storage_authority();
-      options.blob_storage_scheme    = proto_options.blob_storage_scheme();
-      options.dfs_storage_scheme     = proto_options.dfs_storage_scheme();
-      options.default_metadata       = ToKeyValueMetadata(proto_options.default_metadata());
-      options.background_writes      = proto_options.background_writes();
-
-      const auto& proto_credentials = proto_options.credentials();
-      switch (proto_credentials.kind()) {
-        case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_DEFAULT:
-          ARROW_RETURN_NOT_OK(options.ConfigureDefaultCredential());
-          break;
-        case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_ANONYMOUS:
-          ARROW_RETURN_NOT_OK(options.ConfigureAnonymousCredential());
-          break;
-        case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_STORAGE_SHARED_KEY:
-          ARROW_RETURN_NOT_OK(options.ConfigureAccountKeyCredential(proto_credentials.storage_shared_key()));
-          break;
-        case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_SAS_TOKEN:
-          ARROW_RETURN_NOT_OK(options.ConfigureSASCredential(proto_credentials.sas_token()));
-          break;
-        case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_CLIENT_SECRET:
-          ARROW_RETURN_NOT_OK(options.ConfigureClientSecretCredential(proto_credentials.tenant_id(), proto_credentials.client_id(),
-                                                                      proto_credentials.client_secret()));
-          break;
-        case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_MANAGED_IDENTITY:
-          ARROW_RETURN_NOT_OK(options.ConfigureManagedIdentityCredential(proto_credentials.client_id()));
-          break;
-        case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_CLI:
-          ARROW_RETURN_NOT_OK(options.ConfigureCLICredential());
-          break;
-        case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_WORKLOAD_IDENTITY:
-          ARROW_RETURN_NOT_OK(options.ConfigureWorkloadIdentityCredential());
-          break;
-        case pb::arrow::fs::azure::AZURE_CREDENTIAL_KIND_ENVIRONMENT:
-          ARROW_RETURN_NOT_OK(options.ConfigureEnvironmentCredential());
-          break;
-        case pb::arrow::fs::azure::AzureCredentialKind_INT_MIN_SENTINEL_DO_NOT_USE_:
-        case pb::arrow::fs::azure::AzureCredentialKind_INT_MAX_SENTINEL_DO_NOT_USE_:
-        default:
-          return arrow::Status::Invalid("Unsupported Azure credential kind: ", proto_credentials.kind());
-      }
+      const auto& proto_options = filesystem_options.azure();
+      ARROW_ASSIGN_OR_RAISE(auto options, ToArrowAzureOptions(proto_options));
 
       ARROW_RETURN_NOT_OK(resolve_uri_path());
       ARROW_ASSIGN_OR_RAISE(auto fs, arrow::fs::AzureFileSystem::Make(options));
@@ -231,16 +293,8 @@ arrow::Result<std::pair<std::shared_ptr<arrow::fs::FileSystem>, std::string>> Re
     }
     case pb::arrow::storage::FileSystemOptions::kHdfs: {
 #ifdef PAYLOAD_MANAGER_ARROW_HDFS
-      const auto&            proto_options = filesystem_options.hdfs();
-      arrow::fs::HdfsOptions options;
-      options.connection_config.host        = proto_options.connection_config().host();
-      options.connection_config.port        = proto_options.connection_config().port();
-      options.connection_config.user        = proto_options.connection_config().user();
-      options.connection_config.kerb_ticket = proto_options.connection_config().kerb_ticket();
-      options.connection_config.extra_conf  = ToStdMap(proto_options.connection_config().extra_conf());
-      options.buffer_size                   = proto_options.buffer_size();
-      options.replication                   = proto_options.replication();
-      options.default_block_size            = proto_options.default_block_size();
+      const auto& proto_options = filesystem_options.hdfs();
+      ARROW_ASSIGN_OR_RAISE(auto options, ToArrowHdfsOptions(proto_options));
 
       ARROW_RETURN_NOT_OK(resolve_uri_path());
       ARROW_ASSIGN_OR_RAISE(auto fs, arrow::fs::HadoopFileSystem::Make(options));
@@ -276,57 +330,57 @@ arrow::Result<std::pair<std::shared_ptr<arrow::fs::FileSystem>, std::string>> Re
   return ResolveFileSystem(path, object_storage_config.filesystem(), object_storage_config.filesystem_options());
 }
 
-arrow::Result<arrow::Compression::type> ResolveCompression(const std::string& path, pb::arrow::storage::Compression compression) {
+arrow::Result<arrow::Compression::type> ObjectCompression(pb::arrow::storage::Compression compression) {
   switch (compression) {
+    case pb::arrow::storage::COMPRESSION_AUTO:
     case pb::arrow::storage::COMPRESSION_UNCOMPRESSED:
       return arrow::Compression::UNCOMPRESSED;
-    case pb::arrow::storage::COMPRESSION_SNAPPY:
-      return arrow::Compression::SNAPPY;
     case pb::arrow::storage::COMPRESSION_GZIP:
       return arrow::Compression::GZIP;
-    case pb::arrow::storage::COMPRESSION_BROTLI:
-      return arrow::Compression::BROTLI;
     case pb::arrow::storage::COMPRESSION_ZSTD:
       return arrow::Compression::ZSTD;
-    case pb::arrow::storage::COMPRESSION_LZ4:
-      return arrow::Compression::LZ4;
     case pb::arrow::storage::COMPRESSION_LZ4_FRAME:
       return arrow::Compression::LZ4_FRAME;
-    case pb::arrow::storage::COMPRESSION_LZO:
-      return arrow::Compression::LZO;
+    case pb::arrow::storage::COMPRESSION_BROTLI:
+      return arrow::Compression::BROTLI;
     case pb::arrow::storage::COMPRESSION_BZ2:
       return arrow::Compression::BZ2;
-    case pb::arrow::storage::COMPRESSION_AUTO:
-    default: {
-      // Infer from the path's suffix.
-      //
-      // This used to call Codec::GetCompressionType(path), which takes a codec
-      // *name* ("gzip", "zstd") and not a path — so the lookup failed for every
-      // real path and AUTO always resolved to UNCOMPRESSED. Since AUTO is the
-      // proto3 default, that made the setting a no-op for anyone who never set
-      // compression explicitly.
-      //
-      // The names Arrow accepts are not the suffixes files carry (".gz" is not
-      // "gzip"), so map them here rather than handing the suffix over.
-      const auto dot = path.find_last_of('.');
-      if (dot != std::string::npos) {
-        std::string ext = path.substr(dot + 1);
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-        if (ext == "gz") return arrow::Compression::GZIP;
-        if (ext == "zst" || ext == "zstd") return arrow::Compression::ZSTD;
-        if (ext == "snappy" || ext == "sz") return arrow::Compression::SNAPPY;
-        if (ext == "br") return arrow::Compression::BROTLI;
-        if (ext == "bz2") return arrow::Compression::BZ2;
-        if (ext == "lzo") return arrow::Compression::LZO;
-        // .lz4 files are the framed format, not raw LZ4 blocks.
-        if (ext == "lz4") return arrow::Compression::LZ4_FRAME;
-      }
-      // Anything unrecognised — including this project's own <uuid>.bin — stays
-      // uncompressed, which is what the broken lookup happened to produce.
-      return arrow::Compression::UNCOMPRESSED;
-    }
+    case pb::arrow::storage::COMPRESSION_SNAPPY:
+    case pb::arrow::storage::COMPRESSION_LZ4:
+      return arrow::Status::Invalid("storage.object.compression: ", pb::arrow::storage::Compression_Name(compression),
+                                    " has no self-describing file format (neither the framing nor the uncompressed length is recorded), so "
+                                    "an object written with it could not be read back by clients; use COMPRESSION_ZSTD, COMPRESSION_LZ4_FRAME, "
+                                    "COMPRESSION_GZIP, COMPRESSION_BROTLI or COMPRESSION_BZ2");
+    case pb::arrow::storage::COMPRESSION_LZO:
+      return arrow::Status::Invalid("storage.object.compression: Arrow has no LZO codec");
+    default:
+      return arrow::Status::Invalid("storage.object.compression: unknown value ", static_cast<int>(compression));
   }
+}
+
+std::string_view CompressionExtension(arrow::Compression::type codec) {
+  switch (codec) {
+    case arrow::Compression::GZIP:
+      return ".gz";
+    case arrow::Compression::ZSTD:
+      return ".zst";
+    case arrow::Compression::LZ4_FRAME:
+      return ".lz4";
+    case arrow::Compression::BROTLI:
+      return ".br";
+    case arrow::Compression::BZ2:
+      return ".bz2";
+    default:
+      return "";
+  }
+}
+
+arrow::Compression::type CompressionFromObjectPath(std::string_view path) {
+  for (const auto codec : kObjectCodecs) {
+    const auto ext = CompressionExtension(codec);
+    if (!ext.empty() && path.size() > ext.size() && path.ends_with(ext)) return codec;
+  }
+  return arrow::Compression::UNCOMPRESSED;
 }
 
 } // namespace payload::storage::common

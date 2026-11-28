@@ -62,7 +62,8 @@ class ClientDataPathTest : public ::testing::Test {
     storage::StorageFactory::TierMap tiers;
     tiers[v1::TIER_RAM]      = std::make_shared<storage::RamArrowStore>(shm_prefix_);
     tiers[v1::TIER_DISK_HOT] = std::make_shared<storage::DiskArrowStore>(root_ / "disk");
-    tiers[v1::TIER_OBJECT] = std::make_shared<storage::ObjectArrowStore>(std::make_shared<arrow::fs::LocalFileSystem>(), (root_ / "object").string());
+    tiers[v1::TIER_OBJECT] = std::make_shared<storage::ObjectArrowStore>(std::make_shared<arrow::fs::LocalFileSystem>(), (root_ / "object").string(),
+                                                                         false, ObjectStoreOptions());
 
     lease_mgr_ = std::make_shared<lease::LeaseManager>();
     repo_      = std::make_shared<payload::db::memory::MemoryRepository>();
@@ -97,6 +98,10 @@ class ClientDataPathTest : public ::testing::Test {
     }
     std::error_code ec;
     fs::remove_all(root_, ec);
+  }
+
+  virtual storage::ObjectArrowStore::Options ObjectStoreOptions() const {
+    return {};
   }
 
   std::shared_ptr<::grpc::Channel> Channel() {
@@ -362,6 +367,67 @@ TEST_F(ClientDataPathTest, ADeadEndpointIsAnIoErrorWithinTheDeadline) {
   auto r = client.Resolve(*id);
   ASSERT_FALSE(r.ok());
   EXPECT_TRUE(r.status().IsIOError()) << r.status().ToString();
+}
+
+} // namespace
+} // namespace payload
+
+namespace payload {
+namespace {
+
+// storage.object.compression set: the server compresses the objects it writes,
+// names the codec in the extension, and the client decompresses on read.
+class ClientDataPathZstdTest : public ClientDataPathTest {
+ protected:
+  storage::ObjectArrowStore::Options ObjectStoreOptions() const override {
+    storage::ObjectArrowStore::Options o;
+    o.codec = arrow::Compression::ZSTD;
+    o.level = 3;
+    return o;
+  }
+};
+
+TEST_F(ClientDataPathZstdTest, ASpilledObjectIsStoredCompressedAndReadsBackAsThePayload) {
+  constexpr int64_t kSize  = 1 << 16;
+  auto              client = Client();
+  // RAM, which the in-process client and server genuinely share (a disk
+  // descriptor's path is relative to the client's own disk root).
+  auto w = client.AllocateWritableBuffer(kSize, v1::TIER_RAM);
+  ASSERT_TRUE(w.ok()) << w.status().ToString();
+  Fill(w->buffer, 5);
+  const auto id = w->descriptor.payload_id();
+  ASSERT_TRUE(client.CommitPayload(id).ok());
+
+  manager_->ExecuteSpill(id, v1::TIER_OBJECT, false);
+  const fs::path zst = ObjectFile(id).string() + ".zst";
+  ASSERT_TRUE(fs::exists(zst));
+  EXPECT_FALSE(fs::exists(ObjectFile(id)));
+  EXPECT_LT(fs::file_size(zst), static_cast<uintmax_t>(kSize) / 4) << "a repeating pattern should compress well";
+
+  auto r = client.AcquireReadableBuffer(id, v1::TIER_OBJECT);
+  ASSERT_TRUE(r.ok()) << r.status().ToString();
+  EXPECT_EQ(r->descriptor.tier(), v1::TIER_OBJECT);
+  EXPECT_EQ(r->descriptor.disk().path(), zst.string()) << "the descriptor carries the object's full path, codec included";
+  EXPECT_EQ(r->descriptor.disk().length_bytes(), static_cast<uint64_t>(kSize)) << "the payload's size, not the object's";
+  ASSERT_EQ(r->buffer->size(), kSize);
+  for (int64_t i = 0; i < kSize; ++i) {
+    ASSERT_EQ(r->buffer->data()[i], static_cast<uint8_t>(5 + i)) << "first difference at byte " << i;
+  }
+  EXPECT_TRUE(client.Release(r->lease_id).ok());
+}
+
+TEST_F(ClientDataPathZstdTest, ClientUploadsStayUncompressed) {
+  auto client = ObjectClient();
+  auto w      = client.AllocateWritableBuffer(256, v1::TIER_OBJECT);
+  ASSERT_TRUE(w.ok()) << w.status().ToString();
+  Fill(w->buffer, 7);
+  ASSERT_TRUE(client.CommitPayload(w->descriptor.payload_id()).ok());
+  EXPECT_EQ(fs::file_size(ObjectFile(w->descriptor.payload_id())), 256u);
+
+  auto r = client.AcquireReadableBuffer(w->descriptor.payload_id(), v1::TIER_OBJECT);
+  ASSERT_TRUE(r.ok()) << r.status().ToString();
+  EXPECT_TRUE(Matches(r->buffer, 7, 256));
+  EXPECT_TRUE(client.Release(r->lease_id).ok());
 }
 
 } // namespace

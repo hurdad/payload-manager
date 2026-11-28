@@ -18,17 +18,31 @@ enum FileSystem {
   FILE_SYSTEM_AZURE = 5;
 }
 
-// Arrow Supported compressions
+// How objects the server writes to the object tier are compressed.
+//
+// The codec travels with each object in its name: a compressed object is
+// stored as <uuid>.bin.<ext> in that codec's standard file format, and the
+// descriptor clients get carries that full URI, so any reader (the C++ and
+// Python clients, pyarrow, zstd/gzip on the command line) knows how to read it.
+// Objects clients upload themselves (AllocatePayload on TIER_OBJECT, then
+// ImportPayload) are stored as sent, as <uuid>.bin.
+//
+// Only codecs with a self-describing streaming format can be used:
+//   GZIP -> .gz   ZSTD -> .zst   LZ4_FRAME -> .lz4   BROTLI -> .br   BZ2 -> .bz2
+// SNAPPY and LZ4 (raw blocks) record neither the frame nor the uncompressed
+// length, and Arrow has no LZO codec; the server refuses to start with any of
+// the three. Changing the codec later is safe: existing objects keep the
+// codec in their name and are still found and read.
 enum Compression {
-  COMPRESSION_AUTO = 0;
+  COMPRESSION_AUTO = 0;          // Same as UNCOMPRESSED
   COMPRESSION_UNCOMPRESSED = 1;
-  COMPRESSION_SNAPPY = 2;
+  COMPRESSION_SNAPPY = 2;        // Refused, see above
   COMPRESSION_GZIP = 3;
   COMPRESSION_BROTLI = 4;
   COMPRESSION_ZSTD = 5;
-  COMPRESSION_LZ4 = 6;
+  COMPRESSION_LZ4 = 6;           // Refused, see above; use LZ4_FRAME
   COMPRESSION_LZ4_FRAME = 7;
-  COMPRESSION_LZO = 8;
+  COMPRESSION_LZO = 8;           // Refused, see above
   COMPRESSION_BZ2 = 9;
 }
 
@@ -39,8 +53,12 @@ message ObjectStorageConfig {
   // Filesystem selection
   FileSystem filesystem = 4;
 
-  // Compression selection
+  // Codec for objects the server writes; see Compression above.
   Compression compression = 5;
+
+  // Codec level, for codecs that take one (gzip 1-9, zstd 1-22, brotli 0-11,
+  // bz2 1-9, lz4 frame 1-12). Unset: the codec's default level.
+  optional int32 compression_level = 7;
 
   // Filesystem-specific options (for S3, GCS, Azure, HDFS).
   FileSystemOptions filesystem_options = 6;

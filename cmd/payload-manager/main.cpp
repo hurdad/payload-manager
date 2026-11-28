@@ -106,7 +106,8 @@ int main(int argc, char** argv) {
     auto bind_addresses     = payload::runtime::ResolveBindAddresses(config.server());
     auto credentials        = payload::runtime::BuildServerCredentials(config.server());
     auto socket_permissions = payload::runtime::ResolveSocketPermissions(config.server());
-    (void)payload::storage::StorageFactory::DataPermissions(config.storage()); // a bad storage.data_mode fails here, before Build
+    (void)payload::storage::StorageFactory::DataPermissions(config.storage());     // a bad storage.data_mode fails here, before Build
+    payload::storage::StorageFactory::ValidateObjectCompression(config.storage()); // and an unusable object codec
 
     // ------------------------------------------------------------
     // Build application (dependency graph)

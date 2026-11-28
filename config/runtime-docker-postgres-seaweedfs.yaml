@@ -18,7 +18,8 @@ storage:
   object:
     root_path: "s3://payloads"
     filesystem: FILE_SYSTEM_S3
-    compression: COMPRESSION_UNCOMPRESSED
+    # Objects the server writes are stored as <uuid>.bin.zst; clients decompress.
+    compression: COMPRESSION_ZSTD
     filesystem_options:
       s3:
         endpoint_override: "seaweedfs:8333"

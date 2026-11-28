@@ -107,10 +107,12 @@ message Compression {
 }
 
 enum CompressionType {
-  COMPRESSION_NONE = 0;
-  COMPRESSION_ZSTD = 1;
-  COMPRESSION_LZ4  = 2;
-  COMPRESSION_GZIP = 3;
+  COMPRESSION_NONE   = 0;
+  COMPRESSION_ZSTD   = 1;
+  COMPRESSION_LZ4    = 2; // LZ4 frame format (.lz4)
+  COMPRESSION_GZIP   = 3;
+  COMPRESSION_BROTLI = 4;
+  COMPRESSION_BZ2    = 5;
 }
 
 

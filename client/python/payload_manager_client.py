@@ -679,12 +679,41 @@ def _ReadObjectBuffer(descriptor: placement_pb2.PayloadDescriptor) -> pa.Buffer:
 
     Requires pyarrow to be built with the relevant filesystem support
     (e.g. ``pyarrow[s3]`` for S3/MinIO, ``pyarrow[gcs]`` for GCS).
+
+    When the server's ``storage.object.compression`` is set, the object is
+    stored in that codec's standard file format and the URI's extension names
+    it (``<uuid>.bin.zst``); it is decompressed here, so callers always get the
+    payload's own bytes.
     """
     path = descriptor.disk.path
     fs, path_in_fs = _fs_from_uri(path)
+    codec = _codec_from_object_uri(path)
+    if codec is not None:
+        # The stream decompresses; the codec is named explicitly so it is
+        # the server's naming (above) that decides, not pyarrow's "detect".
+        with fs.open_input_stream(path_in_fs, compression=codec) as stream:
+            return pa.py_buffer(stream.read())
     length = descriptor.disk.length_bytes if descriptor.disk.length_bytes > 0 else None
     with fs.open_input_file(path_in_fs) as f:
         return f.read_buffer(length)
+
+
+# Object extension -> pyarrow codec name. Mirrors the server's naming
+# (pb.arrow.storage.Compression): only codecs with a standard file format.
+_OBJECT_CODECS = (
+    (".zst", "zstd"),
+    (".lz4", "lz4"),  # the LZ4 frame format
+    (".gz", "gzip"),
+    (".br", "brotli"),
+    (".bz2", "bz2"),
+)
+
+
+def _codec_from_object_uri(uri: str) -> Optional[str]:
+    for suffix, codec in _OBJECT_CODECS:
+        if len(uri) > len(suffix) and uri.endswith(suffix):
+            return codec
+    return None
 
 
 def _deadline(seconds: Optional[float]) -> Optional[float]:

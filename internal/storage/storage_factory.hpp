@@ -27,6 +27,11 @@ class StorageFactory {
 
   // storage.data_mode / data_group, parsed; throws on a bad mode or group.
   static payload::util::FilePermissions DataPermissions(const payload::runtime::config::StorageConfig& cfg);
+
+  // storage.object.compression / compression_level, checked: throws for a
+  // codec objects cannot be stored with (SNAPPY, raw LZ4, LZO) or a level the
+  // codec refuses. Side-effect free, so main can call it before Build.
+  static void ValidateObjectCompression(const payload::runtime::config::StorageConfig& cfg);
 };
 
 } // namespace payload::storage

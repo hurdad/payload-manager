@@ -149,14 +149,6 @@ option(PAYLOAD_MANAGER_ENABLE_ARROW_CUDA
        "Enable Arrow CUDA integration (requires libarrow-cuda-dev and a GPU build)"
        OFF)
 
-# These describe what the *installed* Arrow was built with, not what to build.
-# internal/CMakeLists.txt turns them into compile definitions so arrow_utils.cpp
-# only compiles in filesystem backends that actually exist.  S3 is assumed
-# present (every packaged Arrow enables it); the rest are opt-in.
-option(PAYLOAD_MANAGER_ARROW_GCS   "Installed Arrow has GCS filesystem support"   OFF)
-option(PAYLOAD_MANAGER_ARROW_AZURE "Installed Arrow has Azure filesystem support" OFF)
-option(PAYLOAD_MANAGER_ARROW_HDFS  "Installed Arrow has HDFS filesystem support"  OFF)
-
 # NB: ArrowConfigVersion.cmake declares SameMajorVersion compatibility, so
 # find_package(Arrow 23.0) *rejects* Arrow 25.x rather than treating 23.0 as a
 # floor.  Request any version and enforce the real minimum ourselves.
@@ -183,6 +175,25 @@ if(PAYLOAD_MANAGER_BUILD_SERVICE OR PAYLOAD_MANAGER_BUILD_CLIENT)
       "  https://arrow.apache.org/install/")
   endif()
 endif()
+
+# The optional filesystem backends follow what the installed Arrow was built
+# with, which ArrowOptions.cmake records as ARROW_GCS / ARROW_AZURE /
+# ARROW_HDFS. These used to default to OFF whatever Arrow had, so GCS, Azure
+# and HDFS answered "not compiled in" even on an Arrow with all three, and the
+# HDFS code bit-rotted against an Arrow API change without anything noticing.
+# internal/CMakeLists.txt turns them into compile definitions. Set one OFF to
+# leave a backend out; ON for a backend Arrow lacks is refused here.
+foreach(_fs IN ITEMS GCS AZURE HDFS)
+  set(_have FALSE)
+  if(ARROW_${_fs})
+    set(_have TRUE)
+  endif()
+  option(PAYLOAD_MANAGER_ARROW_${_fs} "Build the ${_fs} object-tier backend (default: whether Arrow has it)" ${_have})
+  if(PAYLOAD_MANAGER_ARROW_${_fs} AND NOT _have)
+    message(FATAL_ERROR "PAYLOAD_MANAGER_ARROW_${_fs}=ON, but the installed Arrow ${Arrow_VERSION} was built without ARROW_${_fs}")
+  endif()
+endforeach()
+message(STATUS "Arrow filesystems: S3=ON GCS=${PAYLOAD_MANAGER_ARROW_GCS} AZURE=${PAYLOAD_MANAGER_ARROW_AZURE} HDFS=${PAYLOAD_MANAGER_ARROW_HDFS}")
 
 # ArrowConfig.cmake may export Arrow::arrow_static as an alias of
 # Arrow::arrow_shared.  CMake >= 3.28 forbids an ALIAS of an ALIAS, so point

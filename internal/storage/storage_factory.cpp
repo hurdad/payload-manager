@@ -19,6 +19,23 @@ payload::util::FilePermissions StorageFactory::DataPermissions(const payload::ru
   return p;
 }
 
+namespace {
+ObjectArrowStore::Options ObjectOptions(const payload::runtime::config::StorageConfig& cfg) {
+  ObjectArrowStore::Options o;
+  o.codec = payload::storage::common::Unwrap(payload::storage::common::ObjectCompression(cfg.object().compression()));
+  if (cfg.object().has_compression_level()) o.level = cfg.object().compression_level();
+  o.uri_root = cfg.object().root_path(); // as configured, scheme and authority intact
+  return o;
+}
+} // namespace
+
+void StorageFactory::ValidateObjectCompression(const payload::runtime::config::StorageConfig& cfg) {
+  const auto o = ObjectOptions(cfg);
+  if (o.codec == arrow::Compression::UNCOMPRESSED) return;
+  auto codec = o.level ? arrow::util::Codec::Create(o.codec, *o.level) : arrow::util::Codec::Create(o.codec);
+  if (!codec.ok()) throw std::runtime_error("storage.object.compression_level: " + codec.status().ToString());
+}
+
 StorageFactory::TierMap StorageFactory::Build(const payload::runtime::config::StorageConfig& cfg) {
   StorageFactory::TierMap stores;
   const auto              perms = DataPermissions(cfg);
@@ -45,7 +62,8 @@ StorageFactory::TierMap StorageFactory::Build(const payload::runtime::config::St
     const bool is_s3 = cfg.object().filesystem() == pb::arrow::storage::FILE_SYSTEM_S3 || cfg.object().filesystem_options().has_s3();
     auto [object_fs, object_root] =
         payload::storage::common::Unwrap(payload::storage::common::ResolveFileSystem(cfg.object().root_path(), cfg.object()));
-    stores.emplace(payload::manager::v1::TIER_OBJECT, std::make_shared<ObjectArrowStore>(std::move(object_fs), std::move(object_root), is_s3));
+    stores.emplace(payload::manager::v1::TIER_OBJECT,
+                   std::make_shared<ObjectArrowStore>(std::move(object_fs), std::move(object_root), is_s3, ObjectOptions(cfg)));
   }
 
 #if PAYLOAD_MANAGER_ARROW_CUDA

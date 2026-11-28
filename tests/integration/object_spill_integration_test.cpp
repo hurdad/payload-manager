@@ -22,7 +22,13 @@
     3. Spill (BLOCKING policy) — payload moves from RAM to TIER_OBJECT
     4. Verify SpillResponse.result.ok and descriptor.tier == TIER_OBJECT
     5. Verify ListPayloads(TIER_OBJECT) contains the payload
-    6. Via Arrow S3: confirm <uuid>.bin exists with the correct byte size
+    6. Via Arrow S3: confirm <uuid>.bin exists with the correct byte size, or,
+       with OBJECT_EXTENSION set (".zst" when the server's
+       storage.object.compression is ZSTD), that <uuid>.bin<ext> does and is
+       smaller than the payload
+    6b. Read the payload while it is on TIER_OBJECT, through the client: the
+       descriptor names the object's URI, and the client fetches (and
+       decompresses) it
     7. Via Arrow S3: download <uuid>.meta.json and parse as PayloadArchiveMetadata
          - uuid field matches payload_id
          - archived_at is populated
@@ -271,10 +277,20 @@ void TestSpillToObject(const std::string& endpoint, const std::string& s3_endpoi
   const std::string bin_path  = BinPath(bucket, id);
   const std::string meta_path = SidecarPath(bucket, id);
 
-  // .bin must exist with the correct size.
-  auto bin_info = DieOnErr(s3fs->GetFileInfo(bin_path), ("GetFileInfo bin: " + bin_path).c_str());
+  // The object must exist: uncompressed at the payload's size, compressed
+  // smaller (the fill is one repeated byte).
+  const char*       ext_env  = std::getenv("OBJECT_EXTENSION");
+  const std::string ext      = ext_env ? ext_env : "";
+  const std::string obj_path = bin_path + ext;
+  auto              bin_info = DieOnErr(s3fs->GetFileInfo(obj_path), ("GetFileInfo object: " + obj_path).c_str());
   ASSERT_TRUE(bin_info.type() == arrow::fs::FileType::File);
-  ASSERT_EQ(static_cast<uint64_t>(bin_info.size()), kSize);
+  if (ext.empty()) {
+    ASSERT_EQ(static_cast<uint64_t>(bin_info.size()), kSize);
+  } else {
+    ASSERT_TRUE(static_cast<uint64_t>(bin_info.size()) < kSize);
+    auto plain = DieOnErr(s3fs->GetFileInfo(bin_path), "GetFileInfo plain");
+    ASSERT_TRUE(plain.type() == arrow::fs::FileType::NotFound);
+  }
 
   // .meta.json must exist and parse as PayloadArchiveMetadata.
   auto meta_info = DieOnErr(s3fs->GetFileInfo(meta_path), ("GetFileInfo meta: " + meta_path).c_str());
@@ -294,6 +310,22 @@ void TestSpillToObject(const std::string& endpoint, const std::string& s3_endpoi
   ASSERT_EQ(meta.metadata_version(), 1u);
   ASSERT_TRUE(meta.has_payload_descriptor());
   ASSERT_EQ(static_cast<int>(meta.payload_descriptor().tier()), static_cast<int>(TIER_OBJECT));
+  ASSERT_EQ(meta.compression().type() == payload::manager::catalog::v1::COMPRESSION_NONE, ext.empty());
+
+  // --- 6b. Read it where it is, through the client ---
+  {
+    PayloadClient object_client(channel, s3fs); // SeaweedFS's endpoint is not in the URI
+    auto          ord = object_client.AcquireReadableBuffer(id, TIER_OBJECT);
+    ASSERT_OK(ord.status());
+    auto orp = ord.ValueOrDie();
+    ASSERT_EQ(static_cast<int>(orp.descriptor.tier()), static_cast<int>(TIER_OBJECT));
+    ASSERT_EQ(orp.descriptor.disk().path(), "s3://" + obj_path);
+    ASSERT_EQ(orp.descriptor.disk().length_bytes(), kSize);
+    ASSERT_EQ(static_cast<uint64_t>(orp.buffer->size()), kSize);
+    for (uint64_t i = 0; i < kSize; ++i) ASSERT_EQ(orp.buffer->data()[i], kFill);
+    ASSERT_OK(object_client.Release(orp.lease_id));
+    std::cout << "    read on TIER_OBJECT via " << orp.descriptor.disk().path() << "  ✓\n";
+  }
 
   std::cout << "    .bin  size=" << bin_info.size() << " bytes  ✓\n";
   std::cout << "    .meta.json parsed, uuid matches, archived_at=" << meta.archived_at().seconds() << "  ✓\n";

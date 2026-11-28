@@ -299,19 +299,14 @@ target_compile_definitions(payload_manager_internal
         ARROW_NO_DEPRECATED_API
 )
 
-# Propagate Arrow optional filesystem feature flags as compile definitions so
-# that arrow_utils.cpp guards compile in only what was actually built.
-# Default is OFF for all three; set the PAYLOAD_MANAGER_ARROW_GCS / _AZURE /
-# _HDFS options in the root CMakeLists to match the installed Arrow package.
-if(PAYLOAD_MANAGER_ARROW_GCS)
-    target_compile_definitions(payload_manager_internal PRIVATE PAYLOAD_MANAGER_ARROW_GCS=1)
-endif()
-if(PAYLOAD_MANAGER_ARROW_AZURE)
-    target_compile_definitions(payload_manager_internal PRIVATE PAYLOAD_MANAGER_ARROW_AZURE=1)
-endif()
-if(PAYLOAD_MANAGER_ARROW_HDFS)
-    target_compile_definitions(payload_manager_internal PRIVATE PAYLOAD_MANAGER_ARROW_HDFS=1)
-endif()
+# Which optional Arrow filesystems to compile in (root CMakeLists: defaults to
+# what the installed Arrow has). PUBLIC because arrow_utils.hpp declares the
+# matching ToArrow*Options only when they are on, and the tests use them.
+foreach(_fs IN ITEMS GCS AZURE HDFS)
+    if(PAYLOAD_MANAGER_ARROW_${_fs})
+        target_compile_definitions(payload_manager_internal PUBLIC PAYLOAD_MANAGER_ARROW_${_fs}=1)
+    endif()
+endforeach()
 
 if (CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_options(payload_manager_internal PRIVATE -O0 -g3)

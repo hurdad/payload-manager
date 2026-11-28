@@ -136,10 +136,12 @@ func (HashAlgorithm) EnumDescriptor() ([]byte, []int) {
 type CompressionType int32
 
 const (
-	CompressionType_COMPRESSION_NONE CompressionType = 0
-	CompressionType_COMPRESSION_ZSTD CompressionType = 1
-	CompressionType_COMPRESSION_LZ4  CompressionType = 2
-	CompressionType_COMPRESSION_GZIP CompressionType = 3
+	CompressionType_COMPRESSION_NONE   CompressionType = 0
+	CompressionType_COMPRESSION_ZSTD   CompressionType = 1
+	CompressionType_COMPRESSION_LZ4    CompressionType = 2 // LZ4 frame format (.lz4)
+	CompressionType_COMPRESSION_GZIP   CompressionType = 3
+	CompressionType_COMPRESSION_BROTLI CompressionType = 4
+	CompressionType_COMPRESSION_BZ2    CompressionType = 5
 )
 
 // Enum value maps for CompressionType.
@@ -149,12 +151,16 @@ var (
 		1: "COMPRESSION_ZSTD",
 		2: "COMPRESSION_LZ4",
 		3: "COMPRESSION_GZIP",
+		4: "COMPRESSION_BROTLI",
+		5: "COMPRESSION_BZ2",
 	}
 	CompressionType_value = map[string]int32{
-		"COMPRESSION_NONE": 0,
-		"COMPRESSION_ZSTD": 1,
-		"COMPRESSION_LZ4":  2,
-		"COMPRESSION_GZIP": 3,
+		"COMPRESSION_NONE":   0,
+		"COMPRESSION_ZSTD":   1,
+		"COMPRESSION_LZ4":    2,
+		"COMPRESSION_GZIP":   3,
+		"COMPRESSION_BROTLI": 4,
+		"COMPRESSION_BZ2":    5,
 	}
 )
 
@@ -722,12 +728,14 @@ const file_payload_manager_catalog_v1_archive_metadata_proto_rawDesc = "" +
 	"\fHASH_UNKNOWN\x10\x00\x12\x10\n" +
 	"\fHASH_XXH3_64\x10\x01\x12\x11\n" +
 	"\rHASH_XXH3_128\x10\x02\x12\x0f\n" +
-	"\vHASH_SHA256\x10\x03*h\n" +
+	"\vHASH_SHA256\x10\x03*\x95\x01\n" +
 	"\x0fCompressionType\x12\x14\n" +
 	"\x10COMPRESSION_NONE\x10\x00\x12\x14\n" +
 	"\x10COMPRESSION_ZSTD\x10\x01\x12\x13\n" +
 	"\x0fCOMPRESSION_LZ4\x10\x02\x12\x14\n" +
-	"\x10COMPRESSION_GZIP\x10\x03B\xa1\x02\n" +
+	"\x10COMPRESSION_GZIP\x10\x03\x12\x16\n" +
+	"\x12COMPRESSION_BROTLI\x10\x04\x12\x13\n" +
+	"\x0fCOMPRESSION_BZ2\x10\x05B\xa1\x02\n" +
 	"\x1ecom.payload.manager.catalog.v1B\x14ArchiveMetadataProtoP\x01Z^github.com/payload-manager/payload-manager/gateway/gen/go/payload/manager/catalog/v1;catalogv1\xa2\x02\x03PMC\xaa\x02\x1aPayload.Manager.Catalog.V1\xca\x02\x1aPayload\\Manager\\Catalog\\V1\xe2\x02&Payload\\Manager\\Catalog\\V1\\GPBMetadata\xea\x02\x1dPayload::Manager::Catalog::V1b\x06proto3"
 
 var (
