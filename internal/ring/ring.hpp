@@ -39,6 +39,7 @@
 #include <string>
 #include <vector>
 
+#include "internal/util/file_mode.hpp"
 #include "payload/manager/core/v1/ring_slot.pb.h"
 
 namespace payload::ring {
@@ -107,6 +108,8 @@ class Ring {
     // safety nets sized well above the honest worst case.
     std::chrono::milliseconds slot_write_timeout{std::chrono::seconds(30)};
     std::chrono::milliseconds lease_ttl{std::chrono::seconds(60)};
+    // storage.data_mode / data_group; empty keeps the historic 0666.
+    payload::util::FilePermissions data_permissions;
   };
 
   explicit Ring(Config cfg);

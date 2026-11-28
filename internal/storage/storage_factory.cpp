@@ -12,15 +12,24 @@
 
 namespace payload::storage {
 
+payload::util::FilePermissions StorageFactory::DataPermissions(const payload::runtime::config::StorageConfig& cfg) {
+  payload::util::FilePermissions p;
+  p.mode = payload::util::ParseOctalMode(cfg.data_mode(), "storage.data_mode");
+  p.gid  = payload::util::ResolveGroup(cfg.data_group(), "storage.data_group");
+  return p;
+}
+
 StorageFactory::TierMap StorageFactory::Build(const payload::runtime::config::StorageConfig& cfg) {
   StorageFactory::TierMap stores;
+  const auto              perms = DataPermissions(cfg);
 
   const std::string shm_prefix = cfg.ram().shm_prefix().empty() ? "pm" : cfg.ram().shm_prefix();
-  stores.emplace(payload::manager::v1::TIER_RAM, std::make_shared<RamArrowStore>(shm_prefix));
+  stores.emplace(payload::manager::v1::TIER_RAM, std::make_shared<RamArrowStore>(shm_prefix, perms));
 
   std::filesystem::path disk_root =
       cfg.disk_hot().root_path().empty() ? std::filesystem::path{"/tmp/payload-manager"} : std::filesystem::path{cfg.disk_hot().root_path()};
-  stores.emplace(payload::manager::v1::TIER_DISK_HOT, std::make_shared<DiskArrowStore>(std::move(disk_root), payload::manager::v1::TIER_DISK_HOT));
+  stores.emplace(payload::manager::v1::TIER_DISK_HOT,
+                 std::make_shared<DiskArrowStore>(std::move(disk_root), payload::manager::v1::TIER_DISK_HOT, perms));
 
   // The cold level is opt-in. An empty root_path means no TIER_DISK_COLD entry
   // in the map at all, which is what keeps the demotion chain at DISK → OBJECT
@@ -29,7 +38,7 @@ StorageFactory::TierMap StorageFactory::Build(const payload::runtime::config::St
   // worse than no cold tier.
   if (!cfg.disk_cold().root_path().empty()) {
     stores.emplace(payload::manager::v1::TIER_DISK_COLD,
-                   std::make_shared<DiskArrowStore>(std::filesystem::path{cfg.disk_cold().root_path()}, payload::manager::v1::TIER_DISK_COLD));
+                   std::make_shared<DiskArrowStore>(std::filesystem::path{cfg.disk_cold().root_path()}, payload::manager::v1::TIER_DISK_COLD, perms));
   }
 
   if (!cfg.object().root_path().empty()) {

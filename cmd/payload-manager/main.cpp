@@ -14,6 +14,7 @@
 #include "internal/observability/spans.hpp"
 #include "internal/runtime/credentials.hpp"
 #include "internal/runtime/server.hpp"
+#include "internal/storage/storage_factory.hpp"
 
 using payload::factory::Build;
 using payload::runtime::Server;
@@ -106,6 +107,7 @@ int main(int argc, char** argv) {
     auto bind_addresses     = payload::runtime::ResolveBindAddresses(config.server());
     auto credentials        = payload::runtime::BuildServerCredentials(config.server());
     auto socket_permissions = payload::runtime::ResolveSocketPermissions(config.server());
+    (void)payload::storage::StorageFactory::DataPermissions(config.storage()); // a bad storage.data_mode fails here, before Build
 
     // ------------------------------------------------------------
     // Build application (dependency graph)

@@ -8,7 +8,8 @@
 namespace payload::ring {
 
 /*static*/
-std::unique_ptr<RingTierManager> RingTierManager::Build(const payload::runtime::config::RingTierConfig& cfg, const std::string& default_shm_prefix) {
+std::unique_ptr<RingTierManager> RingTierManager::Build(const payload::runtime::config::RingTierConfig& cfg, const std::string& default_shm_prefix,
+                                                        const payload::util::FilePermissions& data_permissions) {
   std::unique_ptr<RingTierManager> mgr(new RingTierManager());
   for (const auto& def : cfg.rings()) {
     if (def.ring_id().empty()) {
@@ -23,6 +24,7 @@ std::unique_ptr<RingTierManager> RingTierManager::Build(const payload::runtime::
         .slot_size_bytes = def.slot_size_bytes(),
         .shm_prefix      = !def.shm_prefix().empty() ? def.shm_prefix() : default_shm_prefix,
     };
+    rc.data_permissions = data_permissions;
     if (def.exhaustion_policy() != payload::manager::core::v1::RING_EXHAUSTION_POLICY_UNSPECIFIED) {
       rc.exhaustion_policy = def.exhaustion_policy();
     }

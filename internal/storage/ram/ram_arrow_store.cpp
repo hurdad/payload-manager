@@ -78,7 +78,8 @@ std::string RamArrowStore::ShmName(const PayloadID& id, const std::string& prefi
 }
 
 /*static*/
-std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, size_t size_bytes, bool writable) {
+std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, size_t size_bytes, bool writable,
+                                                      const payload::util::FilePermissions& perms) {
   int fd = -1;
 
   if (writable) {
@@ -86,12 +87,21 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, s
     if (fd < 0) {
       throw std::runtime_error("shm_open(create) failed for " + name + ": " + strerror(errno));
     }
-    // fchmod overrides the process umask so cross-user access works.
-    // Non-fatal if it fails (e.g. NFS-mounted tmpfs); access may be
-    // restricted to the creating process only on those filesystems.
-    if (fchmod(fd, 0666) != 0) {
-      // Best-effort; segment remains usable by the owning process.
-      (void)errno; // suppress unused-result warning on strict compilers
+    if (!perms.empty()) {
+      // Configured (storage.data_mode / data_group): it has to take effect,
+      // since it is the access control on the payload's bytes.
+      try {
+        payload::util::ApplyPermissions(fd, perms, "shm segment " + name);
+      } catch (...) {
+        close(fd);
+        shm_unlink(name.c_str());
+        throw;
+      }
+    } else if (fchmod(fd, 0666) != 0) {
+      // Historic default: fchmod overrides the process umask so cross-user
+      // access works. Best-effort (an NFS-mounted tmpfs may not honour it);
+      // the segment remains usable by the owning process.
+      (void)errno;
     }
     if (ftruncate(fd, static_cast<off_t>(size_bytes)) != 0) {
       const int saved = errno;
@@ -137,7 +147,7 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, s
 */
 std::shared_ptr<arrow::Buffer> RamArrowStore::Allocate(const PayloadID& id, uint64_t size_bytes) {
   const auto name = ShmName(id);
-  auto       buf  = OpenShm(name, size_bytes, /*writable=*/true);
+  auto       buf  = OpenShm(name, size_bytes, /*writable=*/true, data_permissions_);
 
   std::unique_lock lock(mutex_);
   buffers_[Key(id)] = buf;
@@ -172,7 +182,7 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::Read(const PayloadID& id) {
 void RamArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::Buffer>& buffer, bool /*fsync*/) {
   const auto name       = ShmName(id);
   const auto size_bytes = static_cast<size_t>(buffer->size());
-  auto       buf        = OpenShm(name, size_bytes, /*writable=*/true);
+  auto       buf        = OpenShm(name, size_bytes, /*writable=*/true, data_permissions_);
 
   std::memcpy(reinterpret_cast<uint8_t*>(buf->mutable_data()), buffer->data(), size_bytes);
 

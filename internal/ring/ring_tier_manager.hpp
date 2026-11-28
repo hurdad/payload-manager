@@ -20,7 +20,8 @@ class RingTierManager {
   // Each RingDefinition becomes a Ring. The `default_shm_prefix` is
   // RamTierConfig.shm_prefix (or "pm" if empty) — RingDefinitions
   // that don't set their own shm_prefix inherit this.
-  static std::unique_ptr<RingTierManager> Build(const payload::runtime::config::RingTierConfig& cfg, const std::string& default_shm_prefix);
+  static std::unique_ptr<RingTierManager> Build(const payload::runtime::config::RingTierConfig& cfg, const std::string& default_shm_prefix,
+                                                const payload::util::FilePermissions& data_permissions = {});
 
   // Returns nullptr if ring_id is not configured. Caller surfaces
   // NOT_FOUND.

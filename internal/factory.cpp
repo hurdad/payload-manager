@@ -391,9 +391,10 @@ Application Build(const payload::runtime::config::RuntimeConfig& config) {
   // per-ring slot accounting and needs the manager in ctx.
   // ------------------------------------------------------------------
   const std::string ring_default_prefix = !config.storage().ram().shm_prefix().empty() ? config.storage().ram().shm_prefix() : "pm";
-  auto              ring_manager        = ring::RingTierManager::Build(config.storage().ring(), ring_default_prefix);
-  auto              ring_lease_table    = std::make_shared<ring::RingLeaseTable>();
-  auto              ring_service        = std::make_shared<service::RingService>(ring_manager.get(), ring_lease_table.get());
+  auto              ring_manager =
+      ring::RingTierManager::Build(config.storage().ring(), ring_default_prefix, storage::StorageFactory::DataPermissions(config.storage()));
+  auto ring_lease_table = std::make_shared<ring::RingLeaseTable>();
+  auto ring_service     = std::make_shared<service::RingService>(ring_manager.get(), ring_lease_table.get());
 
   service::ServiceContext ctx;
   ctx.ring_mgr              = ring_manager.get();

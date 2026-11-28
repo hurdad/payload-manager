@@ -67,6 +67,7 @@ set(INTERNAL_SRC
         storage/common/arrow_utils.cpp
         util/time.cpp
         util/uuid.cpp
+        util/file_mode.cpp
 
         # observability
         observability/logging.cpp

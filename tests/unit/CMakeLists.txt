@@ -16,6 +16,7 @@ endfunction()
 
 payload_manager_add_unit_test(payload_manager_unit_placement_engine placement_engine_test.cpp "placement;core")
 payload_manager_add_unit_test(payload_manager_unit_lease_table lease_table_test.cpp "lease")
+payload_manager_add_unit_test(payload_manager_unit_data_permissions data_permissions_test.cpp "storage;security")
 payload_manager_add_unit_test(payload_manager_unit_config_loader config_loader_test.cpp "config")
 payload_manager_add_unit_test(payload_manager_unit_server_credentials server_credentials_test.cpp "config;server;tls")
 payload_manager_add_unit_test(payload_manager_unit_jwt_verifier jwt_verifier_test.cpp "auth;tls")

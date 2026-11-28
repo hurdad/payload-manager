@@ -32,7 +32,7 @@ struct ShmRegion {
   void*  ptr   = nullptr;
   size_t bytes = 0;
 };
-ShmRegion OpenWritableShm(const std::string& name, size_t bytes) {
+ShmRegion OpenWritableShm(const std::string& name, size_t bytes, const payload::util::FilePermissions& perms) {
   // Cleanly recreate. A stale segment from a prior crashed PM would
   // already have an ftruncated size; reusing it without unlink risks
   // mismatched sizes if the operator changed slot_size_bytes between
@@ -43,7 +43,15 @@ ShmRegion OpenWritableShm(const std::string& name, size_t bytes) {
   if (fd < 0) {
     throw std::runtime_error("ring shm_open(create) failed for " + name + ": " + std::strerror(errno));
   }
-  if (fchmod(fd, 0666) != 0) {
+  if (!perms.empty()) {
+    try {
+      payload::util::ApplyPermissions(fd, perms, "ring shm segment " + name);
+    } catch (...) {
+      close(fd);
+      shm_unlink(name.c_str());
+      throw;
+    }
+  } else if (fchmod(fd, 0666) != 0) {
     // Best-effort; tmpfs may not honor fchmod (NFS-mounted tmpfs etc).
     (void)errno;
   }
@@ -84,7 +92,7 @@ Ring::Ring(Config cfg) : cfg_(std::move(cfg)) {
     slots_[i].status         = SlotStatus::kAvailable;
 
     try {
-      auto region       = OpenWritableShm(slots_[i].shm_name, cfg_.slot_size_bytes);
+      auto region       = OpenWritableShm(slots_[i].shm_name, cfg_.slot_size_bytes, cfg_.data_permissions);
       slots_[i].fd      = region.fd;
       slots_[i].host_va = region.ptr;
     } catch (...) {

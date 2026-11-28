@@ -296,6 +296,19 @@ message StorageConfig {
   // grows later (per-device lists, for instance) applies to both levels
   // without a second migration.
   DiskTierConfig disk_cold = 6;
+
+  // One mode and group for every data file and segment the tiers create:
+  // RAM and ring shm segments, disk payload files and their sidecars, on both
+  // disk levels. Clients map these directly, so this is who may read and
+  // write payload bytes. An octal string ("0660"), and a group name or gid
+  // the process belongs to.
+  //
+  // Unset keeps the historic per-tier modes: shm segments 0666 (any local
+  // user), disk files 0600 when allocated there and 0666-minus-umask when
+  // spilled there. That mismatch is the reason to set this: a client that can
+  // map a RAM payload should still be able to open it once it spills.
+  string data_mode = 7;
+  string data_group = 8;
 }
 
 // ------------------------------------------------------------------

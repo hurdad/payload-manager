@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "config/config.pb.h"
+#include "internal/util/file_mode.hpp"
 
 namespace payload::runtime {
 
@@ -47,10 +48,7 @@ bool AuthEnabled(const payload::runtime::config::ServerConfig& config);
 std::vector<std::string> ResolveBindAddresses(const payload::runtime::config::ServerConfig& config);
 
 /// server.socket_mode and server.socket_group, parsed.
-struct SocketPermissions {
-  std::optional<mode_t> mode;
-  std::optional<gid_t>  gid;
-};
+using SocketPermissions = payload::util::FilePermissions;
 
 /// Parses socket_mode and socket_group, throwing std::runtime_error on a mode
 /// that is not octal within 0777 or a group that does not exist. Called before

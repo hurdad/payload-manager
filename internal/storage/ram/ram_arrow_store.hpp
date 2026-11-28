@@ -11,6 +11,7 @@
 #include <unordered_set>
 
 #include "internal/storage/storage_backend.hpp"
+#include "internal/util/file_mode.hpp"
 #include "payload/manager/v1.hpp"
 
 namespace payload::storage {
@@ -30,7 +31,8 @@ namespace payload::storage {
 
 class RamArrowStore final : public StorageBackend {
  public:
-  explicit RamArrowStore(std::string shm_prefix = "pm") : shm_prefix_(std::move(shm_prefix)) {
+  explicit RamArrowStore(std::string shm_prefix = "pm", payload::util::FilePermissions data_permissions = {})
+      : shm_prefix_(std::move(shm_prefix)), data_permissions_(data_permissions) {
   }
   ~RamArrowStore() override = default;
 
@@ -108,9 +110,12 @@ class RamArrowStore final : public StorageBackend {
 
   // Open (or create) a shm segment, mmap it, and return an Arrow buffer.
   // writable=true → O_CREAT|O_RDWR + ftruncate; false → O_RDONLY.
-  static std::shared_ptr<arrow::Buffer> OpenShm(const std::string& name, size_t size_bytes, bool writable);
+  // A segment created here gets `perms` when it has any, else 0666 as before.
+  static std::shared_ptr<arrow::Buffer> OpenShm(const std::string& name, size_t size_bytes, bool writable,
+                                                const payload::util::FilePermissions& perms = {});
 
-  std::string shm_prefix_;
+  std::string                    shm_prefix_;
+  payload::util::FilePermissions data_permissions_;
 
   mutable std::shared_mutex                                mutex_;
   std::unordered_map<UUID, std::shared_ptr<arrow::Buffer>> buffers_;

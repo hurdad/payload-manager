@@ -110,10 +110,10 @@ Note the URI form: `unix:///absolute/path` with three slashes, or
 `unix:relative/path`. `unix://host/path` is an authority form the scheme
 rejects.
 
-### Shared memory is readable and writable by any local user
+### Shared memory is readable and writable by any local user, by default
 
-The RAM tier and the ring tier create POSIX shared-memory segments with mode
-`0666` (`internal/storage/ram/ram_arrow_store.cpp`,
+By default the RAM tier and the ring tier create POSIX shared-memory segments
+with mode `0666` (`internal/storage/ram/ram_arrow_store.cpp`,
 `internal/ring/ring.cpp`). This is what makes the zero-copy data plane work —
 producers and consumers map the segments directly, and payload bytes never pass
 through the service — but it means:
@@ -128,6 +128,22 @@ Treat `/dev/shm` as being inside the trust boundary. Do not co-locate untrusted
 workloads with `payload-manager` on the same host or in containers sharing its
 IPC namespace, and size the deployment so that the set of local users is the set
 of users allowed to see the data.
+
+To narrow it, give every data file one mode and group:
+
+```yaml
+storage:
+  data_mode: "0660"
+  data_group: "payload"   # name or gid; the process must belong to it
+```
+
+That applies to RAM and ring segments, disk payload files (allocated or
+spilled) and their sidecars, on both disk levels, so a client keeps access to a
+payload when it moves between tiers. Without it the modes differ by path:
+segments are `0666`, disk files allocated directly are `0600`, and spilled
+files get `0666` minus the umask. Clients and the gateway then have to run in
+that group. A mode that does not take effect (an unknown group, a group the
+process is not in) fails the allocation rather than leaving bytes readable.
 
 ### Credentials live in the runtime config
 

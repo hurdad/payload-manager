@@ -36,7 +36,8 @@ std::string Key(const PayloadID& id) {
 
 } // namespace
 
-DiskArrowStore::DiskArrowStore(std::filesystem::path root, Tier tier) : root_(std::move(root)), tier_(tier) {
+DiskArrowStore::DiskArrowStore(std::filesystem::path root, Tier tier, payload::util::FilePermissions data_permissions)
+    : root_(std::move(root)), tier_(tier), data_permissions_(data_permissions) {
   std::filesystem::create_directories(root_);
 }
 
@@ -51,6 +52,13 @@ std::shared_ptr<arrow::Buffer> DiskArrowStore::Allocate(const PayloadID& id, uin
   int fd = open(path.c_str(), O_RDWR | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
   if (fd < 0) {
     throw std::runtime_error("disk allocate: open failed for " + path.string() + ": " + std::strerror(errno));
+  }
+  try {
+    payload::util::ApplyPermissions(fd, data_permissions_, "payload file " + path.string());
+  } catch (...) {
+    close(fd);
+    std::filesystem::remove(path);
+    throw;
   }
 
   if (size_bytes > 0 && ftruncate(fd, static_cast<off_t>(size_bytes)) != 0) {
@@ -96,6 +104,9 @@ void DiskArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::Buf
   }
 
   try {
+    // On the tmp file, so the payload never appears under its final name
+    // with the wrong mode.
+    payload::util::ApplyPermissions(tmp_path, data_permissions_, "payload file " + final_path.string());
     std::filesystem::rename(tmp_path, final_path);
   } catch (...) {
     std::error_code ec;
@@ -139,6 +150,7 @@ void DiskArrowStore::WriteSidecar(const PayloadID& id, const payload::manager::c
   }
 
   try {
+    payload::util::ApplyPermissions(tmp, data_permissions_, "sidecar " + path.string());
     std::filesystem::rename(tmp, path);
   } catch (...) {
     std::error_code ec;
