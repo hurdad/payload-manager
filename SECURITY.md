@@ -94,6 +94,9 @@ payload has no other way to reach its bytes. If that capacity must be
 reserved for writers, give readers tokens for a gateway that is not exposed,
 or keep cold payloads out of their reach with labels and a filtering proxy.
 
+The HS256 key must be at least 32 bytes (RFC 7518 §3.2); a shorter one stops
+the service at startup. `scripts/gen-dev-certs.sh` writes a 64-character one.
+
 `server.auth.require_scopes` decides what a token carrying none of the three
 may do. It defaults to `false`: such a token may call everything, as before
 scopes existed, so existing tokens keep working, and the service warns at every

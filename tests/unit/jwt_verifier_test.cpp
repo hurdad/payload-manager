@@ -311,6 +311,19 @@ TEST_F(JwtTest, RejectsATokenWithNoExpiry) {
   EXPECT_EQ(Hs256()->Verify(kNoExp).error, "missing_exp");
 }
 
+TEST_F(JwtTest, RefusesAnHs256KeyShorterThan256Bits) {
+  AuthConfig config;
+  config.set_jwt_hs256_key_file(Write("short.key", "0123456789abcdef0123456789abcde\n")); // 31 bytes once trimmed
+  try {
+    MakeJwtVerifier(config);
+    FAIL() << "a 31-byte HS256 key was accepted";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("at least 32"), std::string::npos) << e.what();
+  }
+  config.set_jwt_hs256_key_file(Write("ok.key", "0123456789abcdef0123456789abcdef"));
+  EXPECT_NO_THROW(MakeJwtVerifier(config));
+}
+
 TEST_F(JwtTest, ClockSkewCanAdmitARecentlyExpiredToken) {
   // The point of skew, and the reason it should stay small: it is exactly the
   // window in which an expired token still works.

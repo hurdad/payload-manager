@@ -33,6 +33,9 @@ constexpr uint64_t kDefaultClockSkewSeconds = 60;
 /// make the server do per request.
 constexpr size_t kMaxTokenBytes = 8192;
 
+/// 256 bits, the length of the SHA-256 output HS256 signs with.
+constexpr size_t kMinHs256KeyBytes = 32;
+
 std::string ReadFileOrThrow(const std::string& path, const char* what) {
   std::ifstream in(path, std::ios::binary);
   if (!in) {
@@ -205,6 +208,12 @@ class JwtVerifier final : public TokenVerifier {
       // verifying side disagree for a reason neither error message mentions.
       hmac_key_ = Trim(std::move(key_material));
       if (hmac_key_.empty()) throw std::runtime_error("server.auth: HS256 key is empty after trimming whitespace");
+      // RFC 7518 3.2: the key must be at least as long as the hash output.
+      // A short one makes every token forgeable by brute force.
+      if (hmac_key_.size() < kMinHs256KeyBytes) {
+        throw std::runtime_error("server.auth: HS256 key is " + std::to_string(hmac_key_.size()) + " bytes; at least " +
+                                 std::to_string(kMinHs256KeyBytes) + " are required (scripts/gen-dev-certs.sh writes one)");
+      }
     } else {
       public_key_ = LoadPublicKey(key_material);
     }
