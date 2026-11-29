@@ -62,7 +62,7 @@ struct Slot {
 
   // Mutable state. Protected by Ring::mu_.
   SlotStatus                            status     = SlotStatus::kAvailable;
-  uint64_t                              generation = 0; // monotonically bumps on each Acquire
+  uint64_t                              generation = 0; // starts at a clock epoch; bumps on each Acquire
   uint32_t                              refcount   = 0; // number of live Leases against `generation`
   uint64_t                              size_bytes = 0; // bytes written this generation; set by Commit
   std::chrono::steady_clock::time_point committed_at{};

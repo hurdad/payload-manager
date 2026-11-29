@@ -41,10 +41,13 @@ class _Ring:
         self.n_slots = n_slots
         self.slot_bytes = slot_bytes
         self.names = [f"/{self.prefix}-slot{i}" for i in range(n_slots)]
+        self._create()
+
+    def _create(self) -> None:
         for name in self.names:
             fd = os.open(_shm_path(name), os.O_CREAT | os.O_RDWR, 0o600)
             try:
-                os.ftruncate(fd, slot_bytes)
+                os.ftruncate(fd, self.slot_bytes)
             finally:
                 os.close(fd)
 
@@ -59,6 +62,19 @@ class _Ring:
         for name in self.names:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(_shm_path(name))
+
+    def restart(self) -> None:
+        """What a PM restart does: unlink every segment and create it again."""
+        self.unlink()
+        self._create()
+
+    def read(self, slot_idx: int, n: int) -> bytes:
+        with open(_shm_path(self.names[slot_idx]), "rb") as f:
+            return f.read(n)
+
+    def write(self, slot_idx: int, data: bytes) -> None:
+        with open(_shm_path(self.names[slot_idx]), "r+b") as f:
+            f.write(data)
 
 
 class RingTestBase(unittest.TestCase):
@@ -314,6 +330,49 @@ class TestRingConsumer(RingTestBase):
         consumer._stub.MapRing.side_effect = _FakeRpcError()
         self.assertFalse(consumer.ensure_mapped("no_such_ring"))
         self.assertIsNone(consumer.lease(self.ref()))
+
+
+# ---------------------------------------------------------------------------
+# Server restart
+# ---------------------------------------------------------------------------
+
+
+class TestRingServerRestart(RingTestBase):
+    N_SLOTS = 1
+
+    def test_a_producer_follows_a_restarted_server(self):
+        producer = self.make_producer()
+        with producer.acquire(self.RING_ID) as slot:
+            slot.append(b"before")
+            slot.commit()
+        self.ring.restart()
+        with producer.acquire(self.RING_ID) as slot:
+            slot.append(b"after")
+            slot.commit()
+        # Written to the old, unlinked segment, it would never reach consumers.
+        self.assertEqual(self.ring.read(0, 5), b"after")
+        self.assertEqual(producer._stub.MapRing.call_count, 2)
+
+    def test_a_consumer_follows_a_restarted_server(self):
+        consumer = self.make_consumer()
+        self.ring.write(0, b"before")
+        with consumer.lease(self.ref(size_bytes=6)) as lease:
+            self.assertEqual(bytes(lease.buffer), b"before")
+        self.ring.restart()
+        self.ring.write(0, b"after!")
+        with consumer.lease(self.ref(size_bytes=6)) as lease:
+            self.assertEqual(bytes(lease.buffer), b"after!")
+
+    def test_a_lease_held_across_a_restart_stays_readable(self):
+        consumer = self.make_consumer()
+        self.ring.write(0, b"before")
+        held = consumer.lease(self.ref(size_bytes=6))
+        self.ring.restart()
+        self.ring.write(0, b"after!")
+        with consumer.lease(self.ref(size_bytes=6)) as lease:
+            self.assertEqual(bytes(lease.buffer), b"after!")
+        self.assertEqual(bytes(held.buffer), b"before")
+        held.release()
 
 
 if __name__ == "__main__":

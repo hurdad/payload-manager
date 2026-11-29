@@ -120,7 +120,7 @@ TEST(RingService, AcquireCommitMapLeaseReleaseRoundTrip) {
   acq_req.set_ring_id("svc-rt");
   auto acq = f.svc->AcquireRingSlot(acq_req);
   EXPECT_GE(acq.slot_idx(), 0u);
-  EXPECT_EQ(acq.generation(), 1u);
+  EXPECT_GT(acq.generation(), 1u) << "generations start at a clock epoch, not 0";
   EXPECT_EQ(acq.capacity_bytes(), 4096u);
   EXPECT_FALSE(acq.shm_name().empty());
 

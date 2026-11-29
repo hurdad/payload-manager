@@ -48,6 +48,9 @@ std::string ShmPrefix(const std::string& tag) {
 class RingClientTest : public ::testing::Test {
  protected:
   void Start(const std::string& tag, uint32_t n_slots, uint64_t slot_bytes) {
+    tag_        = tag;
+    n_slots_    = n_slots;
+    slot_bytes_ = slot_bytes;
     pm_cfg::RingTierConfig cfg;
     auto*                  def = cfg.add_rings();
     def->set_ring_id(kRingId);
@@ -68,6 +71,29 @@ class RingClientTest : public ::testing::Test {
 
     client_ = std::make_unique<PayloadClient>(server_->InProcessChannel(::grpc::ChannelArguments()));
   }
+
+  /// What a PM restart does to its rings: the old process's segments are
+  /// unlinked and the new one creates them again under the same names.
+  /// client_ keeps its address (the new channel is moved into it), so
+  /// producers and consumers built on it stay usable, as they would be in a
+  /// pipeline whose PM restarted under it.
+  void RestartServer() {
+    server_->Shutdown();
+    server_->Wait();
+    server_.reset();
+    server_impl_.reset();
+    svc_.reset();
+    lease_table_.reset();
+    mgr_.reset(); // unlinks every slot segment
+    auto* client = client_.release();
+    Start(tag_, n_slots_, slot_bytes_);
+    *client = std::move(*client_);
+    client_.reset(client);
+  }
+
+  std::string tag_;
+  uint32_t    n_slots_    = 0;
+  uint64_t    slot_bytes_ = 0;
 
   void TearDown() override {
     client_.reset();
@@ -582,6 +608,77 @@ TEST(RingProducerNullClient, RingOpsNoOpWithoutAClient) {
   RingProducer producer(nullptr, RingProducer::Options{.log_prefix = "test"});
   EXPECT_FALSE(producer.EnsureMapped("anything"));
   EXPECT_FALSE(producer.Acquire("anything").valid());
+}
+
+// ---------------------------------------------------------------------------
+// Server restart
+// ---------------------------------------------------------------------------
+
+core_v1::RingSlotRef Produce(RingProducer& producer, const std::string& bytes) {
+  core_v1::RingSlotRef ref;
+  auto                 slot = producer.Acquire(kRingId);
+  EXPECT_TRUE(slot.valid());
+  if (!slot.valid()) return ref;
+  slot.Append(bytes.data(), bytes.size());
+  EXPECT_TRUE(slot.Commit(&ref));
+  return ref;
+}
+
+std::string Consume(RingConsumer& consumer, const core_v1::RingSlotRef& ref) {
+  auto lease = consumer.LeaseAndOpen(ref.ring_id(), ref.slot_idx(), ref.generation(), ref.size_bytes());
+  if (!lease) return "<no lease>";
+  return {static_cast<const char*>(lease->host_va), lease->size_bytes};
+}
+
+TEST_F(RingClientTest, AProducerFollowsARestartedServer) {
+  Start("restart-producer", 1, 4096);
+  {
+    auto consumer = MakeConsumer();
+    EXPECT_EQ(Consume(consumer, Produce(*Producer(), "before")), "before");
+  }
+
+  RestartServer();
+  // The producer's cached mapping is the old, unlinked segment. Writing
+  // there would leave the new segment -- what consumers read -- untouched.
+  const auto ref   = Produce(*Producer(), "after");
+  auto       fresh = MakeConsumer();
+  EXPECT_EQ(Consume(fresh, ref), "after");
+}
+
+TEST_F(RingClientTest, AConsumerFollowsARestartedServer) {
+  Start("restart-consumer", 1, 4096);
+  auto consumer = MakeConsumer();
+  EXPECT_EQ(Consume(consumer, Produce(*Producer(), "before")), "before");
+
+  RestartServer();
+  RingProducer fresh(client_.get(), RingProducer::Options{.log_prefix = "test"});
+  EXPECT_EQ(Consume(consumer, Produce(fresh, "after")), "after") << "read the pre-restart segment";
+}
+
+TEST_F(RingClientTest, ARefFromBeforeARestartIsRefusedNotMatchedToNewData) {
+  Start("restart-stale-ref", 1, 4096);
+  const auto old_ref = Produce(*Producer(), "before");
+
+  RestartServer();
+  RingProducer fresh(client_.get(), RingProducer::Options{.log_prefix = "test"});
+  (void)Produce(fresh, "after"); // the same slot, filled again
+  auto consumer = MakeConsumer();
+  EXPECT_FALSE(consumer.LeaseAndOpen(old_ref.ring_id(), old_ref.slot_idx(), old_ref.generation(), old_ref.size_bytes()).has_value())
+      << "generations restarted at the values the old refs hold";
+}
+
+TEST_F(RingClientTest, ALeaseHeldAcrossARestartStaysReadable) {
+  Start("restart-held-lease", 2, 4096);
+  auto       consumer = MakeConsumer();
+  const auto ref      = Produce(*Producer(), "before");
+  auto       held     = consumer.LeaseAndOpen(ref.ring_id(), ref.slot_idx(), ref.generation(), ref.size_bytes());
+  ASSERT_TRUE(held.has_value());
+
+  RestartServer();
+  RingProducer fresh(client_.get(), RingProducer::Options{.log_prefix = "test"});
+  EXPECT_EQ(Consume(consumer, Produce(fresh, "after")), "after"); // remaps
+  // The remap must not have unmapped what `held` points into.
+  EXPECT_EQ(std::string(static_cast<const char*>(held->host_va), held->size_bytes), "before");
 }
 
 } // namespace

@@ -14,12 +14,20 @@
 // "Ring tier (TIER_RAM_RING)" block in client.h.
 //
 // Both handles below own a *server-side* reservation, not just a
-// mapping. PM has no reaper for either one: an uncommitted slot stays
-// WRITING forever and an unreleased lease holds the slot's refcount
-// above zero forever, and in both cases the slot never becomes
-// acquirable again for the life of the PM process. Dropping N of them
-// kills an N-slot ring. That is why both are RAII and why neither is
-// copyable — releasing on destruction is the whole point of the types.
+// mapping. PM reclaims an abandoned one only after a timeout -- an
+// uncommitted slot after slot_write_timeout_ms (default 30 s), an
+// unreleased lease after lease_ttl_ms (default 60 s) -- and until then the
+// slot cannot be acquired. Dropping N of them stalls an N-slot ring for
+// that long. That is why both are RAII and why neither is copyable --
+// releasing on destruction is the whole point of the types.
+//
+// Server restarts: PM unlinks and recreates every slot segment when it
+// starts. Both classes check, after each Acquire / Lease, whether their
+// cached segment was unlinked and if so map the ring again, so they follow
+// a restarted server without being recreated. Handles taken before the
+// restart keep the old mapping alive until they are released; generations
+// restart at a new clock epoch, so refs minted before the restart are
+// refused as stale rather than matched against new data.
 //
 // Consumer usage (per capture):
 //   auto lease = consumer.LeaseAndOpen(ref.ring_id(), ref.slot_idx(),
@@ -147,6 +155,9 @@ class RingConsumer {
     friend class RingConsumer;
     RingConsumer* owner_ = nullptr;
     std::string   lease_id_;
+    // Keeps the mapping host_va points into alive after the consumer
+    // replaces it because the server restarted and recreated the ring.
+    std::shared_ptr<const void> mapping_;
   };
 
   /// Map `ring_id` if not already mapped. Idempotent; returns false on
@@ -178,7 +189,14 @@ class RingConsumer {
     size_t capacity = 0;       // ftruncated size; caps any read
     int    fd       = -1;
   };
+  /// Unmapped (and CUDA-unregistered) when the last holder lets go: the
+  /// consumer's cache, or a Lease still reading from it.
   struct RingMapping {
+    RingMapping() = default;
+    ~RingMapping();
+    RingMapping(const RingMapping&)            = delete;
+    RingMapping& operator=(const RingMapping&) = delete;
+
     uint32_t                 n_slots       = 0;
     uint64_t                 slot_capacity = 0;
     std::vector<SlotMapping> slots;
@@ -186,16 +204,21 @@ class RingConsumer {
 
   /// MapRing + per-slot open/mmap/(register). No locking — the caller
   /// publishes the result. Returns false having torn down partial work.
-  bool BuildMapping_(const std::string& ring_id, RingMapping& out);
-  void TearDownRing_(RingMapping& r) const;
+  bool        BuildMapping_(const std::string& ring_id, RingMapping& out);
+  static void TearDownRing_(RingMapping& r);
   /// Get-or-create the per-ring build mutex. Caller must hold mu_.
   std::shared_ptr<std::mutex> BuildMutexFor_(const std::string& ring_id);
+  /// The cached mapping for ring_id when slot_idx is inside it, else null.
+  std::shared_ptr<RingMapping> MappingFor_(const std::string& ring_id, uint32_t slot_idx);
+  /// Drops `stale` from the cache if it is still the cached one, so the
+  /// next EnsureMapped calls MapRing again.
+  void Forget_(const std::string& ring_id, const std::shared_ptr<RingMapping>& stale);
 
   PayloadClient* pm_client_; // not owned; may be null (ring ops no-op)
   Options        opts_;
 
-  mutable std::mutex                           mu_;
-  std::unordered_map<std::string, RingMapping> rings_;
+  mutable std::mutex                                            mu_;
+  std::unordered_map<std::string, std::shared_ptr<RingMapping>> rings_;
   /// One mutex per ring_id, held across that ring's BuildMapping_ so two
   /// threads racing on the same first event don't both issue MapRing and
   /// both cudaHostRegister the same shm objects. Per-ring rather than
@@ -310,6 +333,8 @@ class RingProducer {
     std::uint64_t offset_     = 0;
     void*         host_va_    = nullptr;
     bool          committed_  = false;
+    // As RingConsumer::Lease::mapping_.
+    std::shared_ptr<void> mapping_;
   };
 
   /// AcquireRingSlot, mapping the ring first if this is its first use.
@@ -330,14 +355,21 @@ class RingProducer {
     int    fd       = -1;
   };
   struct RingMapping {
+    RingMapping() = default;
+    ~RingMapping();
+    RingMapping(const RingMapping&)            = delete;
+    RingMapping& operator=(const RingMapping&) = delete;
+
     std::uint32_t            n_slots       = 0;
     std::uint64_t            slot_capacity = 0;
     std::vector<SlotMapping> slots;
   };
 
-  bool                        BuildMapping_(const std::string& ring_id, RingMapping& out);
-  void                        TearDownRing_(RingMapping& r) const;
-  std::shared_ptr<std::mutex> BuildMutexFor_(const std::string& ring_id);
+  bool                         BuildMapping_(const std::string& ring_id, RingMapping& out);
+  static void                  TearDownRing_(RingMapping& r);
+  std::shared_ptr<std::mutex>  BuildMutexFor_(const std::string& ring_id);
+  std::shared_ptr<RingMapping> MappingFor_(const std::string& ring_id, std::uint32_t slot_idx);
+  void                         Forget_(const std::string& ring_id, const std::shared_ptr<RingMapping>& stale);
 
   /// Hand a reservation straight back at length zero. Used when a slot is
   /// acquired but cannot be mapped, and by ~Slot.
@@ -346,9 +378,9 @@ class RingProducer {
   PayloadClient* pm_client_;
   Options        opts_;
 
-  mutable std::mutex                                           mu_;
-  std::unordered_map<std::string, RingMapping>                 rings_;
-  std::unordered_map<std::string, std::shared_ptr<std::mutex>> build_mus_;
+  mutable std::mutex                                            mu_;
+  std::unordered_map<std::string, std::shared_ptr<RingMapping>> rings_;
+  std::unordered_map<std::string, std::shared_ptr<std::mutex>>  build_mus_;
 };
 
 } // namespace payload::manager::client

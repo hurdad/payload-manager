@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <stdexcept>
 
@@ -84,9 +85,17 @@ Ring::Ring(Config cfg) : cfg_(std::move(cfg)) {
     throw std::invalid_argument("ring '" + cfg_.ring_id + "': shm_prefix must be non-empty");
   }
 
+  // Generations start at the wall clock in microseconds rather than 0, so a
+  // slot reference minted before a restart cannot match one minted after it:
+  // from 0, the restarted server handed out (slot, generation) pairs that
+  // stale refs still held, and their leases were granted against new data.
+  // A slot would need more than a million acquires a second to catch up.
+  const auto epoch =
+      static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
   slots_.resize(cfg_.n_slots);
   for (uint32_t i = 0; i < cfg_.n_slots; ++i) {
     slots_[i].idx            = i;
+    slots_[i].generation     = epoch;
     slots_[i].shm_name       = SlotShmName(cfg_.shm_prefix, cfg_.ring_id, i);
     slots_[i].capacity_bytes = cfg_.slot_size_bytes;
     slots_[i].status         = SlotStatus::kAvailable;

@@ -846,6 +846,8 @@ class _RingMapper:
         self._lock = threading.Lock()
         self._rings: dict[str, list[memoryview]] = {}
         self._maps: dict[str, list[mmap.mmap]] = {}
+        # Kept open so _recreated can fstat them; see there.
+        self._fds: dict[str, list[int]] = {}
 
     def ensure_mapped(self, ring_id: str) -> bool:
         """Map ``ring_id`` if not already mapped.  Idempotent."""
@@ -867,6 +869,7 @@ class _RingMapper:
 
         views: list[memoryview] = []
         maps: list[mmap.mmap] = []
+        fds: list[int] = []
         access = mmap.ACCESS_WRITE if self._writable else mmap.ACCESS_READ
         flags = os.O_RDWR if self._writable else os.O_RDONLY
         try:
@@ -874,23 +877,70 @@ class _RingMapper:
                 fd = os.open(_shm_path(name), flags)
                 try:
                     m = mmap.mmap(fd, resp.slot_capacity_bytes, access=access)
-                finally:
+                except BaseException:
                     os.close(fd)
+                    raise
+                fds.append(fd)
                 maps.append(m)
                 views.append(memoryview(m))
         except OSError:
+            for v in views:
+                v.release()
             for m in maps:
                 m.close()
+            for fd in fds:
+                os.close(fd)
             return False
 
         with self._lock:
             if ring_id in self._rings:  # lost a race; keep the published one
-                for m in maps:
-                    m.close()
-                return True
-            self._rings[ring_id] = views
-            self._maps[ring_id] = maps
+                lost = True
+            else:
+                lost = False
+                self._rings[ring_id] = views
+                self._maps[ring_id] = maps
+                self._fds[ring_id] = fds
+        if lost:
+            for v in views:
+                v.release()
+            for m in maps:
+                m.close()
+            for fd in fds:
+                os.close(fd)
         return True
+
+    def _recreated(self, ring_id: str, slot_idx: int) -> bool:
+        """Whether the cached segment for this slot has been unlinked.
+
+        PM unlinks and recreates every slot segment when it starts, so a link
+        count of zero means the server restarted (or the ring was recreated)
+        and this mapping is no longer the memory the server serves: writes to
+        it are lost and reads return old bytes, without any error.
+        """
+        with self._lock:
+            fds = self._fds.get(ring_id)
+            fd = fds[slot_idx] if fds is not None and slot_idx < len(fds) else -1
+        if fd < 0:
+            return False
+        try:
+            return os.fstat(fd).st_nlink == 0
+        except OSError:
+            return False
+
+    def _remap_if_recreated(self, ring_id: str, slot_idx: int) -> bool:
+        """Map ``ring_id`` again if the server recreated it. False if that failed."""
+        if not self._recreated(ring_id, slot_idx):
+            return True
+        with self._lock:
+            self._rings.pop(ring_id, None)
+            # Not closed: slices handed out before the restart may still be
+            # reading them. They unmap once the last one is garbage collected.
+            self._maps.pop(ring_id, None)
+            fds = self._fds.pop(ring_id, [])
+        for fd in fds:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        return self.ensure_mapped(ring_id) and not self._recreated(ring_id, slot_idx)
 
     def _slot_view(self, ring_id: str, slot_idx: int) -> memoryview | None:
         with self._lock:
@@ -901,14 +951,18 @@ class _RingMapper:
 
     def close(self) -> None:
         with self._lock:
-            rings, maps = self._rings, self._maps
-            self._rings, self._maps = {}, {}
+            rings, maps, fds = self._rings, self._maps, self._fds
+            self._rings, self._maps, self._fds = {}, {}, {}
         for views in rings.values():
             for v in views:
                 v.release()
         for ms in maps.values():
             for m in ms:
                 m.close()
+        for fs in fds.values():
+            for fd in fs:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
 
     def __enter__(self):
         return self
@@ -940,7 +994,7 @@ class RingProducer(_RingMapper):
         except grpc.RpcError:
             return None
 
-        view = self._slot_view(ring_id, resp.slot_idx)
+        view = self._slot_view(ring_id, resp.slot_idx) if self._remap_if_recreated(ring_id, resp.slot_idx) else None
         if view is None:
             # The reservation exists server-side; hand it straight back.
             with contextlib.suppress(Exception):
@@ -974,8 +1028,7 @@ class RingConsumer(_RingMapper):
         """
         if not self.ensure_mapped(ref.ring_id):
             return None
-        view = self._slot_view(ref.ring_id, ref.slot_idx)
-        if view is None:
+        if self._slot_view(ref.ring_id, ref.slot_idx) is None:
             return None
         try:
             resp = self._stub.LeaseRingSlot(
@@ -984,6 +1037,13 @@ class RingConsumer(_RingMapper):
                 timeout=self._rpc_timeout,
             )
         except grpc.RpcError:
+            return None
+        # Resolved after the lease: the server is up, so a recreated segment
+        # means it restarted since this consumer mapped the ring.
+        view = self._slot_view(ref.ring_id, ref.slot_idx) if self._remap_if_recreated(ref.ring_id, ref.slot_idx) else None
+        if view is None:
+            with contextlib.suppress(Exception):
+                self._release(resp.lease_id)
             return None
         # size_bytes comes off the wire; clamp it to what is actually mapped.
         size = min(ref.size_bytes, len(view))

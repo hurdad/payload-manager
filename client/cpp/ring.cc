@@ -20,6 +20,17 @@ namespace payload::manager::client {
 
 namespace core_v1 = payload::manager::core::v1;
 
+namespace {
+// Whether the shm segment behind `fd` has been unlinked. PM unlinks and
+// recreates every slot segment when it starts, so a link count of zero on a
+// cached mapping means the server restarted (or the ring was recreated) and
+// this mapping is no longer the memory the server and its other clients use.
+bool SegmentUnlinked(int fd) {
+  struct stat st{};
+  return fd >= 0 && fstat(fd, &st) == 0 && st.st_nlink == 0;
+}
+} // namespace
+
 // ============================================================================
 // Consumer
 // ============================================================================
@@ -35,8 +46,10 @@ RingConsumer::RingConsumer(PayloadClient* pm_client, Options opts) : pm_client_(
 #endif
 }
 
-RingConsumer::~RingConsumer() {
-  for (auto& [ring_id, mapping] : rings_) TearDownRing_(mapping);
+RingConsumer::~RingConsumer() = default; // each RingMapping unmaps itself
+
+RingConsumer::RingMapping::~RingMapping() {
+  TearDownRing_(*this);
 }
 
 // ---------------------------------------------------------------------------
@@ -48,7 +61,12 @@ RingConsumer::Lease::~Lease() {
 }
 
 RingConsumer::Lease::Lease(Lease&& other) noexcept
-    : host_va(other.host_va), dev_va(other.dev_va), size_bytes(other.size_bytes), owner_(other.owner_), lease_id_(std::move(other.lease_id_)) {
+    : host_va(other.host_va),
+      dev_va(other.dev_va),
+      size_bytes(other.size_bytes),
+      owner_(other.owner_),
+      lease_id_(std::move(other.lease_id_)),
+      mapping_(std::move(other.mapping_)) {
   // Neutralize the source: exactly one of the two must release.
   other.owner_ = nullptr;
   other.lease_id_.clear();
@@ -65,6 +83,7 @@ RingConsumer::Lease& RingConsumer::Lease::operator=(Lease&& other) noexcept {
     size_bytes   = other.size_bytes;
     owner_       = other.owner_;
     lease_id_    = std::move(other.lease_id_);
+    mapping_     = std::move(other.mapping_);
     other.owner_ = nullptr;
     other.lease_id_.clear();
     other.host_va    = nullptr;
@@ -86,7 +105,7 @@ void RingConsumer::Lease::Release() {
 // Mapping
 // ---------------------------------------------------------------------------
 
-void RingConsumer::TearDownRing_(RingMapping& r) const {
+void RingConsumer::TearDownRing_(RingMapping& r) {
   for (auto& s : r.slots) {
 #if PAYLOAD_CLIENT_ARROW_CUDA
     // dev_va set ⇒ host_va was registered. Unregister before munmap.
@@ -224,20 +243,32 @@ bool RingConsumer::EnsureMapped(const std::string& ring_id) {
     if (rings_.contains(ring_id)) return true; // a previous holder published it
   }
 
-  RingMapping mapping;
-  if (!BuildMapping_(ring_id, mapping)) return false;
+  auto mapping = std::make_shared<RingMapping>();
+  if (!BuildMapping_(ring_id, *mapping)) return false;
 
   std::lock_guard<std::mutex> lk(mu_);
   // build_mu makes us the only builder for this ring_id, so try_emplace
-  // should always win. Keep the losing branch anyway: publishing the
-  // winner and tearing down our copy is the only safe outcome if that
-  // invariant ever changes, since callers may already hold the winner's
-  // pointers.
-  if (!rings_.try_emplace(ring_id, std::move(mapping)).second) {
-    RingMapping loser = std::move(mapping);
-    TearDownRing_(loser);
-  }
+  // should always win. If that invariant ever changes, the winner stays
+  // published (callers may hold its pointers) and ours unmaps on scope exit.
+  rings_.try_emplace(ring_id, std::move(mapping));
   return true;
+}
+
+std::shared_ptr<RingConsumer::RingMapping> RingConsumer::MappingFor_(const std::string& ring_id, uint32_t slot_idx) {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto                        it = rings_.find(ring_id);
+  if (it == rings_.end()) return nullptr;
+  if (slot_idx >= it->second->slots.size()) {
+    spdlog::warn("{}: slot_idx {} OOB for ring '{}' (n_slots={})", opts_.log_prefix, slot_idx, ring_id, it->second->n_slots);
+    return nullptr;
+  }
+  return it->second;
+}
+
+void RingConsumer::Forget_(const std::string& ring_id, const std::shared_ptr<RingMapping>& stale) {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto                        it = rings_.find(ring_id);
+  if (it != rings_.end() && it->second == stale) rings_.erase(it);
 }
 
 std::optional<RingConsumer::Lease> RingConsumer::LeaseAndOpen(const std::string& ring_id, uint32_t slot_idx, uint64_t generation,
@@ -246,38 +277,11 @@ std::optional<RingConsumer::Lease> RingConsumer::LeaseAndOpen(const std::string&
   // Lazy MapRing on first encounter; a no-op afterwards.
   if (!EnsureMapped(ring_id)) return std::nullopt;
 
-  // Resolve the cached pointers under the lock, then drop it — the
-  // LeaseRingSlot RPC below must not serialize concurrent consumers.
-  // The pointers stay valid because entries are never erased or
-  // resized once published.
-  const void* host_va = nullptr;
-  const void* dev_va  = nullptr;
-  {
-    std::lock_guard<std::mutex> lk(mu_);
-    auto                        it = rings_.find(ring_id);
-    if (it == rings_.end()) return std::nullopt; // EnsureMapped tore it down
-    auto& mapping = it->second;
-    if (slot_idx >= mapping.slots.size()) {
-      spdlog::warn("{}: slot_idx {} OOB for ring '{}' (n_slots={})", opts_.log_prefix, slot_idx, ring_id, mapping.n_slots);
-      return std::nullopt;
-    }
-    if (size_bytes > mapping.slot_capacity) {
-      spdlog::warn("{}: event claims size_bytes={} but ring '{}' slot capacity is {} — capping at capacity", opts_.log_prefix, size_bytes, ring_id,
-                   mapping.slot_capacity);
-      size_bytes = mapping.slot_capacity;
-    }
-    host_va = mapping.slots[slot_idx].host_va;
-    dev_va  = mapping.slots[slot_idx].dev_va;
-  }
-
-  // Belt and braces against a half-built mapping: BuildMapping_ either
-  // maps every slot or publishes nothing, so a null here means the
-  // invariant broke and handing the pointer back would segfault the
-  // caller instead of dropping one capture.
-  if (host_va == nullptr) {
-    spdlog::error("{}: ring '{}' slot {} has no host mapping — dropping capture", opts_.log_prefix, ring_id, slot_idx);
-    return std::nullopt;
-  }
+  // Resolve the cached mapping under the lock, then drop it -- the
+  // LeaseRingSlot RPC below must not serialize concurrent consumers. The
+  // shared_ptr keeps the mapping alive even if another thread replaces it.
+  auto mapping = MappingFor_(ring_id, slot_idx);
+  if (!mapping) return std::nullopt;
 
   auto resp = pm_client_->LeaseRingSlot(ring_id, slot_idx, generation);
   if (!resp.ok()) {
@@ -293,13 +297,45 @@ std::optional<RingConsumer::Lease> RingConsumer::LeaseAndOpen(const std::string&
     }
     return std::nullopt;
   }
+  const std::string lease_id = resp.ValueOrDie().lease_id();
+
+  // The server granted the lease, so it is up; if our segment is no longer
+  // the one it serves, it restarted since we mapped. Reading the old mapping
+  // would hand back whatever was there before, without any error.
+  if (SegmentUnlinked(mapping->slots[slot_idx].fd)) {
+    spdlog::warn("{}: ring '{}' was recreated (server restart?) -- mapping it again", opts_.log_prefix, ring_id);
+    Forget_(ring_id, mapping);
+    mapping = EnsureMapped(ring_id) ? MappingFor_(ring_id, slot_idx) : nullptr;
+    if (!mapping || SegmentUnlinked(mapping->slots[slot_idx].fd)) {
+      spdlog::error("{}: could not map ring '{}' again -- dropping capture", opts_.log_prefix, ring_id);
+      Release(lease_id);
+      return std::nullopt;
+    }
+  }
+
+  // Belt and braces against a half-built mapping: BuildMapping_ either
+  // maps every slot or publishes nothing, so a null here means the
+  // invariant broke and handing the pointer back would segfault the
+  // caller instead of dropping one capture.
+  const auto& slot = mapping->slots[slot_idx];
+  if (slot.host_va == nullptr) {
+    spdlog::error("{}: ring '{}' slot {} has no host mapping — dropping capture", opts_.log_prefix, ring_id, slot_idx);
+    Release(lease_id);
+    return std::nullopt;
+  }
+  if (size_bytes > mapping->slot_capacity) {
+    spdlog::warn("{}: event claims size_bytes={} but ring '{}' slot capacity is {} — capping at capacity", opts_.log_prefix, size_bytes, ring_id,
+                 mapping->slot_capacity);
+    size_bytes = mapping->slot_capacity;
+  }
 
   Lease lease;
-  lease.host_va    = host_va;
-  lease.dev_va     = dev_va;
+  lease.host_va    = slot.host_va;
+  lease.dev_va     = slot.dev_va;
   lease.size_bytes = size_bytes;
   lease.owner_     = this;
-  lease.lease_id_  = resp.ValueOrDie().lease_id();
+  lease.lease_id_  = lease_id;
+  lease.mapping_   = std::move(mapping);
   return lease;
 }
 
@@ -321,15 +357,13 @@ void RingConsumer::Release(const std::string& lease_id) {
 RingProducer::RingProducer(PayloadClient* pm_client, Options opts) : pm_client_(pm_client), opts_(std::move(opts)) {
 }
 
-RingProducer::~RingProducer() {
-  std::lock_guard<std::mutex> lk(mu_);
-  for (auto& [ring_id, mapping] : rings_) {
-    TearDownRing_(mapping);
-  }
-  rings_.clear();
+RingProducer::~RingProducer() = default; // each RingMapping unmaps itself
+
+RingProducer::RingMapping::~RingMapping() {
+  TearDownRing_(*this);
 }
 
-void RingProducer::TearDownRing_(RingMapping& r) const {
+void RingProducer::TearDownRing_(RingMapping& r) {
   for (auto& s : r.slots) {
     if (s.host_va) munmap(s.host_va, s.capacity);
     if (s.fd >= 0) close(s.fd);
@@ -428,12 +462,25 @@ bool RingProducer::EnsureMapped(const std::string& ring_id) {
     if (rings_.count(ring_id)) return true;
   }
 
-  RingMapping mapping;
-  if (!BuildMapping_(ring_id, mapping)) return false;
+  auto mapping = std::make_shared<RingMapping>();
+  if (!BuildMapping_(ring_id, *mapping)) return false;
 
   std::lock_guard<std::mutex> lk(mu_);
-  rings_.emplace(ring_id, std::move(mapping));
+  rings_.try_emplace(ring_id, std::move(mapping));
   return true;
+}
+
+std::shared_ptr<RingProducer::RingMapping> RingProducer::MappingFor_(const std::string& ring_id, std::uint32_t slot_idx) {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto                        it = rings_.find(ring_id);
+  if (it == rings_.end() || slot_idx >= it->second->slots.size()) return nullptr;
+  return it->second;
+}
+
+void RingProducer::Forget_(const std::string& ring_id, const std::shared_ptr<RingMapping>& stale) {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto                        it = rings_.find(ring_id);
+  if (it != rings_.end() && it->second == stale) rings_.erase(it);
 }
 
 RingProducer::Slot RingProducer::Acquire(const std::string& ring_id) {
@@ -457,19 +504,19 @@ RingProducer::Slot RingProducer::Acquire(const std::string& ring_id) {
 
   // From here the reservation exists server-side, so every path below
   // either hands back a valid slot or releases it at length zero.
-  void*         va       = nullptr;
-  std::uint64_t capacity = 0;
-  {
-    std::lock_guard<std::mutex> lk(mu_);
-    auto                        it = rings_.find(ring_id);
-    if (it == rings_.end() || acq.slot_idx() >= it->second.slots.size()) {
-      spdlog::error("{}: AcquireRingSlot('{}') granted slot {} outside the mapped range — releasing it", opts_.log_prefix, ring_id, acq.slot_idx());
-    } else {
-      va       = it->second.slots[acq.slot_idx()].host_va;
-      capacity = it->second.slots[acq.slot_idx()].capacity;
-    }
+  auto mapping = MappingFor_(ring_id, acq.slot_idx());
+  // Writing into a segment the server no longer serves loses the capture
+  // silently: consumers read the recreated one. See SegmentUnlinked.
+  if (mapping && SegmentUnlinked(mapping->slots[acq.slot_idx()].fd)) {
+    spdlog::warn("{}: ring '{}' was recreated (server restart?) -- mapping it again", opts_.log_prefix, ring_id);
+    Forget_(ring_id, mapping);
+    mapping = EnsureMapped(ring_id) ? MappingFor_(ring_id, acq.slot_idx()) : nullptr;
+    if (mapping && SegmentUnlinked(mapping->slots[acq.slot_idx()].fd)) mapping = nullptr;
   }
+  void*         va       = mapping ? mapping->slots[acq.slot_idx()].host_va : nullptr;
+  std::uint64_t capacity = mapping ? mapping->slots[acq.slot_idx()].capacity : 0;
   if (va == nullptr) {
+    spdlog::error("{}: AcquireRingSlot('{}') granted slot {} that is not mapped — releasing it", opts_.log_prefix, ring_id, acq.slot_idx());
     ReleaseEmpty_(ring_id, acq.slot_idx(), acq.generation());
     return s;
   }
@@ -485,6 +532,7 @@ RingProducer::Slot RingProducer::Acquire(const std::string& ring_id) {
   s.capacity_   = capacity;
   s.offset_     = 0;
   s.host_va_    = va;
+  s.mapping_    = std::move(mapping);
   return s;
 }
 
@@ -497,7 +545,7 @@ RingProducer::Slot::~Slot() {
   if (owner_ && capacity_ > 0 && !committed_) {
     owner_->ReleaseEmpty_(ring_id_, slot_idx_, generation_);
   }
-  // No munmap: the mapping belongs to the RingProducer and outlives this.
+  // No munmap here: mapping_ unmaps when its last holder goes.
 }
 
 RingProducer::Slot::Slot(Slot&& other) noexcept
@@ -508,7 +556,8 @@ RingProducer::Slot::Slot(Slot&& other) noexcept
       capacity_(other.capacity_),
       offset_(other.offset_),
       host_va_(other.host_va_),
-      committed_(other.committed_) {
+      committed_(other.committed_),
+      mapping_(std::move(other.mapping_)) {
   other.owner_     = nullptr;
   other.capacity_  = 0;
   other.offset_    = 0;
@@ -533,6 +582,7 @@ RingProducer::Slot& RingProducer::Slot::operator=(Slot&& other) noexcept {
   offset_     = other.offset_;
   host_va_    = other.host_va_;
   committed_  = other.committed_;
+  mapping_    = std::move(other.mapping_);
 
   other.owner_     = nullptr;
   other.capacity_  = 0;
