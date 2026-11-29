@@ -15,14 +15,14 @@ pip install -e client/python
 Optional extras:
 
 - `pip install -e 'client/python[otel]'` to enable OpenTelemetry trace-context propagation.
+- `pip install -e 'client/python[cuda]'` for GPU-tier payloads. It adds nothing
+  the base install lacks; it records that the environment is CUDA-capable, and
+  GPU reads need a pyarrow built with CUDA.
 
 ## Basic usage
 
 ```python
-import grpc
-import pyarrow as pa
-
-from payload_manager_client import PayloadClient
+from payload_manager_client import PayloadClient, make_channel
 
 channel = make_channel("localhost:50051")
 client = PayloadClient(channel)
@@ -33,10 +33,10 @@ view = memoryview(writable.buffer)
 view[:4] = b"PMGR"
 
 # 2) Commit payload
-client.CommitPayload(writable.descriptor.id)
+client.CommitPayload(writable.descriptor.payload_id)
 
 # 3) Acquire readable buffer
-readable = client.AcquireReadableBuffer(writable.descriptor.id)
+readable = client.AcquireReadableBuffer(writable.descriptor.payload_id)
 print(bytes(memoryview(readable.buffer)[:4]))
 
 # 4) Release lease
@@ -51,11 +51,18 @@ writable.mmap_obj.close()
 
 Examples are in `examples/python/`:
 
-- `round_trip_example.py`
-- `metadata_example.py`
-- `catalog_admin_example.py`
-- `stats_example.py`
-- `stream_example.py`
+- `round_trip_example.py`: allocate, write, commit, lease, read, release
+- `list_example.py`: listing payloads, optionally by tier
+- `metadata_example.py`: metadata and metadata events
+- `catalog_admin_example.py`: lineage, promote, spill, delete
+- `spill_example.py`: spill a RAM payload to disk, promote it back, verify
+- `stats_example.py`: admin `Stats`
+- `stream_example.py`: streams, subscribe and consumer offsets
+- `ring_example.py`: ring producer and consumer
+- `gpu_example.py`: GPU-tier payloads (CUDA environments)
+
+The ring helpers follow a server restart the same way the C++ ones do: the next
+acquire or lease notices the old segment was unlinked and maps the ring again.
 
 ## Connecting to a TLS or authenticated deployment
 

@@ -98,7 +98,8 @@ The server sets `ReadHeaderTimeout` to 5s, `ReadTimeout` to 30s and `IdleTimeout
 `GET /v1/payloads/{id}/download` takes a read lease, as the caller, so the payload cannot be evicted mid-stream. It then serves the bytes from where the payload already lives:
 
 - **RAM**: from the shared-memory segment under `-shm-root`.
-- **Disk**: from the file under `-disk-root`.
+- **Hot disk**: from the file under `-disk-root`.
+- **Cold disk and object storage**: the lease asks for `TIER_DISK_HOT` with a blocking promotion, so the payload is first copied up onto hot disk and served from there. `-disk-root` is the hot root; the gateway never reads the cold one.
 - **GPU**: refused with 409. Spill the payload first with `POST /v1/payloads/spill`.
 
 The download never moves a payload down a tier. The lease is released afterwards on a detached context, so a client that disconnects mid-download does not leave the payload pinned until the lease expires. If the segment or file is not visible to the gateway, it returns 503; usually that means `ipc: host` or the data volume mount is missing.

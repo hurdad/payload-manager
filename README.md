@@ -34,7 +34,7 @@ The thing to notice first: **payload bytes never travel through the service.**
 Clients ask for a descriptor and a lease, then read or write the memory, file or
 object directly. Everything in the control plane below moves metadata only.
 
-[![Payload Manager architecture](docs/architecture.svg?v=4)](docs/architecture.svg)
+[![Payload Manager architecture](docs/architecture.svg?v=5)](docs/architecture.svg)
 
 <sub>Clients talk to the control plane for metadata; bytes move directly between
 the client and the tier, and telemetry is pushed out to a collector that the
@@ -65,9 +65,11 @@ For detailed documentation, see:
 
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Design Details](docs/DESIGN.md)
-- [Testing Strategy](docs/TESTING_STRATEGY.md)
+- [Testing](docs/TESTING_STRATEGY.md)
 - [Metrics Reference](docs/METRICS.md)
 - [Dependency Reference](docs/DEPENDENCIES.md)
+- [Cold Disk Tier](docs/DISK_COLD_TIER.md)
+- [Changelog](CHANGELOG.md)
 
 ## Build
 

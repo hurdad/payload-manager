@@ -52,13 +52,13 @@ Key principles:
 
 ## Conceptual Model
 
-There are three distinct layers:
-
-| Layer | Responsibility |
-|------|------|
-Data Plane | Safe reading of payloads |
-Catalog Plane | Lifecycle & metadata |
-Admin Plane | Node inspection |
+| Layer | Service | Responsibility |
+|---|---|---|
+| Data plane | `PayloadDataService` | Safe reading of payloads |
+| Catalog plane | `PayloadCatalogService` | Lifecycle and metadata |
+| Ring | `PayloadRingService` | Fixed-slot shared-memory rings for high-rate producers |
+| Streams | `PayloadStreamService` | Ordered logs of payload references |
+| Admin plane | `PayloadAdminService` | Node inspection |
 
 ---
 
@@ -93,6 +93,24 @@ Responsible for:
 * metadata storage
 
 This is the authoritative state controller.
+
+---
+
+### PayloadRingService
+A pre-allocated ring of fixed-size shared-memory slots (`TIER_RAM_RING`), for
+producers that write faster than per-payload allocation allows. A producer
+acquires a slot, writes it and commits; a consumer leases a committed slot by
+its `RingSlotRef`, which carries a generation, so a reference to a slot that
+has since been rewritten is refused rather than read. Slots are recycled,
+never spilled. See `docs/ARCHITECTURE.md` (ring tier).
+
+---
+
+### PayloadStreamService
+Ordered, append-only logs of payload IDs: Append, Read, GetRange, a live
+Subscribe, and consumer-group checkpoints (Commit / GetCommitted). Entries
+carry references only. Semantics, retention and delivery guarantees are in
+`docs/DESIGN.md` §7 and in `runtime/v1/stream.proto`.
 
 ---
 
@@ -163,12 +181,14 @@ core/v1/
   id.proto
   placement.proto
   policy.proto
+  ring_slot.proto
   types.proto
 
 runtime/v1/
-  stream.proto
   lease.proto
   lifecycle.proto
+  ring.proto
+  stream.proto
   tiering.proto
 
 catalog/v1/
@@ -184,6 +204,7 @@ services/v1/
   payload_admin_service.proto
   payload_catalog_service.proto
   payload_data_service.proto
+  payload_ring_service.proto
   payload_stream_service.proto
 ```
 
@@ -220,7 +241,9 @@ This is not:
 
 * a file transfer protocol
 * an object storage API
-* a message queue
+* a general message broker: streams carry payload references with
+  at-least-once checkpoints, but there are no per-message acks, redelivery or
+  work distribution between consumers
 
 It is a **runtime memory/storage coordination protocol** for high-performance data pipelines.
 
@@ -230,13 +253,11 @@ It is a **runtime memory/storage coordination protocol** for high-performance da
 
 The API is designed to support:
 
-* multi-tier memory (GPU/RAM/Disk/Object/Void)
+* multi-tier memory (GPU / RAM / hot and cold disk / object / void)
 * distributed execution engines
 * external metadata indexers
 * alternative transports (REST / IPC)
 
 Without breaking clients.
 
----
 
-End of document.

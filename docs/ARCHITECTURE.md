@@ -35,7 +35,7 @@ flowchart TB
         direction TB
         gpu["GPU<br/>CUDA IPC handle"]
         ram["RAM<br/>POSIX shm"]
-        disk["Disk<br/>file"]
+        disk["Disk<br/>hot files · optional cold level"]
         obj["Object storage<br/>S3 / GCS / Azure"]
         gone(["Void — deleted, not moved"])
     end
@@ -77,8 +77,7 @@ flowchart TB
     gpu -- spill --> ram
     ram -- spill --> disk
     disk -- spill --> obj
-    gpu -. "spill_target = TIER_VOID" .-> gone
-    ram -.-> gone
+    ram -. "spill_target = TIER_VOID" .-> gone
     disk -.-> gone
 
     native == "data plane — bytes, no service in the path" ==> ram
@@ -142,8 +141,9 @@ Key responsibilities live in `internal/core`, `internal/lease`, `internal/tierin
 
 Implementations:
 
-- `internal/db/memory`: in-process testing backend.
-- `internal/db/postgres`: multi-node catalog backend.
+- `internal/db/memory`: in-process catalog, the default when no `database` is
+  configured. Complete, but lost on restart; see [Design](./DESIGN.md#5-repository-and-transaction-design).
+- `internal/db/postgres`: durable catalog, shareable by several server instances.
 
 The Postgres schema is created and upgraded by `db::postgres::BootstrapSchema`
 (`internal/db/postgres/pg_schema.hpp`), called once at startup by
@@ -164,7 +164,8 @@ description of the schema would only be something to keep in step.
 
 - RAM store (`internal/storage/ram`)
 - GPU store (`internal/storage/gpu`)
-- Disk store (`internal/storage/disk`)
+- Disk store (`internal/storage/disk`), used for both `TIER_DISK_HOT` and the
+  optional `TIER_DISK_COLD`
 - Object store (`internal/storage/object`)
 
 A common interface allows placement/tiering logic to stay backend-agnostic.
@@ -193,6 +194,12 @@ the slot's refcount above zero — so an exhausted ring reclaims both lazily, ta
 past `slot_write_timeout_ms` and leases held past `lease_ttl_ms`. Both are crash safety nets sized
 well above the honest worst case; reclaiming from a process that is merely slow lets a producer
 overwrite bytes a consumer is still reading.
+
+A server restart recreates every slot segment under the same names. The C++ and Python
+clients notice that their cached segment was unlinked (its link count drops to zero) after the
+next acquire or lease and map the ring again, so producers and consumers follow a restarted
+server without being recreated. Generations restart from a clock-based epoch, so a
+`RingSlotRef` minted before the restart is refused as stale rather than matched to new data.
 
 Per-ring slot accounting is reported by the admin `Stats` RPC (`StatsResponse.rings`) and by the
 `payload.ring.*` gauges. See [Metrics](./METRICS.md).
@@ -293,7 +300,7 @@ chown payload-manager:payload-manager /etc/payload-manager/runtime.yaml
 
 ### Secrets and credentials
 
-- **Database passwords** are embedded in `database.postgres.connection_uri`. Prefer a secrets manager (e.g. Vault, AWS Secrets Manager) and inject the URI via the `PAYLOAD_MANAGER_CONFIG` environment variable or a runtime-mounted file rather than baking credentials into static config files.
+- **Database passwords** are embedded in `database.postgres.connection_uri`. Prefer a secrets manager (e.g. Vault, AWS Secrets Manager) that renders the config file at deploy time, mounted read-only, rather than baking credentials into images or checked-in config files. The service reads its config only from the `--config` path.
 - **Object storage credentials** (`filesystem_options.s3.*`) should use IAM instance roles or workload identity where available; avoid long-lived static keys in config files.
 - **Secret rotation** requires a service restart to pick up a new connection URI unless an external secret manager with dynamic injection is used.
 
@@ -303,18 +310,19 @@ The gRPC server (`server.bind_address`) defaults to `0.0.0.0:50051`. In producti
 
 - Bind to a loopback or internal address when the service is only accessed within the same node or cluster.
 - Enable `server.tls` (see `SECURITY.md`). A TLS-terminating proxy in front is still reasonable for anything internet-facing, since it adds rate limiting and request logging, neither of which this service has — but it is no longer the only way to get transport security.
-- TLS and bearer-token authentication are available and **off by default**; a config that sets neither behaves exactly as before. See `SECURITY.md` for the configuration and for what authentication does and does not cover — briefly, a valid token grants every RPC, since there is no per-caller authorization.
+- TLS and bearer-token authentication are available and **off by default**; a config that sets neither behaves exactly as before. With authentication on, each RPC needs a scope (`payload:read`, `payload:write` or `payload:admin`); with `server.auth.require_scopes` left false, a token carrying none of them still reaches every RPC. See `SECURITY.md` for the scope table and what authentication does and does not cover.
+- `server.max_threads` (default 1024) caps the threads the gRPC server runs calls on. The server uses the synchronous gRPC API, so each in-flight call holds a thread and each live `Subscribe` holds one for as long as it is connected. Past the cap, new calls fail with `RESOURCE_EXHAUSTED` instead of the process growing without bound.
 - Where every client is on the same host, prefer a Unix socket: `bind_address: "unix:///run/payload-manager/pm.sock"` (three slashes), with `extra_bind_addresses` if a TCP port is also needed. For the RAM and ring tiers the clients always are node-local — their data plane is `/dev/shm` — so a TCP port there is reachable surface that buys nothing, and the socket's file mode becomes the access control.
 - The HTTP gateway sends no CORS headers unless `-cors-origins` (`CORS_ORIGINS`) names the origins that need them. The embedded UI and the vite dev proxy are both same-origin, so the default suits both. Enabling it — and especially setting it to `*` — lets any page in an operator's browser reach every `payload-manager` that browser can route to, which is a materially wider door than network reachability alone.
 
 ### Shared memory is inside the trust boundary
 
-The RAM tier and the ring tier back payloads with POSIX shared-memory segments created mode `0666` (`internal/storage/ram/ram_arrow_store.cpp`, `internal/ring/ring.cpp`). That is the mechanism the zero-copy data plane depends on — producers and consumers map the segments directly, which is why payload bytes never pass through the service — and it is also the strongest assumption the deployment model makes:
+By default the RAM tier and the ring tier back payloads with POSIX shared-memory segments created mode `0666` (`internal/storage/ram/ram_arrow_store.cpp`, `internal/ring/ring.cpp`). That is the mechanism the zero-copy data plane depends on — producers and consumers map the segments directly, which is why payload bytes never pass through the service — and it is also the strongest assumption the deployment model makes:
 
 - Any local user, and any container sharing the host's `/dev/shm`, can read every payload resident in the RAM or ring tiers.
 - The same parties can write to those segments, undetected. The ring's generation counter guards a consumer against reading a slot the *producer* has recycled; it does not guard against a hostile writer.
 
-So do not co-locate untrusted workloads on the host or in containers sharing its IPC namespace. Restricting the segments further is not a configuration option, because a mode that excluded other users would exclude the clients as well; what bounds the exposure is which users have accounts on the box. `SECURITY.md` carries the same statement for readers arriving from the repository root.
+So do not co-locate untrusted workloads on the host or in containers sharing its IPC namespace. To narrow the segments to one group, set `storage.data_mode` (e.g. `"0660"`) and `storage.data_group`; clients and the gateway must then run in that group. The same mode and group apply to disk payload files on both levels, so access does not change when a payload moves between tiers. `SECURITY.md` covers this for readers arriving from the repository root.
 
 ## 7. Non-goals (explicit)
 

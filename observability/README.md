@@ -2,8 +2,11 @@
 
 Configuration for the local telemetry stack that `docker/docker-compose.observability.yml`
 brings up. Nothing here is required to run payload-manager — it is the
-collector, storage and dashboards you point it at when
-`PAYLOAD_MANAGER_ENABLE_OTEL=ON`.
+collector, storage and dashboards you point it at once
+`observability.metrics_enabled` / `tracing_enabled` are set in the runtime
+config. OpenTelemetry is compiled into the published images; a source build
+includes it whenever `opentelemetry-cpp` is installed
+(`-DPAYLOAD_MANAGER_ENABLE_OTEL` overrides).
 
 (This directory was called `grafana/` until it grew Alloy, Prometheus and Tempo
 configs alongside the dashboards.)
@@ -12,12 +15,12 @@ configs alongside the dashboards.)
 
 | Path | Component | What it does |
 |---|---|---|
-| `alloy/config.alloy` | Grafana Alloy | OTLP receiver. Takes traces, metrics and logs from payload-manager and fans them out to Prometheus and Tempo. |
+| `alloy/config.alloy` | Grafana Alloy | OTLP receiver. Takes traces and metrics from payload-manager and the gateway and forwards them to Tempo and Prometheus. Logs are not exported over OTLP; the services write structured logs to stderr. |
 | `prometheus/prometheus.yml` | Prometheus | Scrape config and retention for the metrics Alloy forwards. |
 | `tempo/tempo.yaml` | Tempo | Trace storage and query. |
 | `provisioning/datasources/` | Grafana | Wires Prometheus and Tempo in as datasources on first boot. |
 | `provisioning/dashboards/` | Grafana | Tells Grafana to load dashboards from `dashboards/`. |
-| `dashboards/payload-manager.json` | Grafana | The "Payload Manager" dashboard (20 panels). |
+| `dashboards/payload-manager.json` | Grafana | The "Payload Manager" dashboard, grouped into collapsible rows. |
 
 ## Running it
 
@@ -35,7 +38,7 @@ docker compose \
 |---|---|---|
 | Grafana | http://localhost:3000 | Dashboard is provisioned automatically |
 | Prometheus | http://localhost:9090 | |
-| Tempo | http://localhost:3200 | HTTP query API |
+| Tempo | http://localhost:3200 | HTTP query API (gRPC query on 9095, for Grafana's streaming search) |
 | Alloy UI | http://localhost:12345 | Useful for confirming data is arriving |
 
 payload-manager exports to Alloy on **4317** (OTLP gRPC); **4318** is OTLP HTTP,

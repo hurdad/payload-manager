@@ -9,17 +9,12 @@ This directory contains all Docker build and Docker Compose assets for Payload M
 - `Dockerfile.payloadctl` — `payloadctl` CLI image.
 - `Dockerfile.gateway` — multi-stage image: Node UI build → Go gateway build → distroless runtime. Embeds the compiled Svelte UI into the gateway binary. Runs as the distroless `nonroot` user; the healthcheck is the binary probing its own `/healthz`, because distroless carries neither a shell nor curl.
 
-  Configuration is by environment variable (or the equivalent flag):
-
-  | Variable | Flag | Default | Meaning |
-  | --- | --- | --- | --- |
-  | `GRPC_ADDR` | `-grpc-addr` | `localhost:50051` | payload-manager to proxy to |
-  | `HTTP_ADDR` | `-http-addr` | `:8080` | HTTP listen address |
-  | `DISK_ROOT_PATH` | `-disk-root` | `/var/lib/payload-manager/payloads` | Shared disk-tier root, for `GET /v1/payloads/{id}/download` |
-  | `CORS_ORIGINS` | `-cors-origins` | *(empty — CORS off)* | Comma-separated origins allowed to make cross-origin requests |
-  | `GRPC_CA` | `-grpc-ca` | *(empty — plaintext)* | PEM CA bundle for the payload-manager connection |
-  | `GRPC_SERVER_NAME` | `-grpc-server-name` | *(from the dial target)* | Name to verify against payload-manager's certificate |
-  | `TLS_CERT` / `TLS_KEY` | `-tls-cert` / `-tls-key` | *(empty — plain HTTP)* | Certificate and key to serve HTTPS with |
+  Configuration is by environment variable (or the equivalent flag); the full
+  table, including `SHM_ROOT_PATH` and `MAX_BODY_BYTES`, is in
+  [gateway/README.md](../gateway/README.md#configuration). The two that most
+  often need setting in a container are `GRPC_ADDR` (the payload-manager to
+  proxy to) and `DISK_ROOT_PATH` (the hot disk root, which must be the same
+  volume the server writes).
 
   Leave `CORS_ORIGINS` unset unless something genuinely needs it. The embedded UI
   is served from the gateway itself and `npm run dev` proxies `/v1` through vite,
@@ -114,6 +109,10 @@ Two consequences worth knowing:
 
 - **The arm64 builds queue.** There is one self-hosted board, so its builds run
   one at a time rather than in parallel with each other.
+- **Pull requests build arm64 on a hosted runner** (`ubuntu-24.04-arm`), not on
+  the board. A pull request from a fork runs unreviewed code, the board is a
+  long-lived machine, and nothing is pushed from a pull request anyway. Only
+  pushes to a branch or a `v*` tag use the board.
 - **Each build's digest must stay its own.** The digest each build hands to the
   manifest job is written to `${{ runner.temp }}/digests`, wiped first, and the
   step asserts the directory holds exactly one file. On a hosted runner — a

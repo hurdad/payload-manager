@@ -28,7 +28,7 @@ Payload IDs are 16 bytes. The API carries them as base64 in JSON and as URL-safe
 
 ## Development
 
-You need Node 20+, and a gateway connected to a running payload-manager. The quickest way to get one is `docker compose -f docker/docker-compose.gateway.yml up --build` from the repository root, which listens on :8080.
+You need a current Node (CI and the gateway image use Node 26), and a gateway connected to a running payload-manager. The quickest way to get one is `docker compose -f docker/docker-compose.gateway.yml up --build` from the repository root, which listens on :8080.
 
 ```bash
 npm ci

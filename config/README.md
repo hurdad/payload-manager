@@ -14,13 +14,14 @@ localhost and logs a warning saying so.
 
 ## Local / bare-metal
 
-- `runtime-with-gpu.yaml` - GPU-enabled, in-memory catalog, and the only file
-  here that declares a ring. Runs from this file alone with nothing to install;
-  payload references do not survive a restart. `examples/cpp/ring_example.cpp`
-  targets its `example` ring.
+- `runtime-with-gpu.yaml` - GPU-enabled, in-memory catalog. Runs from this file
+  alone with nothing to install; payload references do not survive a restart.
+  It declares the `example` ring that `examples/cpp/ring_example.cpp` targets,
+  as do the `runtime-docker-memory`, `-postgres`, `-otel-postgres` and `-tls`
+  files.
 - `runtime-with-gpu-postgres.yaml` - the same deployment backed by PostgreSQL.
 - `runtime-no-gpu.yaml` - no GPU tier, PostgreSQL.
-- `runtime-disk-hot-cold.yaml` - two local durable levels: NVMe for warm
+- `runtime-hot-cold-disk.yaml` - two local durable levels: NVMe for warm
   payloads, HDD for cold bulk, demoting RAM -> disk -> cold disk -> object.
   The `disk_cold` block is what enables `TIER_DISK_COLD`; omit it and the chain
   reverts to RAM -> disk -> object. See [Cold Disk Tier](../docs/DISK_COLD_TIER.md).
@@ -63,6 +64,11 @@ predating them works unchanged:
 ```yaml
 server:
   bind_address: "0.0.0.0:50051"
+
+  # Most threads the gRPC server runs calls on (0 or absent selects 1024).
+  # Each in-flight call holds one, and each live Subscribe holds one while it
+  # is connected; past the cap new calls get RESOURCE_EXHAUSTED.
+  max_threads: 1024
 
   # Additional listeners, same syntax. Lets one process serve a Unix socket to
   # node-local clients and TCP to everything else.

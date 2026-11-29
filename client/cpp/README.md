@@ -21,8 +21,9 @@ Optional flags:
 ## Basic usage
 
 ```cpp
-#include <grpcpp/create_channel.h>
-#include <grpcpp/security/credentials.h>
+#include <cstring>
+
+#include "client/cpp/channel.h"
 #include "client/cpp/client.h"
 
 using payload::manager::client::PayloadClient;
@@ -35,10 +36,10 @@ ARROW_ASSIGN_OR_RAISE(auto writable, client.AllocateWritableBuffer(1024));
 std::memset(writable.buffer->mutable_data(), 0x2A, writable.buffer->size());
 
 // 2) Commit so readers can resolve/acquire it
-ARROW_RETURN_NOT_OK(client.CommitPayload(writable.descriptor.id()));
+ARROW_RETURN_NOT_OK(client.CommitPayload(writable.descriptor.payload_id()));
 
 // 3) Acquire readable view
-ARROW_ASSIGN_OR_RAISE(auto readable, client.AcquireReadableBuffer(writable.descriptor.id()));
+ARROW_ASSIGN_OR_RAISE(auto readable, client.AcquireReadableBuffer(writable.descriptor.payload_id()));
 // ... consume readable.buffer ...
 
 // 4) Release read lease
@@ -75,10 +76,18 @@ add_subdirectory(third_party/payload-manager)
 `ring.h` adds the producer / consumer helpers for `TIER_RAM_RING`, layered on
 `PayloadClient`'s ring RPCs. Unlike the UUID-addressed tiers above, ring slots
 are pre-allocated by PM and addressed by position, so both sides work through
-handles that own a **server-side reservation**: PM has no reaper for an
-uncommitted slot or an unreleased lease, and leaking one retires that slot for
-the life of the PM process. Both handles are move-only and release on
-destruction — do not bypass them.
+handles that own a **server-side reservation**. An uncommitted slot or an
+unreleased lease keeps its slot out of rotation until PM reclaims it, which it
+does only once the ring is otherwise exhausted, and only after
+`slot_write_timeout_ms` (default 30 s) or `lease_ttl_ms` (default 60 s). That
+is a crash safety net, not something to rely on. Both handles are move-only and
+release on destruction; do not bypass them.
+
+Both helpers follow a server restart on their own. The server recreates each
+slot segment, and the next `Acquire` / `Lease` notices that the segment it had
+mapped was unlinked and maps the ring again. A `Lease` or `Slot` already held
+across the restart stays valid to read or drop, and a `RingSlotRef` from before
+the restart is refused as stale.
 
 Producer:
 
@@ -135,11 +144,19 @@ inert and slots stay mapped read-only.
 
 See complete end-to-end examples in `examples/cpp/`:
 
-- `round_trip_example.cpp`
-- `metadata_example.cpp`
-- `catalog_admin_example.cpp`
-- `stats_example.cpp`
-- `stream_example.cpp`
+| Example | Shows |
+|---|---|
+| `round_trip_example.cpp` | Allocate, write, commit, lease, read, release |
+| `allocate_example.cpp`, `read_example.cpp` | The two halves of that as separate programs |
+| `list_example.cpp` | Listing payloads, optionally by tier |
+| `metadata_example.cpp` | Metadata and metadata events |
+| `catalog_admin_example.cpp` | Lineage, promote, spill, delete |
+| `spill_example.cpp` | Spill a RAM payload to disk, promote it back, verify the bytes |
+| `stats_example.cpp` | Admin `Stats` |
+| `stream_example.cpp` | Streams: append, read, subscribe, consumer offsets |
+| `ring_example.cpp` | `RingProducer` / `RingConsumer` against the `example` ring |
+| `gpu_example.cpp` | GPU-tier allocation (CUDA builds) |
+| `tier_spill_stress.cpp` | Fills GPU, then RAM, to watch automatic eviction cascade down the tiers |
 
 ## Connecting to a TLS or authenticated deployment
 

@@ -155,15 +155,15 @@ box(320, 560, 244, 62, ["Observability", "metrics · traces · structured logs",
 group(628, 164, 506, 430, "Storage tiers  —  a demotion chain", "g3")
 box(668, 204, 236, 50, ["GPU", "CUDA IPC handle"], "tier")
 box(668, 306, 236, 50, ["RAM", "POSIX shared memory"], "tier")
-box(668, 408, 236, 50, ["Disk", "file"], "tier")
+box(668, 408, 236, 50, ["Disk", "hot files  ·  optional cold level"], "tier")
 box(668, 510, 236, 50, ["Object storage", "S3 / GCS / Azure"], "tier")
 box(940, 408, 170, 50, ["Void", "deleted, not moved"], "void")
 
 for y in (254, 356, 458):
     arrow(786, y, 786, y + 52, "spill", "spill", 812, y + 32)
 
-arrow(904, 229, 940, 418, "dash", "spill_target = TIER_VOID", 1025, 370, dash=True)
-arrow(904, 331, 940, 426, "dash", None, dash=True)
+# From RAM down only: GPU eviction always lands in RAM, whatever spill_target says.
+arrow(904, 331, 940, 426, "dash", "spill_target = TIER_VOID", 1025, 370, dash=True)
 arrow(904, 433, 940, 433, "dash", None, dash=True)
 
 # --------------------------------------------------------------- ring tier
