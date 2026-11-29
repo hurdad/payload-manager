@@ -316,6 +316,21 @@ TEST_F(ClientDataPathTest, MoveAssignmentCarriesPendingUploadsAndDropsTheTargets
   EXPECT_FALSE(fs::exists(ObjectFile(dropped->descriptor.payload_id())));
 }
 
+TEST_F(ClientDataPathTest, DeletingAnUncommittedObjectPayloadReleasesItsStagedBuffer) {
+  auto client = ObjectClient();
+  auto w      = client.AllocateWritableBuffer(1 << 20, v1::TIER_OBJECT);
+  ASSERT_TRUE(w.ok());
+  const auto                          id = w->descriptor.payload_id();
+  std::weak_ptr<arrow::MutableBuffer> staged(w->buffer);
+  w->buffer.reset();
+  ASSERT_FALSE(staged.expired()) << "the client stages the buffer until commit";
+
+  v1::DeleteRequest del;
+  *del.mutable_id() = id;
+  ASSERT_TRUE(client.Delete(del).ok());
+  EXPECT_TRUE(staged.expired()) << "held until the client is destroyed";
+}
+
 // ---------------------------------------------------------------------------
 // Validation and errors
 // ---------------------------------------------------------------------------

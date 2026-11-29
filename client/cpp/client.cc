@@ -651,8 +651,14 @@ arrow::Status PayloadClient::Unpin(const payload::manager::v1::UnpinRequest& req
 
 arrow::Status PayloadClient::Delete(const payload::manager::v1::DeleteRequest& request) const {
   google::protobuf::Empty response;
-  auto                    ctx = MakeContext();
-  return GrpcToArrow(catalog_stub_->Delete(ctx.get(), request, &response), "Delete");
+  auto                    ctx    = MakeContext();
+  auto                    status = GrpcToArrow(catalog_stub_->Delete(ctx.get(), request, &response), "Delete");
+  // An object-tier allocation deleted before CommitPayload: its staged upload
+  // buffer is never sent now, and was held until this client was destroyed.
+  if (status.ok() && ValidatePayloadIdValue(request.id()).ok()) {
+    (void)PendingObjectRegistry::Instance().Pop(this, UuidBytesToHex(request.id().value()));
+  }
+  return status;
 }
 
 arrow::Status PayloadClient::AddLineage(const payload::manager::v1::AddLineageRequest& request) const {
