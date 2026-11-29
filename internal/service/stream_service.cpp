@@ -326,6 +326,10 @@ void StreamService::BeginShutdown() {
   append_cv_.notify_all();
 }
 
+bool StreamService::AppendsMayComeFromElsewhere() const {
+  return ctx_.repository && ctx_.repository->SharedAcrossProcesses();
+}
+
 bool StreamService::ShuttingDown() {
   std::lock_guard lock(append_mu_);
   return shutting_down_;
@@ -374,6 +378,9 @@ void StreamService::Commit(const CommitRequest& req) {
     std::unique_lock<std::shared_mutex> stream_lock(StreamShard(req.stream()));
     auto                                tx = ctx_.repository->Begin();
 
+    if (req.consumer_group().empty()) {
+      throw payload::util::InvalidArgument("commit: missing consumer_group; set the group whose position this is");
+    }
     const auto stream = GetStreamOrThrow(*ctx_.repository, *tx, req.stream(), "commit");
 
     payload::db::model::StreamConsumerOffsetRecord offset;
@@ -392,12 +399,16 @@ GetCommittedResponse StreamService::GetCommitted(const GetCommittedRequest& req)
     std::shared_lock<std::shared_mutex> stream_lock(StreamShard(req.stream()));
     auto                                tx = ctx_.repository->Begin();
 
+    if (req.consumer_group().empty()) {
+      throw payload::util::InvalidArgument("get committed: missing consumer_group");
+    }
     const auto stream = GetStreamOrThrow(*ctx_.repository, *tx, req.stream(), "get committed");
 
     GetCommittedResponse resp;
     const auto           committed = ctx_.repository->GetConsumerOffset(*tx, stream.stream_id, req.consumer_group());
     if (committed.has_value()) {
       resp.set_offset(committed->offset);
+      resp.set_committed(true);
     }
     return resp;
   });

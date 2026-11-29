@@ -13,6 +13,10 @@ class PgRepository final : public db::Repository {
 
   std::unique_ptr<Transaction> Begin() override;
 
+  bool SharedAcrossProcesses() const override {
+    return true;
+  }
+
   Result                              InsertPayload(Transaction&, const model::PayloadRecord&) override;
   std::optional<model::PayloadRecord> GetPayload(Transaction&, const payload::util::UUID&) override;
   std::vector<model::PayloadRecord>   ListPayloads(Transaction&, const PayloadListQuery& query = {}) override;

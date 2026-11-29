@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -111,6 +112,13 @@ int main(int argc, char** argv) {
     auto socket_permissions = payload::runtime::ResolveSocketPermissions(config.server());
     (void)payload::storage::StorageFactory::DataPermissions(config.storage());     // a bad storage.data_mode fails here, before Build
     payload::storage::StorageFactory::ValidateObjectCompression(config.storage()); // and an unusable object codec
+    // gRPC needs a few threads of its own for polling, so a tiny cap would
+    // refuse every call; turn that away here rather than start unusable.
+    constexpr uint32_t kDefaultMaxThreads = 1024;
+    const uint32_t     max_threads        = config.server().max_threads() == 0 ? kDefaultMaxThreads : config.server().max_threads();
+    if (max_threads < 16) {
+      throw std::runtime_error("server.max_threads must be at least 16 (got " + std::to_string(max_threads) + ")");
+    }
 
     // ------------------------------------------------------------
     // Build application (dependency graph)
@@ -125,8 +133,9 @@ int main(int argc, char** argv) {
     // Start server
     // ------------------------------------------------------------
 
-    auto  server_holder = std::make_unique<Server>(bind_addresses, std::move(credentials), std::move(app->grpc_services));
-    auto& server        = *server_holder;
+    auto server_holder =
+        std::make_unique<Server>(bind_addresses, std::move(credentials), std::move(app->grpc_services), static_cast<int>(max_threads));
+    auto& server = *server_holder;
 
     // Register signal handlers before starting server to avoid race window.
     (void)std::signal(SIGINT, HandleSignal);
@@ -150,7 +159,8 @@ int main(int argc, char** argv) {
       }
       PAYLOAD_LOG_INFO("Payload Manager started", {payload::observability::StringField("bind_address", listening),
                                                    payload::observability::BoolField("tls", payload::runtime::TlsEnabled(config.server())),
-                                                   payload::observability::BoolField("auth", payload::runtime::AuthEnabled(config.server()))});
+                                                   payload::observability::BoolField("auth", payload::runtime::AuthEnabled(config.server())),
+                                                   payload::observability::IntField("max_threads", max_threads)});
     }
 
     while (g_running) std::this_thread::sleep_for(std::chrono::seconds(1));

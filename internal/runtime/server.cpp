@@ -9,8 +9,8 @@
 namespace payload::runtime {
 
 Server::Server(std::vector<std::string> bind_addresses, std::shared_ptr<::grpc::ServerCredentials> credentials,
-               std::vector<std::unique_ptr<::grpc::Service>> services)
-    : bind_addresses_(std::move(bind_addresses)), credentials_(std::move(credentials)), services_(std::move(services)) {
+               std::vector<std::unique_ptr<::grpc::Service>> services, int max_threads)
+    : bind_addresses_(std::move(bind_addresses)), credentials_(std::move(credentials)), services_(std::move(services)), max_threads_(max_threads) {
 }
 
 Server::~Server() {
@@ -32,6 +32,15 @@ void Server::Start() {
 
   for (const auto& service : services_) {
     builder.RegisterService(service.get());
+  }
+
+  // Without a quota the sync server starts a thread per concurrent call with
+  // no ceiling, so a burst of calls or subscribers grew the process until it
+  // ran out of memory instead of being refused.
+  if (max_threads_ > 0) {
+    ::grpc::ResourceQuota quota("payload-manager");
+    quota.SetMaxThreads(max_threads_);
+    builder.SetResourceQuota(quota);
   }
 
 #ifdef ENABLE_OTEL

@@ -1,5 +1,6 @@
 #include "memory_tx.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <vector>
 
@@ -70,16 +71,44 @@ void MemoryTransaction::CommitLocked() {
     std::erase_if(repo_.committed_.metadata_events, [&](const auto& e) { return e.id == key; });
   }
 
-  // Stream state: merge streams / entries that this transaction modified by
-  // replacing only keys present in the working_ diff vs. the snapshot.
-  // For simplicity, replace the entire stream state (streams are rarely
-  // written concurrently in practice).
-  repo_.committed_.streams            = working_.streams;
-  repo_.committed_.stream_name_to_id  = working_.stream_name_to_id;
-  repo_.committed_.stream_entries     = working_.stream_entries;
-  repo_.committed_.consumer_offsets   = working_.consumer_offsets;
-  repo_.committed_.next_stream_offset = working_.next_stream_offset;
-  repo_.committed_.next_stream_id     = working_.next_stream_id;
+  // Stream state, per stream like payloads above. It used to replace all of
+  // it with this transaction's snapshot, so any transaction that committed
+  // after an append it had not seen -- a payload Allocate, an append to a
+  // different stream -- erased that append, and the next one reused its
+  // offsets. Appends to one stream are serialized by StreamService, which
+  // holds the stream's lock from before Begin until after Commit, so the
+  // snapshot of a stream this transaction writes is current.
+  auto& c = repo_.committed_;
+  for (const uint64_t id : modified_stream_ids_) {
+    const auto it = working_.streams.find(id);
+    if (it == working_.streams.end()) { // deleted here
+      if (const auto cit = c.streams.find(id); cit != c.streams.end()) {
+        const auto key = MemoryRepository::StreamNameKey(cit->second.stream_namespace, cit->second.name);
+        if (const auto nit = c.stream_name_to_id.find(key); nit != c.stream_name_to_id.end() && nit->second == id) c.stream_name_to_id.erase(nit);
+        c.streams.erase(cit);
+      }
+      c.stream_entries.erase(id);
+      c.next_stream_offset.erase(id);
+      std::erase_if(c.consumer_offsets, [&](const auto& kv) { return kv.second.stream_id == id; });
+      continue;
+    }
+    c.streams[id]                                                                                      = it->second;
+    c.stream_name_to_id[MemoryRepository::StreamNameKey(it->second.stream_namespace, it->second.name)] = id;
+    if (const auto eit = working_.stream_entries.find(id); eit != working_.stream_entries.end()) {
+      c.stream_entries[id] = eit->second;
+    } else {
+      c.stream_entries.erase(id);
+    }
+    if (const auto oit = working_.next_stream_offset.find(id); oit != working_.next_stream_offset.end()) {
+      c.next_stream_offset[id] = std::max(c.next_stream_offset[id], oit->second);
+    }
+  }
+  for (const auto& key : modified_offset_keys_) {
+    const auto it = working_.consumer_offsets.find(key);
+    // Skip a group whose stream another transaction deleted meanwhile.
+    if (it != working_.consumer_offsets.end() && c.streams.contains(it->second.stream_id)) c.consumer_offsets[key] = it->second;
+  }
+  c.next_stream_id = std::max(c.next_stream_id, working_.next_stream_id);
 
   repo_.committed_version_++;
   committed_ = true;

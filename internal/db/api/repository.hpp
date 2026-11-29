@@ -56,6 +56,13 @@ class Repository {
  public:
   virtual ~Repository() = default;
 
+  // Whether other processes may write this repository too (several server
+  // instances on one Postgres). In-process change notification then misses
+  // their writes, so anything waiting on one has to re-read as well.
+  virtual bool SharedAcrossProcesses() const {
+    return false;
+  }
+
   // ---------------------------------------------------------------------
   // Transactions
   // ---------------------------------------------------------------------

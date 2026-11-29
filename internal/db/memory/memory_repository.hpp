@@ -13,7 +13,7 @@ namespace payload::db::memory {
 
 class MemoryTransaction;
 
-class MemoryRepository final : public db::Repository {
+class MemoryRepository : public db::Repository {
  public:
   MemoryRepository();
 
@@ -73,7 +73,10 @@ class MemoryRepository final : public db::Repository {
   // Whether `id` (canonical UUID text) names a payload in `s`. The foreign
   // keys Postgres enforces on metadata, events and lineage, checked here.
   static bool PayloadExists(const State& s, const std::string& id);
-  void        ReleaseLocks(std::unordered_set<payload::util::UUID>& held);
+  // Keys of stream_name_to_id and consumer_offsets.
+  static std::string StreamNameKey(const std::string& stream_namespace, const std::string& name);
+  static std::string OffsetKey(uint64_t stream_id, const std::string& consumer_group);
+  void               ReleaseLocks(std::unordered_set<payload::util::UUID>& held);
 
   std::mutex mutex_;
   State      committed_;

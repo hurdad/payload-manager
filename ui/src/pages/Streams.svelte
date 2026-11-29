@@ -77,7 +77,8 @@
     }
     try {
       const r = await api.getCommitted(selected.namespace, selected.name, consumerGroup);
-      committedOffset = r?.offset ?? null;
+      // offset is 0 for a group that never committed; committed tells them apart.
+      committedOffset = r?.committed ? (r.offset ?? '0') : null;
     } catch (e) {
       consumerError = e.message;
     }

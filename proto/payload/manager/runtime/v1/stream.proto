@@ -130,7 +130,10 @@ message AppendRequest {
 }
 
 message AppendItem {
-  payload.manager.core.v1.PayloadID payload_id = 1; // must exist in payload manager
+  // Should name a committed payload. The server does not check: entries can
+  // also outlive the payloads they name (TTL, delete), so consumers resolve
+  // each payload_id and handle NOT_FOUND.
+  payload.manager.core.v1.PayloadID payload_id = 1;
   google.protobuf.Timestamp event_time = 2;
   uint64 duration_ns = 3;
   map<string,string> tags = 4;
@@ -173,8 +176,16 @@ message ReadResponse {
 // This is the primary realtime processing interface.
 //
 // Backpressure:
-//   max_inflight controls outstanding unacked messages.
-//   Flow is naturally limited by gRPC TCP window.
+//   Flow is limited by the gRPC/HTTP2 window (max_inflight is not used yet).
+//
+// Retention:
+//   Entries trimmed by retention are skipped: a subscriber that falls behind
+//   resumes at the oldest retained entry. Offsets are contiguous, so a jump
+//   in offset is how a consumer detects it.
+//
+// Shutdown:
+//   The call ends with UNAVAILABLE when the server stops; resume from the
+//   last offset received.
 // ============================================================================
 message SubscribeRequest {
   StreamID stream = 1;
@@ -186,7 +197,8 @@ message SubscribeRequest {
     bool from_latest = 4;    // live only
   }
 
-  // advisory backpressure window
+  // Reserved for an advisory backpressure window; the server ignores it
+  // today. Flow is bounded by the gRPC/HTTP2 window.
   uint32 max_inflight = 5;
 }
 
@@ -216,7 +228,12 @@ message GetCommittedRequest {
 }
 
 message GetCommittedResponse {
+  // The group's last committed offset; 0 when committed is false.
   uint64 offset = 1;
+  // False when the group has never committed on this stream, which offset
+  // alone cannot tell apart from a committed offset 0. (A field rather than
+  // proto3 `optional`: the grpcio-tools that Ubuntu ships is too old for it.)
+  bool committed = 2;
 }
 
 

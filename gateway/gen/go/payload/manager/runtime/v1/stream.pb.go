@@ -377,8 +377,11 @@ func (x *AppendRequest) GetItems() []*AppendItem {
 }
 
 type AppendItem struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PayloadId     *v1.PayloadID          `protobuf:"bytes,1,opt,name=payload_id,json=payloadId,proto3" json:"payload_id,omitempty"` // must exist in payload manager
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Should name a committed payload. The server does not check: entries can
+	// also outlive the payloads they name (TTL, delete), so consumers resolve
+	// each payload_id and handle NOT_FOUND.
+	PayloadId     *v1.PayloadID          `protobuf:"bytes,1,opt,name=payload_id,json=payloadId,proto3" json:"payload_id,omitempty"`
 	EventTime     *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=event_time,json=eventTime,proto3" json:"event_time,omitempty"`
 	DurationNs    uint64                 `protobuf:"varint,3,opt,name=duration_ns,json=durationNs,proto3" json:"duration_ns,omitempty"`
 	Tags          map[string]string      `protobuf:"bytes,4,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
@@ -625,8 +628,18 @@ func (x *ReadResponse) GetEntries() []*StreamEntry {
 //
 // Backpressure:
 //
-//	max_inflight controls outstanding unacked messages.
-//	Flow is naturally limited by gRPC TCP window.
+//	Flow is limited by the gRPC/HTTP2 window (max_inflight is not used yet).
+//
+// Retention:
+//
+//	Entries trimmed by retention are skipped: a subscriber that falls behind
+//	resumes at the oldest retained entry. Offsets are contiguous, so a jump
+//	in offset is how a consumer detects it.
+//
+// Shutdown:
+//
+//	The call ends with UNAVAILABLE when the server stops; resume from the
+//	last offset received.
 //
 // ============================================================================
 type SubscribeRequest struct {
@@ -640,7 +653,8 @@ type SubscribeRequest struct {
 	//	*SubscribeRequest_FromBeginning
 	//	*SubscribeRequest_FromLatest
 	Start isSubscribeRequest_Start `protobuf_oneof:"start"`
-	// advisory backpressure window
+	// Reserved for an advisory backpressure window; the server ignores it
+	// today. Flow is bounded by the gRPC/HTTP2 window.
 	MaxInflight   uint32 `protobuf:"varint,5,opt,name=max_inflight,json=maxInflight,proto3" json:"max_inflight,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -911,8 +925,13 @@ func (x *GetCommittedRequest) GetConsumerGroup() string {
 }
 
 type GetCommittedResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Offset        uint64                 `protobuf:"varint,1,opt,name=offset,proto3" json:"offset,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The group's last committed offset; 0 when committed is false.
+	Offset uint64 `protobuf:"varint,1,opt,name=offset,proto3" json:"offset,omitempty"`
+	// False when the group has never committed on this stream, which offset
+	// alone cannot tell apart from a committed offset 0. (A field rather than
+	// proto3 `optional`: the grpcio-tools that Ubuntu ships is too old for it.)
+	Committed     bool `protobuf:"varint,2,opt,name=committed,proto3" json:"committed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -952,6 +971,13 @@ func (x *GetCommittedResponse) GetOffset() uint64 {
 		return x.Offset
 	}
 	return 0
+}
+
+func (x *GetCommittedResponse) GetCommitted() bool {
+	if x != nil {
+		return x.Committed
+	}
+	return false
 }
 
 // ============================================================================
@@ -1142,9 +1168,10 @@ const file_payload_manager_runtime_v1_stream_proto_rawDesc = "" +
 	"\x06offset\x18\x03 \x01(\x04R\x06offset\"z\n" +
 	"\x13GetCommittedRequest\x12<\n" +
 	"\x06stream\x18\x01 \x01(\v2$.payload.manager.runtime.v1.StreamIDR\x06stream\x12%\n" +
-	"\x0econsumer_group\x18\x02 \x01(\tR\rconsumerGroup\".\n" +
+	"\x0econsumer_group\x18\x02 \x01(\tR\rconsumerGroup\"L\n" +
 	"\x14GetCommittedResponse\x12\x16\n" +
-	"\x06offset\x18\x01 \x01(\x04R\x06offset\"\x91\x01\n" +
+	"\x06offset\x18\x01 \x01(\x04R\x06offset\x12\x1c\n" +
+	"\tcommitted\x18\x02 \x01(\bR\tcommitted\"\x91\x01\n" +
 	"\x0fGetRangeRequest\x12<\n" +
 	"\x06stream\x18\x01 \x01(\v2$.payload.manager.runtime.v1.StreamIDR\x06stream\x12!\n" +
 	"\fstart_offset\x18\x02 \x01(\x04R\vstartOffset\x12\x1d\n" +

@@ -15,15 +15,16 @@ uint64_t NowMs() {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
 }
 
-std::string StreamNameKey(const std::string& stream_namespace, const std::string& name) {
-  return stream_namespace + "#" + name;
+} // namespace
+
+// Length-prefixed: "a#b" + "c" and "a" + "b#c" used to share a key.
+std::string MemoryRepository::StreamNameKey(const std::string& stream_namespace, const std::string& name) {
+  return std::to_string(stream_namespace.size()) + ":" + stream_namespace + "#" + name;
 }
 
-std::string OffsetKey(uint64_t stream_id, const std::string& consumer_group) {
+std::string MemoryRepository::OffsetKey(uint64_t stream_id, const std::string& consumer_group) {
   return std::to_string(stream_id) + "#" + consumer_group;
 }
-
-} // namespace
 
 MemoryRepository::MemoryRepository() = default;
 
@@ -260,7 +261,8 @@ std::vector<model::LineageRecord> MemoryRepository::GetChildren(Transaction& t, 
 }
 
 Result MemoryRepository::CreateStream(Transaction& t, model::StreamRecord& r) {
-  auto&      s   = TX(t).Mutable();
+  auto&      tx  = TX(t);
+  auto&      s   = tx.Mutable();
   const auto key = StreamNameKey(r.stream_namespace, r.name);
   if (s.stream_name_to_id.contains(key)) {
     return Result::Err(ErrorCode::AlreadyExists);
@@ -278,6 +280,7 @@ Result MemoryRepository::CreateStream(Transaction& t, model::StreamRecord& r) {
   s.streams[r.stream_id]   = r;
   s.stream_name_to_id[key] = r.stream_id;
   s.next_stream_offset.try_emplace(r.stream_id, 0);
+  tx.modified_stream_ids_.insert(r.stream_id);
   return Result::Ok();
 }
 
@@ -311,11 +314,13 @@ Result MemoryRepository::DeleteStreamByName(Transaction& t, const std::string& s
 }
 
 Result MemoryRepository::DeleteStreamById(Transaction& t, uint64_t stream_id) {
-  auto&      s   = TX(t).Mutable();
+  auto&      tx  = TX(t);
+  auto&      s   = tx.Mutable();
   const auto sit = s.streams.find(stream_id);
   if (sit == s.streams.end()) {
     return Result::Ok();
   }
+  tx.modified_stream_ids_.insert(stream_id);
 
   s.stream_name_to_id.erase(StreamNameKey(sit->second.stream_namespace, sit->second.name));
   s.streams.erase(stream_id);
@@ -333,10 +338,12 @@ Result MemoryRepository::DeleteStreamById(Transaction& t, uint64_t stream_id) {
 }
 
 Result MemoryRepository::AppendStreamEntries(Transaction& t, uint64_t stream_id, std::vector<model::StreamEntryRecord>& entries) {
-  auto& s = TX(t).Mutable();
+  auto& tx = TX(t);
+  auto& s  = tx.Mutable();
   if (!s.streams.contains(stream_id)) {
     return Result::Err(ErrorCode::NotFound);
   }
+  tx.modified_stream_ids_.insert(stream_id);
 
   uint64_t next_offset    = s.next_stream_offset[stream_id];
   auto&    stream_entries = s.stream_entries[stream_id];
@@ -405,7 +412,8 @@ std::vector<model::StreamEntryRecord> MemoryRepository::ReadStreamEntriesRange(T
 }
 
 Result MemoryRepository::TrimStreamEntriesToMaxCount(Transaction& t, uint64_t stream_id, uint64_t max_entries) {
-  auto& s  = TX(t).Mutable();
+  auto& tx = TX(t);
+  auto& s  = tx.Mutable();
   auto  it = s.stream_entries.find(stream_id);
   if (it == s.stream_entries.end() || max_entries == 0) {
     return Result::Ok();
@@ -416,17 +424,20 @@ Result MemoryRepository::TrimStreamEntriesToMaxCount(Transaction& t, uint64_t st
     return Result::Ok();
   }
 
+  tx.modified_stream_ids_.insert(stream_id);
   const auto remove_count = entries.size() - static_cast<size_t>(max_entries);
   entries.erase(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(remove_count));
   return Result::Ok();
 }
 
 Result MemoryRepository::DeleteStreamEntriesOlderThan(Transaction& t, uint64_t stream_id, uint64_t min_append_time_ms) {
-  auto& s  = TX(t).Mutable();
+  auto& tx = TX(t);
+  auto& s  = tx.Mutable();
   auto  it = s.stream_entries.find(stream_id);
   if (it == s.stream_entries.end()) {
     return Result::Ok();
   }
+  tx.modified_stream_ids_.insert(stream_id);
 
   auto& entries = it->second;
   entries.erase(std::remove_if(entries.begin(), entries.end(),
@@ -436,7 +447,8 @@ Result MemoryRepository::DeleteStreamEntriesOlderThan(Transaction& t, uint64_t s
 }
 
 Result MemoryRepository::CommitConsumerOffset(Transaction& t, const model::StreamConsumerOffsetRecord& record) {
-  auto& s = TX(t).Mutable();
+  auto& tx = TX(t);
+  auto& s  = tx.Mutable();
   if (!s.streams.contains(record.stream_id)) {
     return Result::Err(ErrorCode::NotFound);
   }
@@ -445,7 +457,9 @@ Result MemoryRepository::CommitConsumerOffset(Transaction& t, const model::Strea
   if (updated.updated_at_ms == 0) {
     updated.updated_at_ms = NowMs();
   }
-  s.consumer_offsets[OffsetKey(updated.stream_id, updated.consumer_group)] = std::move(updated);
+  const auto key          = OffsetKey(updated.stream_id, updated.consumer_group);
+  s.consumer_offsets[key] = std::move(updated);
+  tx.modified_offset_keys_.insert(key);
   return Result::Ok();
 }
 

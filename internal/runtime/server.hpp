@@ -17,8 +17,11 @@ class Server {
   /// Neither is derived from config here — see internal/runtime/credentials.hpp
   /// for that — so a test can start a server without a RuntimeConfig, and so
   /// the "what do we listen with" decision has one home.
+  ///
+  /// `max_threads` caps the threads that run calls (ServerConfig.max_threads);
+  /// 0 leaves gRPC's default, which is unbounded.
   Server(std::vector<std::string> bind_addresses, std::shared_ptr<::grpc::ServerCredentials> credentials,
-         std::vector<std::unique_ptr<::grpc::Service>> services);
+         std::vector<std::unique_ptr<::grpc::Service>> services, int max_threads = 0);
   ~Server();
 
   Server(const Server&)            = delete;
@@ -37,6 +40,7 @@ class Server {
   std::shared_ptr<::grpc::ServerCredentials>    credentials_;
   std::vector<std::unique_ptr<::grpc::Service>> services_;
   std::unique_ptr<::grpc::Server>               grpc_server_;
+  int                                           max_threads_ = 0;
 };
 
 } // namespace payload::runtime

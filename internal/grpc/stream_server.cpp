@@ -48,6 +48,14 @@ StreamServer::StreamServer(std::shared_ptr<payload::service::StreamService> svc,
   }
 }
 
+namespace {
+// What a subscriber gets when the server stops under it. It used to be OK,
+// which reads as "the stream is finished" and stopped clients from retrying.
+::grpc::Status ShutdownStatus() {
+  return {::grpc::StatusCode::UNAVAILABLE, "server shutting down; resubscribe from the last offset received"};
+}
+} // namespace
+
 ::grpc::Status StreamServer::Subscribe(::grpc::ServerContext* ctx, const payload::manager::v1::SubscribeRequest* req,
                                        ::grpc::ServerWriter<payload::manager::v1::SubscribeResponse>* writer) {
   try {
@@ -71,11 +79,18 @@ StreamServer::StreamServer(std::shared_ptr<payload::service::StreamService> svc,
       if (batch.responses.empty()) {
         // Caught up: wait for an append to this stream, and query only once
         // there is one. It used to query every 50 ms, a transaction each
-        // time. The timeout is only for noticing a client that went away.
+        // time. On a repository only this process writes, the timeout is only
+        // for noticing a client that went away. On a shared one (several
+        // instances on one Postgres) an append through another instance never
+        // wakes this wait, so a timeout re-reads too; before, such a
+        // subscriber saw nothing until something was appended through its own
+        // instance.
+        const bool shared = service_->AppendsMayComeFromElsewhere();
         for (;;) {
-          if (ctx->IsCancelled() || service_->ShuttingDown()) return ::grpc::Status::OK;
+          if (ctx->IsCancelled()) return ::grpc::Status::OK;
+          if (service_->ShuttingDown()) return ShutdownStatus();
           const uint64_t now = service_->WaitForAppend(req->stream(), seen, poll_interval_);
-          if (now != seen) {
+          if (now != seen || shared) {
             seen = now;
             break;
           }
@@ -84,7 +99,8 @@ StreamServer::StreamServer(std::shared_ptr<payload::service::StreamService> svc,
         // A full batch may have more behind it: read on at once.
         seen = service_->AppendSequence(req->stream());
       }
-      if (ctx->IsCancelled() || service_->ShuttingDown()) break;
+      if (ctx->IsCancelled()) break;
+      if (service_->ShuttingDown()) return ShutdownStatus();
       poll_req.set_offset(batch.next_offset);
       batch = service_->PollSubscribe(poll_req);
     }

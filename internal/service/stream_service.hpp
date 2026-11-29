@@ -57,6 +57,11 @@ class StreamService {
   void BeginShutdown();
   bool ShuttingDown();
 
+  // True when appends can arrive through another server instance, which
+  // NotifyAppend never sees. A caught-up subscriber then re-reads on each
+  // wait timeout instead of only when woken.
+  bool AppendsMayComeFromElsewhere() const;
+
   void Commit(const payload::manager::v1::CommitRequest& req);
 
   payload::manager::v1::GetCommittedResponse GetCommitted(const payload::manager::v1::GetCommittedRequest& req);

@@ -327,6 +327,22 @@ void VerifyStreamReadWrite(Repository& repo, const std::string& stream_namespace
   }
 
   {
+    // Age retention empties the stream; the next append still continues the
+    // numbering. Postgres derived offsets from the entries left, and reused 0.
+    auto tx = repo.Begin();
+    assert(repo.DeleteStreamEntriesOlderThan(*tx, stream.stream_id, 4102444800000 /* 2100-01-01 */));
+    assert(repo.ReadStreamEntries(*tx, stream.stream_id, 0, std::nullopt, std::nullopt).empty());
+    std::vector<StreamEntryRecord> next{StreamEntryRecord{.payload_uuid = payload::util::ToString(payload::util::GenerateUUID())}};
+    assert(repo.AppendStreamEntries(*tx, stream.stream_id, next));
+    assert(next[0].offset == 3);
+    // Count retention after the gap keeps the newest entry only.
+    assert(repo.TrimStreamEntriesToMaxCount(*tx, stream.stream_id, 1));
+    auto remaining = repo.ReadStreamEntries(*tx, stream.stream_id, 0, std::nullopt, std::nullopt);
+    assert(remaining.size() == 1 && remaining[0].offset == 3);
+    tx->Commit();
+  }
+
+  {
     auto tx = repo.Begin();
 
     StreamConsumerOffsetRecord offset{.stream_id = stream.stream_id, .consumer_group = stream_name + "-cg", .offset = 2, .updated_at_ms = 4500};

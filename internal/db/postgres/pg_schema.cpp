@@ -89,6 +89,24 @@ void BootstrapSchema(const std::string& conninfo) {
       "  END IF; "
       "END $$;");
 
+  // The next offset each stream assigns. Offsets used to be MAX(offset)+1 over
+  // the entries still stored, so once age retention removed every entry the
+  // stream numbered from 0 again -- the reuse stream.proto rules out, and a
+  // subscriber waiting past the old tail never saw the new entries. Existing
+  // streams start after the highest offset they hold.
+  tx.exec(
+      "DO $$ BEGIN "
+      "  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='streams' AND column_name='next_offset') THEN "
+      "    ALTER TABLE streams ADD COLUMN next_offset BIGINT NOT NULL DEFAULT 0; "
+      "    UPDATE streams s SET next_offset = m.n "
+      "      FROM (SELECT stream_id, MAX(\"offset\") + 1 AS n FROM stream_entries GROUP BY stream_id) m "
+      "      WHERE s.stream_id = m.stream_id; "
+      "  END IF; "
+      "END $$;");
+  // Age retention deletes by append_time on every append; without this it
+  // scanned the whole stream each time.
+  tx.exec("CREATE INDEX IF NOT EXISTS stream_entries_append_time_idx ON stream_entries (stream_id, append_time);");
+
   // Catalog labels: a flat JSON object of strings, matched by containment.
   tx.exec("ALTER TABLE payload ADD COLUMN IF NOT EXISTS labels JSONB NOT NULL DEFAULT '{}'::jsonb;");
   tx.exec("CREATE INDEX IF NOT EXISTS payload_labels_idx ON payload USING GIN (labels jsonb_path_ops);");

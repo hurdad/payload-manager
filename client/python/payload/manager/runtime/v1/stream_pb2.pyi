@@ -151,10 +151,12 @@ class GetCommittedRequest(_message.Message):
     def __init__(self, stream: _Optional[_Union[StreamID, _Mapping]] = ..., consumer_group: _Optional[str] = ...) -> None: ...
 
 class GetCommittedResponse(_message.Message):
-    __slots__ = ("offset",)
+    __slots__ = ("offset", "committed")
     OFFSET_FIELD_NUMBER: _ClassVar[int]
+    COMMITTED_FIELD_NUMBER: _ClassVar[int]
     offset: int
-    def __init__(self, offset: _Optional[int] = ...) -> None: ...
+    committed: bool
+    def __init__(self, offset: _Optional[int] = ..., committed: _Optional[bool] = ...) -> None: ...
 
 class GetRangeRequest(_message.Message):
     __slots__ = ("stream", "start_offset", "end_offset")

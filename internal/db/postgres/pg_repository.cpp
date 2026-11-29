@@ -428,8 +428,13 @@ Result PgRepository::DeleteStreamById(Transaction& t, uint64_t stream_id) {
 
 Result PgRepository::AppendStreamEntries(Transaction& t, uint64_t stream_id, std::vector<model::StreamEntryRecord>& entries) {
   try {
-    auto     max_res     = TX(t).Work().exec("SELECT COALESCE(MAX(\"offset\"), -1) FROM stream_entries WHERE stream_id=$1;", pqxx::params{stream_id});
-    uint64_t next_offset = max_res[0][0].as<int64_t>() + 1;
+    if (entries.empty()) return Result::Ok();
+    // Reserves the offsets and locks the stream row until commit, so appends
+    // to one stream serialize here even across server instances.
+    auto reserved = TX(t).Work().exec("UPDATE streams SET next_offset = next_offset + $2 WHERE stream_id=$1 RETURNING next_offset - $2;",
+                                      pqxx::params{stream_id, static_cast<int64_t>(entries.size())});
+    if (reserved.empty()) return Result::Err(ErrorCode::NotFound);
+    uint64_t next_offset = reserved[0][0].as<uint64_t>();
 
     for (auto& e : entries) {
       e.stream_id = stream_id;
@@ -555,12 +560,12 @@ Result PgRepository::TrimStreamEntriesToMaxCount(Transaction& t, uint64_t stream
   }
 
   try {
+    // Offsets are contiguous from next_offset down, so the newest max_entries
+    // are those at or above next_offset - max_entries: a range delete on the
+    // primary key. It used to COUNT(*) the whole stream on every append.
     TX(t).Work().exec(
         "DELETE FROM stream_entries "
-        "WHERE stream_id=$1 AND \"offset\" IN ("
-        "SELECT \"offset\" FROM stream_entries WHERE stream_id=$1 ORDER BY \"offset\" ASC "
-        "LIMIT GREATEST((SELECT COUNT(*)::bigint FROM stream_entries WHERE stream_id=$1) - $2::bigint, 0)"
-        ");",
+        "WHERE stream_id=$1 AND \"offset\" < (SELECT next_offset FROM streams WHERE stream_id=$1) - $2::bigint;",
         pqxx::params{stream_id, max_entries});
     return Result::Ok();
   } catch (const std::exception& e) {

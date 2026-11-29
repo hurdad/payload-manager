@@ -408,7 +408,7 @@
           },
           {
             "name": "maxInflight",
-            "description": "advisory backpressure window",
+            "description": "Reserved for an advisory backpressure window; the server ignores it\ntoday. Flow is bounded by the gRPC/HTTP2 window.",
             "in": "query",
             "required": false,
             "type": "integer",
@@ -481,7 +481,7 @@
       "properties": {
         "payloadId": {
           "$ref": "#/definitions/v1PayloadID",
-          "title": "must exist in payload manager"
+          "description": "Should name a committed payload. The server does not check: entries can\nalso outlive the payloads they name (TTL, delete), so consumers resolve\neach payload_id and handle NOT_FOUND."
         },
         "eventTime": {
           "type": "string",
@@ -534,7 +534,12 @@
       "properties": {
         "offset": {
           "type": "string",
-          "format": "uint64"
+          "format": "uint64",
+          "description": "The group's last committed offset; 0 when committed is false."
+        },
+        "committed": {
+          "type": "boolean",
+          "title": "False when the group has never committed on this stream, which offset\nalone cannot tell apart from a committed offset 0. (A field rather than\nproto3 `optional`: the grpcio-tools that Ubuntu ships is too old for it.)"
         }
       }
     },

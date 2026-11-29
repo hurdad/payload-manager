@@ -64,6 +64,14 @@ message ServerConfig {
   // credentials, and shipping bearer tokens over cleartext would undo the point
   // of having them. Configuring auth without tls is a startup failure.
   AuthConfig auth = 3;
+
+  // Most threads the gRPC server may use to run calls. The server uses the
+  // synchronous API, where every in-flight call holds a thread until it
+  // returns, and a Subscribe holds one for as long as the subscriber stays
+  // connected. Past the cap a new call fails with RESOURCE_EXHAUSTED rather
+  // than the process growing threads without bound. 0 selects 1024. Size it
+  // above the live subscribers plus the expected concurrent calls.
+  uint32 max_threads = 7;
 }
 
 message TlsConfig {
@@ -353,10 +361,11 @@ message LoggingConfig {
 
 message StreamConfig {
   // How long an idle Subscribe waits for an append before checking whether
-  // its client is still there. Appends wake subscribers at once, so this does
-  // not affect delivery latency, and an idle subscriber queries the database
-  // only when its stream has had an append. Defaults to 1000 ms when unset
-  // (zero).
+  // its client is still there. Appends through this instance wake
+  // subscribers at once. On Postgres, where other instances may append too,
+  // each timeout also re-reads the stream, so this is the most an append
+  // through another instance waits to be delivered. Defaults to 1000 ms when
+  // unset (zero).
   uint32 subscribe_poll_interval_ms = 1;
 }
 

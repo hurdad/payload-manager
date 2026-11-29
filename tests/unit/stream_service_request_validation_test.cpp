@@ -1,5 +1,5 @@
 // Stream requests refused for their shape: an oversized range, a malformed
-// payload id, a tag that is not UTF-8.
+// payload id, a tag that is not UTF-8, a missing consumer group.
 
 #include <gtest/gtest.h>
 
@@ -59,6 +59,46 @@ TEST(StreamServiceValidation, AStreamTagThatIsNotUtf8IsRefusedNotStoredBlank) {
   item->mutable_payload_id()->set_value(std::string(16, 'c'));
   (*item->mutable_tags())["camera"] = std::string("\xff\xfe", 2);
   EXPECT_THROW(streams.Append(append), payload::util::InvalidArgument);
+}
+
+} // namespace
+
+namespace {
+
+TEST(StreamServiceValidation, GetCommittedTellsNeverCommittedFromCommittedZero) {
+  payload::service::StreamService streams(ServiceCtx(std::make_shared<payload::db::memory::MemoryRepository>()));
+  CreateStreamRequest             create;
+  create.mutable_stream()->set_name("groups");
+  streams.CreateStream(create);
+
+  payload::manager::v1::GetCommittedRequest get;
+  *get.mutable_stream() = create.stream();
+  get.set_consumer_group("g");
+  EXPECT_FALSE(streams.GetCommitted(get).committed());
+
+  payload::manager::v1::CommitRequest commit;
+  *commit.mutable_stream() = create.stream();
+  commit.set_consumer_group("g");
+  commit.set_offset(0);
+  streams.Commit(commit);
+  const auto resp = streams.GetCommitted(get);
+  ASSERT_TRUE(resp.committed());
+  EXPECT_EQ(resp.offset(), 0u);
+}
+
+TEST(StreamServiceValidation, AnEmptyConsumerGroupIsInvalidArgument) {
+  payload::service::StreamService streams(ServiceCtx(std::make_shared<payload::db::memory::MemoryRepository>()));
+  CreateStreamRequest             create;
+  create.mutable_stream()->set_name("nogroup");
+  streams.CreateStream(create);
+
+  payload::manager::v1::CommitRequest commit;
+  *commit.mutable_stream() = create.stream();
+  commit.set_offset(1);
+  EXPECT_THROW(streams.Commit(commit), payload::util::InvalidArgument);
+  payload::manager::v1::GetCommittedRequest get;
+  *get.mutable_stream() = create.stream();
+  EXPECT_THROW(streams.GetCommitted(get), payload::util::InvalidArgument);
 }
 
 } // namespace
