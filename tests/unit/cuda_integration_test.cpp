@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 #include "internal/storage/gpu/cuda_arrow_store.hpp"
@@ -75,6 +76,61 @@ TEST(CudaIntegration, AllocateReadExportAndRemoveLifecycle) {
   store.Remove(id);
 
   EXPECT_THROW((void)store.Read(id), std::runtime_error);
+}
+
+TEST(CudaIntegration, SizeAndDeviceIdComeFromTheStore) {
+  if (!HasCudaDevice()) {
+    GTEST_SKIP() << "CUDA context unavailable";
+  }
+
+  CudaArrowStore store(0);
+  const auto     id = MakePayloadID("cuda-size");
+
+  constexpr uint64_t size_bytes = 3u << 20;
+  ASSERT_TRUE(store.Allocate(id, size_bytes) != nullptr);
+  EXPECT_EQ(store.Size(id), size_bytes);
+  EXPECT_EQ(store.StoredSize(id), std::optional<uint64_t>(size_bytes));
+  EXPECT_EQ(store.DeviceId(), 0);
+
+  store.Remove(id);
+  EXPECT_THROW((void)store.Size(id), std::runtime_error);
+  EXPECT_EQ(store.StoredSize(id), std::nullopt);
+}
+
+TEST(CudaIntegration, RemovingAnExportedPayloadFreesItsDeviceMemory) {
+  if (!HasCudaDevice()) {
+    GTEST_SKIP() << "CUDA context unavailable";
+  }
+
+  // ExportForIpc hands ownership of the allocation away from Arrow, so the
+  // store has to free it. bytes_allocated() is Arrow's own count for the
+  // context, which only drops when the memory is really freed.
+  const auto ctx    = CudaContextManager::Get(0);
+  const auto before = ctx->bytes_allocated();
+  {
+    CudaArrowStore    store(0);
+    constexpr int64_t kSize    = 8 << 20;
+    const auto        exported = MakePayloadID("cuda-exported");
+    const auto        plain    = MakePayloadID("cuda-not-exported");
+    ASSERT_TRUE(store.Allocate(exported, kSize) != nullptr);
+    ASSERT_TRUE(store.Allocate(plain, kSize) != nullptr);
+    ASSERT_TRUE(store.ExportIPC(exported) != nullptr);
+    ASSERT_TRUE(store.ExportIPC(exported) != nullptr); // descriptors export more than once
+    EXPECT_EQ(ctx->bytes_allocated(), before + 2 * kSize);
+
+    store.Remove(exported);
+    store.Remove(plain);
+    EXPECT_EQ(ctx->bytes_allocated(), before);
+
+    // Replacing an exported payload in place frees the old allocation too.
+    ASSERT_TRUE(store.Allocate(exported, kSize) != nullptr);
+    ASSERT_TRUE(store.ExportIPC(exported) != nullptr);
+    ASSERT_TRUE(store.Allocate(exported, kSize) != nullptr);
+    EXPECT_EQ(ctx->bytes_allocated(), before + kSize);
+    ASSERT_TRUE(store.ExportIPC(exported) != nullptr);
+  }
+  // The destructor frees what is still exported.
+  EXPECT_EQ(ctx->bytes_allocated(), before);
 }
 
 TEST(CudaIntegration, WriteCopiesHostBufferToDeviceBuffer) {

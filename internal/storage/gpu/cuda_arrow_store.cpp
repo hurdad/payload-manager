@@ -15,7 +15,32 @@ std::string CudaArrowStore::Key(const PayloadID& id) {
   return id.value();
 }
 
-CudaArrowStore::CudaArrowStore(int device_id) : ctx_(CudaContextManager::Get(device_id)) {
+CudaArrowStore::CudaArrowStore(int device_id) : device_id_(device_id), ctx_(CudaContextManager::Get(device_id)) {
+}
+
+CudaArrowStore::~CudaArrowStore() {
+  std::unique_lock lock(mutex_);
+  while (!buffers_.empty()) (void)DropLocked(buffers_.begin()->first);
+}
+
+bool CudaArrowStore::DropLocked(UUID key) {
+  const auto it = buffers_.find(key);
+  if (it == buffers_.end()) return true;
+  const auto buf = std::move(it->second);
+  buffers_.erase(it);
+  if (exported_.erase(key) == 0) return true; // still owned by Arrow: freed when buf goes
+  // Arrow keeps the IPC export registered against this address; freeing it
+  // while an importer still has it open is undefined in CUDA. Leases keep
+  // Delete (unless forced), Spill and Promote away from a payload a reader
+  // has open, which is the same guarantee the other tiers rely on.
+  return ctx_->Free(reinterpret_cast<void*>(buf->address()), buf->size()).ok();
+}
+
+uint64_t CudaArrowStore::Size(const PayloadID& id) {
+  std::shared_lock lock(mutex_);
+  const auto       it = buffers_.find(Key(id));
+  if (it == buffers_.end()) throw std::runtime_error("GPU payload not found");
+  return static_cast<uint64_t>(it->second->size());
 }
 
 /*
@@ -29,6 +54,7 @@ std::shared_ptr<arrow::Buffer> CudaArrowStore::Allocate(const PayloadID& id, uin
 
   {
     std::unique_lock lock(mutex_);
+    (void)DropLocked(Key(id));
     buffers_[Key(id)] = buf;
   }
 
@@ -66,6 +92,7 @@ void CudaArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::Buf
   if (!copy_status.ok()) throw std::runtime_error("GPU host-to-device copy failed: " + copy_status.ToString());
 
   std::unique_lock lock(mutex_);
+  (void)DropLocked(Key(id));
   buffers_[Key(id)] = gpu_buf;
 }
 
@@ -74,20 +101,21 @@ void CudaArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::Buf
 */
 void CudaArrowStore::Remove(const PayloadID& id) {
   std::unique_lock lock(mutex_);
-  buffers_.erase(Key(id));
+  if (!DropLocked(Key(id))) throw std::runtime_error("GPU free of exported payload failed");
 }
 
 /*
   Export IPC handle for cross-process consumers
 */
 std::shared_ptr<arrow::cuda::CudaIpcMemHandle> CudaArrowStore::ExportIPC(const PayloadID& id) {
-  std::shared_lock lock(mutex_);
+  std::unique_lock lock(mutex_); // exclusive: records the export in exported_
 
   auto it = buffers_.find(Key(id));
   if (it == buffers_.end()) throw std::runtime_error("GPU payload not found");
 
   auto maybe = it->second->ExportForIpc();
   if (!maybe.ok()) throw std::runtime_error(maybe.status().ToString());
+  exported_.insert(it->first);
 
   return *maybe;
 }

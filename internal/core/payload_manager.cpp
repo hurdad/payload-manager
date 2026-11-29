@@ -441,16 +441,19 @@ void PayloadManager::PopulateLocation(PayloadDescriptor* descriptor) {
       if (!ipc_handle) {
         throw payload::util::InvalidState("GPU IPC handle export returned null");
       }
-      auto gpu_buffer       = backend->Read(id);
-      auto maybe_serialized = ipc_handle->Serialize();
+      // Size, not Read: Read is the spill path's device-to-host copy, and
+      // this runs on every allocate and commit. It used to copy the whole
+      // payload across PCIe and discard it just to learn the length.
+      const auto size             = cuda_backend->Size(id);
+      auto       maybe_serialized = ipc_handle->Serialize();
       if (!maybe_serialized.ok()) {
         throw payload::util::InvalidState("GPU IPC handle serialize failed: " + maybe_serialized.status().ToString());
       }
       auto serialized = *maybe_serialized;
 
       GpuLocation gpu;
-      gpu.set_device_id(0);
-      gpu.set_length_bytes(static_cast<uint64_t>(gpu_buffer->size()));
+      gpu.set_device_id(static_cast<uint32_t>(cuda_backend->DeviceId()));
+      gpu.set_length_bytes(size);
       gpu.set_ipc_handle(serialized->data(), static_cast<size_t>(serialized->size()));
       *descriptor->mutable_gpu() = gpu;
       return;
