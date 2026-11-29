@@ -25,6 +25,10 @@ called_from_lib:libabsl_strings.so
 # absl::Status refcounting: payloadctl copies a gRPC status on its own thread
 # while a gRPC thread drops the last reference (StatusRep::Unref).
 called_from_lib:libabsl_status.so
+# cctz's time-zone cache: gRPC loads a zone the first time it builds a non-OK
+# status, and two client threads finishing calls at once both reach
+# time_zone::Impl::LoadTimeZone, which locks a mutex TSan cannot see.
+called_from_lib:libabsl_time_zone.so
 # Arrow's memory pool (libarrow) initialises and locks its own mutexes in
 # uninstrumented code, which TSan reports against PayloadManager::Allocate.
 # A race suppression, not called_from_lib: the latter also hides the lock
