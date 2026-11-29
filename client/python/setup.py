@@ -2,7 +2,7 @@ from setuptools import find_namespace_packages, setup
 
 setup(
     name="payload-manager-client",
-    version="0.1.0",
+    version="0.3.0",
     description="Python gRPC + Arrow client for payload-manager",
     # payload_manager_client.py lives directly in client/python/
     py_modules=["payload_manager_client"],

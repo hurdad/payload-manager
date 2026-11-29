@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(payload_manager VERSION 0.1.0 LANGUAGES CXX)
+project(payload_manager VERSION 0.3.0 LANGUAGES CXX)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/cmake")
