@@ -34,7 +34,7 @@ class DiskArrowStore final : public StorageBackend {
   // Construction removes *.tmp files under root: only a Write in progress
   // makes one, and none is in progress before the store exists, so any found
   // are what a crash mid-write left behind.
-  explicit DiskArrowStore(std::filesystem::path root, payload::manager::v1::Tier tier = payload::manager::v1::TIER_DISK_HOT,
+  explicit DiskArrowStore(const std::filesystem::path& root, payload::manager::v1::Tier tier = payload::manager::v1::TIER_DISK_HOT,
                           payload::util::FilePermissions data_permissions = {}, bool fsync = false);
 
   std::shared_ptr<arrow::Buffer> Allocate(const payload::manager::v1::PayloadID& id, uint64_t size_bytes) override;
