@@ -46,6 +46,14 @@ ARROW_ASSIGN_OR_RAISE(auto readable, client.AcquireReadableBuffer(writable.descr
 ARROW_RETURN_NOT_OK(client.Release(readable.lease_id));
 ```
 
+### Disk payloads
+
+For `TIER_DISK_HOT` and `TIER_DISK_COLD` the client opens the service's own
+file, by the absolute path in the descriptor. A client in another container
+needs the disk tier's root mounted at the same path, and permission to the
+files (`storage.data_mode`, `storage.data_group`). Without that the call fails;
+promote the payload to RAM to read it through shared memory instead.
+
 ## Use from an external CMake project (`add_subdirectory`)
 
 If your app vendors this repository (or just the `client/cpp` tree with required

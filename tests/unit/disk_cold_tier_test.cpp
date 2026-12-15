@@ -10,7 +10,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <unordered_map>
@@ -19,6 +21,7 @@
 #include "internal/db/memory/memory_repository.hpp"
 #include "internal/lease/lease_manager.hpp"
 #include "internal/metadata/metadata_cache.hpp"
+#include "internal/storage/disk/disk_arrow_store.hpp"
 #include "internal/storage/storage_backend.hpp"
 #include "internal/tiering/pressure_state.hpp"
 #include "internal/tiering/tiering_policy.hpp"
@@ -365,6 +368,30 @@ TEST(DiskColdTier, PolicyWithoutColdPredicateStillConstructs) {
   state.disk_hot_limit = 0;
   state.disk_hot_bytes.store(1);
   EXPECT_TRUE(policy.ChooseDiskHotEviction(state).has_value());
+}
+
+TEST(DiskColdTier, DescriptorsCarryTheAbsolutePathUnderEachLevelsRoot) {
+  namespace fs = std::filesystem;
+  char tmpl[]  = "/tmp/pm-disk-paths-XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  const fs::path root = tmpl;
+
+  payload::storage::StorageFactory::TierMap storage;
+  // A relative root_path in the config must not leak into what clients get.
+  storage[TIER_DISK_HOT]  = std::make_shared<payload::storage::DiskArrowStore>(fs::relative(root / "hot"), TIER_DISK_HOT);
+  storage[TIER_DISK_COLD] = std::make_shared<payload::storage::DiskArrowStore>(root / "cold", TIER_DISK_COLD);
+  PayloadManager manager(storage, std::make_shared<LeaseManager>(), std::make_shared<payload::db::memory::MemoryRepository>());
+
+  const auto id  = manager.Commit(manager.Allocate(16, TIER_DISK_HOT).payload_id()).payload_id();
+  const auto hot = fs::path(manager.ResolveSnapshot(id).disk().path());
+  EXPECT_EQ(hot.parent_path(), root / "hot");
+  EXPECT_TRUE(fs::exists(hot));
+
+  manager.ExecuteSpill(id, TIER_DISK_COLD, /*fsync=*/false);
+  const auto cold = fs::path(manager.ResolveSnapshot(id).disk().path());
+  EXPECT_EQ(cold, root / "cold" / hot.filename());
+  EXPECT_TRUE(fs::exists(cold));
+  fs::remove_all(root);
 }
 
 } // namespace

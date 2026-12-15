@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_REPO_ROOT / "client" / "python"))
 
+import grpc
 import pyarrow as pa
 
 import payload_manager_client as _mod
@@ -82,6 +83,15 @@ def _make_disk_descriptor(
     desc.disk.length_bytes = length_bytes
     desc.disk.offset_bytes = offset_bytes
     return desc
+
+
+class _RpcError(grpc.RpcError):
+    def __init__(self, code: grpc.StatusCode):
+        super().__init__(code)
+        self._code = code
+
+    def code(self) -> grpc.StatusCode:
+        return self._code
 
 
 def _make_client() -> tuple[PayloadClient, MagicMock]:
@@ -374,7 +384,6 @@ class TestDiskBuffer(unittest.TestCase):
                 patch("os.open", return_value=4) as mock_open,
                 patch("os.ftruncate") as mock_ftruncate,
                 patch("os.close"),
-                patch("os.makedirs"),
                 patch("payload_manager_client.mmap.mmap", return_value=MagicMock()),
                 patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()),
             ):
@@ -382,6 +391,17 @@ class TestDiskBuffer(unittest.TestCase):
 
             mock_open.assert_called_once()
             mock_ftruncate.assert_called_once()
+
+    def test_a_missing_disk_file_is_an_error_not_a_new_file(self):
+        client, _ = _make_client()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "absent", "payload.bin")
+            with self.assertRaises(FileNotFoundError):
+                client._OpenMutableBuffer(_make_disk_descriptor(path=path))
+            path = os.path.join(tmp, "payload.bin")
+            with self.assertRaises(FileNotFoundError):
+                client._OpenMutableBuffer(_make_disk_descriptor(path=path))
+            self.assertEqual(os.listdir(tmp), [])
 
     def test_open_readable_disk_buffer(self):
         client, _ = _make_client()
@@ -806,24 +826,54 @@ class TestObjectTierCommit(unittest.TestCase):
         with client._pending_uploads_lock:
             self.assertNotIn(pid.value.hex(), client._pending_object_uploads)
 
-    def test_best_effort_delete_called_when_import_rpc_fails(self):
+    def _commit_with_failed_import(self, import_code, resolved):
+        """Commit with ImportPayload failing; return (succeeded, object deleted).
+
+        ``resolved`` is the state ResolveSnapshot then reports, or the code it
+        fails with.
+        """
         client, _ = _make_client()
         pid, _upload_path, _buf = self._setup_pending_upload(client)
-        client._catalog_stub.ImportPayload.side_effect = RuntimeError("rpc failed")
+        client._catalog_stub.ImportPayload.side_effect = _RpcError(import_code)
+        if isinstance(resolved, grpc.StatusCode):
+            client._data_stub.ResolveSnapshot.side_effect = _RpcError(resolved)
+        else:
+            client._data_stub.ResolveSnapshot.return_value = lease_pb2.ResolveSnapshotResponse(
+                payload_descriptor=placement_pb2.PayloadDescriptor(payload_id=pid, state=resolved)
+            )
 
         mock_fs = MagicMock()
-        mock_stream = MagicMock()
-        mock_stream.__enter__ = MagicMock(return_value=mock_stream)
-        mock_stream.__exit__ = MagicMock(return_value=False)
-        mock_fs.open_output_stream.return_value = mock_stream
-        # delete_file used for best-effort cleanup
-        mock_fs.delete_file = MagicMock()
-
         with patch("payload_manager_client._fs_from_uri", return_value=(mock_fs, "bucket/payloads/x.bin")):
-            with self.assertRaises(RuntimeError):
+            try:
                 client.CommitPayload(pid)
+                succeeded = True
+            except grpc.RpcError as error:
+                self.assertEqual(error.code(), import_code)
+                succeeded = False
+        return succeeded, mock_fs.delete_file.called
 
-        mock_fs.delete_file.assert_called_once()
+    def test_failed_import(self):
+        code = grpc.StatusCode
+        allocated = types_pb2.PAYLOAD_STATE_ALLOCATED
+        durable = types_pb2.PAYLOAD_STATE_DURABLE
+        cases = [
+            # The reply was lost but the import happened.
+            (code.UNAVAILABLE, durable, (True, False)),
+            (code.DEADLINE_EXCEEDED, durable, (True, False)),
+            (code.FAILED_PRECONDITION, durable, (True, False)),
+            # It may have happened, or may still: keep the object.
+            (code.UNAVAILABLE, code.UNAVAILABLE, (False, False)),
+            (code.DEADLINE_EXCEEDED, allocated, (False, False)),
+            (code.FAILED_PRECONDITION, code.UNAVAILABLE, (False, False)),
+            # Refused: nothing will ever use the object.
+            (code.NOT_FOUND, code.NOT_FOUND, (False, True)),
+            (code.PERMISSION_DENIED, code.PERMISSION_DENIED, (False, True)),
+            (code.FAILED_PRECONDITION, allocated, (False, True)),
+            (code.FAILED_PRECONDITION, code.NOT_FOUND, (False, True)),
+        ]
+        for import_code, resolved, expected in cases:
+            with self.subTest(import_code=import_code, resolved=resolved):
+                self.assertEqual(self._commit_with_failed_import(import_code, resolved), expected)
 
     def test_non_object_tier_falls_through_to_commit_rpc(self):
         """CommitPayload with no pending entry must call CommitPayload RPC."""

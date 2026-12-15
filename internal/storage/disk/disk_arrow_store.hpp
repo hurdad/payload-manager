@@ -55,8 +55,11 @@ class DiskArrowStore final : public StorageBackend {
     return tier_;
   }
 
+  // Absolute path of the payload's file, for the descriptor clients open it by.
+  std::filesystem::path PayloadFile(const payload::manager::v1::PayloadID& id) const;
+
  private:
-  std::filesystem::path          root_;
+  std::filesystem::path          root_; // absolute
   payload::manager::v1::Tier     tier_;
   payload::util::FilePermissions data_permissions_;
   bool                           fsync_;

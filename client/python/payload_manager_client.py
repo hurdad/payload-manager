@@ -29,6 +29,22 @@ from payload.manager.services.v1 import (
 
 PayloadIdLike = id_pb2.PayloadID | bytes | bytearray | memoryview | str | uuidlib.UUID
 
+_IMPORTED_STATES = (
+    types_pb2.PAYLOAD_STATE_DURABLE,
+    types_pb2.PAYLOAD_STATE_ACTIVE,
+    types_pb2.PAYLOAD_STATE_SPILLING,
+)
+# Answers to ImportPayload after which it certainly changed nothing. Any other
+# error, a timeout above all, leaves open whether it did or still will.
+_IMPORT_REFUSED = (
+    grpc.StatusCode.NOT_FOUND,
+    grpc.StatusCode.INVALID_ARGUMENT,
+    grpc.StatusCode.PERMISSION_DENIED,
+    grpc.StatusCode.UNAUTHENTICATED,
+    grpc.StatusCode.UNIMPLEMENTED,
+    grpc.StatusCode.RESOURCE_EXHAUSTED,
+)
+
 
 # ---------------------------------------------------------------------------
 # Channel construction
@@ -382,14 +398,31 @@ class PayloadClient:
             req.id.CopyFrom(validated_id)
             try:
                 self._catalog_stub.ImportPayload(req, metadata=_trace_metadata(), timeout=self._rpc_timeout)
-            except Exception:
-                self._best_effort_delete_object(entry.upload_path)
+            except grpc.RpcError as error:
+                # The service may have imported the payload although the call
+                # failed: the reply was lost, or came after the deadline. So
+                # ask, and delete the object only when the import certainly
+                # did not happen. Deleting it otherwise left a DURABLE payload
+                # with no bytes.
+                state, known = self._import_outcome(validated_id)
+                if state in _IMPORTED_STATES:
+                    return lifecycle_pb2.CommitPayloadResponse()
+                code = error.code()
+                if code in _IMPORT_REFUSED or (code == grpc.StatusCode.FAILED_PRECONDITION and known):
+                    self._best_effort_delete_object(entry.upload_path)
                 raise
             return lifecycle_pb2.CommitPayloadResponse()
 
         request = lifecycle_pb2.CommitPayloadRequest()
         request.id.CopyFrom(validated_id)
         return self.CommitPayloadRpc(request)
+
+    def _import_outcome(self, payload_id: id_pb2.PayloadID) -> tuple[int | None, bool]:
+        """The payload's state, if it exists, and whether the service answered."""
+        try:
+            return self.Resolve(payload_id).payload_descriptor.state, True
+        except grpc.RpcError as error:
+            return None, error.code() == grpc.StatusCode.NOT_FOUND
 
     def Resolve(self, payload_id: id_pb2.PayloadID) -> lease_pb2.ResolveSnapshotResponse:
         request = lease_pb2.ResolveSnapshotRequest()
@@ -451,7 +484,7 @@ class PayloadClient:
             f.write(data)
 
     def _best_effort_delete_object(self, upload_uri: str) -> None:
-        """Best-effort delete of an already-uploaded object after an ImportPayload failure."""
+        """Best-effort delete of an already-uploaded object after a refused ImportPayload."""
         with contextlib.suppress(Exception):
             if self._object_fs is not None:
                 scheme_end = upload_uri.find("://")
@@ -484,8 +517,10 @@ class PayloadClient:
 
         if descriptor.HasField("disk"):
             path = descriptor.disk.path
-            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+            # No O_CREAT: the service made the file. One that is missing here
+            # means the disk tier's root is not mounted at the same path, and
+            # creating it would commit a payload whose bytes went elsewhere.
+            fd = os.open(path, os.O_RDWR)
             try:
                 end = descriptor.disk.offset_bytes + length
                 os.ftruncate(fd, end)

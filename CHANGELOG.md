@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Upgrading
+
+- **Disk descriptors carry an absolute path** (`DiskLocation.path`), not
+  `<uuid>.bin`. Clients that write or read disk payloads open the service's own
+  file, so a client in another container needs the disk tiers' roots mounted at
+  the same path, and permission to the files (`storage.data_mode`,
+  `storage.data_group`). RAM payloads are not affected.
+- **Clients no longer create a disk payload's file.** One that is missing is an
+  error from `AllocateWritableBuffer`. Upgrade the service before the clients:
+  with an older service, new clients fail on the disk tier.
+
+### Fixed
+
+- Disk payloads written by a client could be lost, and spilled ones could not
+  be read. The client resolved `<uuid>.bin` against its own working directory:
+  it wrote a stray file there, `CommitPayload` succeeded, and the service kept
+  zeros.
+- A lost reply to `ImportPayload` left a `DURABLE` payload with no bytes,
+  because the client deleted the object it had uploaded. `CommitPayload` (C++
+  and Python) now asks the service, succeeds if the import happened, and
+  deletes the object only when it certainly did not.
+- C++ client: `AcquireReadableBuffer` releases its lease when the bytes cannot
+  be opened, as the Python client does.
+
 ## 0.3.0
 
 A hardening release: correctness fixes across tiering, leases, streams and the

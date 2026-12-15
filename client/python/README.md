@@ -47,6 +47,14 @@ readable.mmap_obj.close()
 writable.mmap_obj.close()
 ```
 
+### Disk payloads
+
+For `TIER_DISK_HOT` and `TIER_DISK_COLD` the client opens the service's own
+file, by the absolute path in the descriptor. A client in another container
+needs the disk tier's root mounted at the same path, and permission to the
+files (`storage.data_mode`, `storage.data_group`). Without that the call fails;
+promote the payload to RAM to read it through shared memory instead.
+
 ## Running examples
 
 Examples are in `examples/python/`:

@@ -400,7 +400,33 @@ arrow::Status UploadToObjectPath(const std::string& upload_uri, const std::share
   return out->Close();
 }
 
-// Best-effort delete of an already-uploaded object after an ImportPayload RPC failure.
+bool IsImportedState(payload::manager::v1::PayloadState state) {
+  return state == payload::manager::v1::PAYLOAD_STATE_DURABLE || state == payload::manager::v1::PAYLOAD_STATE_ACTIVE ||
+         state == payload::manager::v1::PAYLOAD_STATE_SPILLING;
+}
+
+// Whether a failed ImportPayload certainly changed nothing, now or later.
+// `known_not_imported`: the service has since said that the payload is not
+// imported. That alone is not enough after, say, a timeout, because the call
+// may still be running.
+bool ImportWasRefused(grpc::StatusCode code, bool known_not_imported) {
+  switch (code) {
+    case grpc::StatusCode::NOT_FOUND:
+    case grpc::StatusCode::INVALID_ARGUMENT:
+    case grpc::StatusCode::PERMISSION_DENIED:
+    case grpc::StatusCode::UNAUTHENTICATED:
+    case grpc::StatusCode::UNIMPLEMENTED:
+    case grpc::StatusCode::RESOURCE_EXHAUSTED:
+      return true;
+    case grpc::StatusCode::FAILED_PRECONDITION:
+      // Also the answer when an earlier attempt at the same import succeeded.
+      return known_not_imported;
+    default:
+      return false;
+  }
+}
+
+// Best-effort delete of an already-uploaded object after a refused ImportPayload.
 void BestEffortDeleteObject(const std::string& upload_uri, const std::shared_ptr<arrow::fs::FileSystem>& fs) {
   try {
     std::string                            path;
@@ -559,12 +585,19 @@ arrow::Status PayloadClient::CommitPayload(const payload::manager::v1::PayloadID
     payload::manager::v1::ImportPayloadResponse import_resp;
     auto                                        import_ctx = MakeContext();
 
-    auto rpc_status = GrpcToArrow(catalog_stub_->ImportPayload(import_ctx.get(), import_req, &import_resp), "ImportPayload");
-    if (!rpc_status.ok()) {
+    const auto rpc_status = catalog_stub_->ImportPayload(import_ctx.get(), import_req, &import_resp);
+    if (rpc_status.ok()) return arrow::Status::OK();
+
+    // The service may have imported the payload although the call failed: the
+    // reply was lost, or came after the deadline. So ask, and delete the
+    // object only when the import certainly did not happen. Deleting it
+    // otherwise left a DURABLE payload with no bytes.
+    const auto resolved = Resolve(payload_id);
+    if (resolved.ok() && IsImportedState(resolved->payload_descriptor().state())) return arrow::Status::OK();
+    if (ImportWasRefused(rpc_status.error_code(), resolved.ok() || resolved.status().IsKeyError())) {
       BestEffortDeleteObject(pending->upload_path, object_fs_);
-      return rpc_status;
     }
-    return arrow::Status::OK();
+    return GrpcToArrow(rpc_status, "ImportPayload");
   }
 
   // Normal path for RAM / DISK / GPU payloads.
@@ -604,8 +637,13 @@ arrow::Result<PayloadClient::ReadablePayload> PayloadClient::AcquireReadableBuff
   ARROW_RETURN_NOT_OK(GrpcToArrow(data_stub_->AcquireReadLease(ctx.get(), req, &resp), "AcquireReadLease"));
   ARROW_RETURN_NOT_OK(ValidateHasLocation(resp.payload_descriptor()));
 
-  ARROW_ASSIGN_OR_RAISE(auto buffer, OpenReadableBuffer(resp.payload_descriptor()));
-  return ReadablePayload{resp.payload_descriptor(), resp.lease_id(), std::move(buffer)};
+  auto buffer = OpenReadableBuffer(resp.payload_descriptor());
+  if (!buffer.ok()) {
+    // The caller never learns the lease id, so nobody else can release it.
+    (void)Release(resp.lease_id());
+    return buffer.status();
+  }
+  return ReadablePayload{resp.payload_descriptor(), resp.lease_id(), *std::move(buffer)};
 }
 
 arrow::Status PayloadClient::Release(const payload::manager::v1::LeaseID& lease_id) const {
@@ -792,7 +830,10 @@ arrow::Result<std::shared_ptr<arrow::MutableBuffer>> PayloadClient::OpenMutableB
   }
 
   if (descriptor.has_disk()) {
-    int fd = open(descriptor.disk().path().c_str(), O_RDWR | O_CREAT, S_IRUSR | S_IWUSR);
+    // No O_CREAT: the service made the file. One that is missing here means the
+    // disk tier's root is not mounted at the same path, and creating it would
+    // commit a payload whose bytes went somewhere else.
+    int fd = open(descriptor.disk().path().c_str(), O_RDWR);
     if (fd < 0) return ErrnoToArrow("open", descriptor.disk().path());
 
     const uint64_t end = descriptor.disk().offset_bytes() + length;

@@ -173,13 +173,52 @@ TEST_F(ClientDataPathTest, DiskPayloadRoundTripsThroughAFileMapping) {
   auto w      = client.AllocateWritableBuffer(1000, v1::TIER_DISK_HOT);
   ASSERT_TRUE(w.ok()) << w.status().ToString();
   ASSERT_TRUE(w->descriptor.has_disk());
+  // Not just readable by the same client: before the path was absolute, the
+  // client wrote to and read from a stray file in its own working directory,
+  // and the service's file stayed all zeros.
+  const fs::path file = w->descriptor.disk().path();
+  EXPECT_EQ(file.parent_path(), root_ / "disk");
+  EXPECT_FALSE(fs::exists(fs::current_path() / file.filename()));
   Fill(w->buffer, 42);
   ASSERT_TRUE(client.CommitPayload(w->descriptor.payload_id()).ok());
+  EXPECT_TRUE(Matches(storage::DiskArrowStore(root_ / "disk").Read(w->descriptor.payload_id()), 42, 1000));
 
   auto r = client.AcquireReadableBuffer(w->descriptor.payload_id(), v1::TIER_DISK_HOT);
   ASSERT_TRUE(r.ok()) << r.status().ToString();
   EXPECT_TRUE(Matches(r->buffer, 42, 1000));
   EXPECT_TRUE(client.Release(r->lease_id).ok());
+}
+
+TEST_F(ClientDataPathTest, ASpilledPayloadIsReadableWhereItIs) {
+  auto client = Client();
+  auto w      = client.AllocateWritableBuffer(1000, v1::TIER_RAM);
+  ASSERT_TRUE(w.ok()) << w.status().ToString();
+  Fill(w->buffer, 7);
+  const auto id = w->descriptor.payload_id();
+  ASSERT_TRUE(client.CommitPayload(id).ok());
+  v1::SpillRequest spill;
+  *spill.add_ids() = id;
+  ASSERT_TRUE(client.Spill(spill).ok());
+
+  auto r = client.AcquireReadableBuffer(id, v1::TIER_DISK_HOT);
+  ASSERT_TRUE(r.ok()) << r.status().ToString();
+  EXPECT_EQ(r->descriptor.tier(), v1::TIER_DISK_HOT);
+  EXPECT_TRUE(Matches(r->buffer, 7, 1000));
+  EXPECT_TRUE(client.Release(r->lease_id).ok());
+}
+
+TEST_F(ClientDataPathTest, ADiskFileThatCannotBeOpenedHoldsNoLease) {
+  auto client = Client();
+  auto w      = client.AllocateWritableBuffer(100, v1::TIER_DISK_HOT);
+  ASSERT_TRUE(w.ok());
+  const auto id = w->descriptor.payload_id();
+  ASSERT_TRUE(client.CommitPayload(id).ok());
+  fs::remove(w->descriptor.disk().path()); // as if the disk root were not mounted here
+
+  auto r = client.AcquireReadableBuffer(id, v1::TIER_DISK_HOT);
+  ASSERT_FALSE(r.ok());
+  EXPECT_TRUE(r.status().IsIOError()) << r.status().ToString();
+  EXPECT_FALSE(lease_mgr_->HasActiveLeases(id));
 }
 
 TEST_F(ClientDataPathTest, ZeroLengthPayloadMapsToAnEmptyBuffer) {
@@ -382,6 +421,157 @@ TEST_F(ClientDataPathTest, ADeadEndpointIsAnIoErrorWithinTheDeadline) {
   auto r = client.Resolve(*id);
   ASSERT_FALSE(r.ok());
   EXPECT_TRUE(r.status().IsIOError()) << r.status().ToString();
+}
+
+// ---------------------------------------------------------------------------
+// Failures between the client and the service
+// ---------------------------------------------------------------------------
+
+// A catalog service that is told how to fail, in front of the real one.
+class FaultyCatalog final : public v1::PayloadCatalogService::Service {
+ public:
+  explicit FaultyCatalog(payload::grpc::CatalogServer* real) : real_(real) {
+  }
+  ::grpc::Status AllocatePayload(::grpc::ServerContext* ctx, const v1::AllocatePayloadRequest* req, v1::AllocatePayloadResponse* resp) override {
+    auto status = real_->AllocatePayload(ctx, req, resp);
+    if (!disk_path.empty()) resp->mutable_payload_descriptor()->mutable_disk()->set_path(disk_path);
+    return status;
+  }
+  ::grpc::Status ImportPayload(::grpc::ServerContext* ctx, const v1::ImportPayloadRequest* req, v1::ImportPayloadResponse* resp) override {
+    if (run_import) {
+      auto status = real_->ImportPayload(ctx, req, resp);
+      if (!status.ok()) return status;
+    }
+    return import_reply;
+  }
+  ::grpc::Status Delete(::grpc::ServerContext* ctx, const v1::DeleteRequest* req, google::protobuf::Empty* resp) override {
+    return real_->Delete(ctx, req, resp);
+  }
+
+  bool           run_import = true;
+  ::grpc::Status import_reply;
+  std::string    disk_path;
+
+ private:
+  payload::grpc::CatalogServer* real_;
+};
+
+class FaultyData final : public v1::PayloadDataService::Service {
+ public:
+  explicit FaultyData(payload::grpc::DataServer* real) : real_(real) {
+  }
+  ::grpc::Status ResolveSnapshot(::grpc::ServerContext* ctx, const v1::ResolveSnapshotRequest* req, v1::ResolveSnapshotResponse* resp) override {
+    return down ? ::grpc::Status(::grpc::StatusCode::UNAVAILABLE, "down") : real_->ResolveSnapshot(ctx, req, resp);
+  }
+  bool down = false;
+
+ private:
+  payload::grpc::DataServer* real_;
+};
+
+class ClientFaultTest : public ClientDataPathTest {
+ protected:
+  void SetUp() override {
+    ClientDataPathTest::SetUp();
+    faulty_catalog_ = std::make_unique<FaultyCatalog>(catalog_srv_.get());
+    faulty_data_    = std::make_unique<FaultyData>(data_srv_.get());
+    ::grpc::ServerBuilder builder;
+    builder.RegisterService(faulty_catalog_.get());
+    builder.RegisterService(faulty_data_.get());
+    faulty_server_ = builder.BuildAndStart();
+    ASSERT_NE(faulty_server_, nullptr);
+  }
+  void TearDown() override {
+    if (faulty_server_) {
+      faulty_server_->Shutdown();
+      faulty_server_->Wait();
+    }
+    ClientDataPathTest::TearDown();
+  }
+  PayloadClient FaultyClient() {
+    return PayloadClient(faulty_server_->InProcessChannel(::grpc::ChannelArguments()), std::make_shared<arrow::fs::LocalFileSystem>());
+  }
+  v1::PayloadID AllocateObject(PayloadClient& client) {
+    auto w = client.AllocateWritableBuffer(64, v1::TIER_OBJECT);
+    EXPECT_TRUE(w.ok()) << w.status().ToString();
+    Fill(w->buffer, 5);
+    return w->descriptor.payload_id();
+  }
+  v1::PayloadState StateOf(const v1::PayloadID& id) {
+    return manager_->ResolveSnapshot(id).state();
+  }
+
+  std::unique_ptr<FaultyCatalog>  faulty_catalog_;
+  std::unique_ptr<FaultyData>     faulty_data_;
+  std::unique_ptr<::grpc::Server> faulty_server_;
+};
+
+TEST_F(ClientFaultTest, AnImportWhoseReplyWasLostIsASuccess) {
+  auto client = FaultyClient();
+  for (const auto code : {::grpc::StatusCode::UNAVAILABLE, ::grpc::StatusCode::DEADLINE_EXCEEDED, ::grpc::StatusCode::FAILED_PRECONDITION}) {
+    const auto id                 = AllocateObject(client);
+    faulty_catalog_->import_reply = ::grpc::Status(code, "lost");
+    const auto committed          = client.CommitPayload(id);
+    EXPECT_TRUE(committed.ok()) << committed.ToString();
+    EXPECT_EQ(StateOf(id), v1::PAYLOAD_STATE_DURABLE);
+    EXPECT_TRUE(fs::exists(ObjectFile(id))) << "a durable payload lost its bytes, code " << code;
+  }
+}
+
+TEST_F(ClientFaultTest, TheObjectIsKeptWhileTheOutcomeIsUnknown) {
+  auto       client             = FaultyClient();
+  const auto id                 = AllocateObject(client);
+  faulty_catalog_->import_reply = ::grpc::Status(::grpc::StatusCode::UNAVAILABLE, "lost");
+  faulty_data_->down            = true;
+  EXPECT_FALSE(client.CommitPayload(id).ok());
+  EXPECT_EQ(StateOf(id), v1::PAYLOAD_STATE_DURABLE);
+  EXPECT_TRUE(fs::exists(ObjectFile(id))) << "a durable payload lost its bytes";
+
+  // Deleting the payload, as a caller does after a failed commit, removes both.
+  v1::DeleteRequest del;
+  *del.mutable_id() = id;
+  ASSERT_TRUE(client.Delete(del).ok());
+  EXPECT_FALSE(fs::exists(ObjectFile(id)));
+}
+
+TEST_F(ClientFaultTest, AnImportThatMayStillRunKeepsTheObject) {
+  auto       client             = FaultyClient();
+  const auto id                 = AllocateObject(client);
+  faulty_catalog_->run_import   = false;
+  faulty_catalog_->import_reply = ::grpc::Status(::grpc::StatusCode::DEADLINE_EXCEEDED, "slow");
+  EXPECT_FALSE(client.CommitPayload(id).ok());
+  EXPECT_EQ(StateOf(id), v1::PAYLOAD_STATE_ALLOCATED);
+  EXPECT_TRUE(fs::exists(ObjectFile(id)));
+
+  // The slow call now arrives, and finds the bytes.
+  catalog_->Import([&] {
+    v1::ImportPayloadRequest req;
+    *req.mutable_id() = id;
+    req.set_size_bytes(64);
+    return req;
+  }());
+  EXPECT_EQ(StateOf(id), v1::PAYLOAD_STATE_DURABLE);
+}
+
+TEST_F(ClientFaultTest, ARefusedImportRemovesTheObject) {
+  auto client                 = FaultyClient();
+  faulty_catalog_->run_import = false;
+  for (const auto code : {::grpc::StatusCode::PERMISSION_DENIED, ::grpc::StatusCode::FAILED_PRECONDITION}) {
+    const auto id                 = AllocateObject(client);
+    faulty_catalog_->import_reply = ::grpc::Status(code, "no");
+    EXPECT_FALSE(client.CommitPayload(id).ok());
+    EXPECT_FALSE(fs::exists(ObjectFile(id))) << "orphaned, code " << code;
+  }
+}
+
+TEST_F(ClientFaultTest, ADiskFileMissingOnTheClientIsAnErrorNotANewFile) {
+  // The service's disk root is not mounted here, or mounted elsewhere.
+  faulty_catalog_->disk_path = (root_ / "not-the-service's.bin").string();
+  auto client                = FaultyClient();
+  auto w                     = client.AllocateWritableBuffer(64, v1::TIER_DISK_HOT);
+  ASSERT_FALSE(w.ok());
+  EXPECT_TRUE(w.status().IsIOError()) << w.status().ToString();
+  EXPECT_FALSE(fs::exists(faulty_catalog_->disk_path));
 }
 
 } // namespace

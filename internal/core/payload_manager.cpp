@@ -7,6 +7,7 @@
 #include "internal/db/api/result.hpp"
 #include "internal/db/model/payload_record.hpp"
 #include "internal/lease/lease_manager.hpp"
+#include "internal/storage/disk/disk_arrow_store.hpp"
 #include "internal/storage/object/object_arrow_store.hpp"
 #include "internal/storage/ram/ram_arrow_store.hpp"
 #include "internal/storage/storage_backend.hpp"
@@ -400,13 +401,15 @@ void PayloadManager::PopulateLocation(PayloadDescriptor* descriptor) {
     }
     case TIER_DISK_HOT:
     case TIER_DISK_COLD: {
-      // Both local levels are the same on-disk format; the descriptor's tier
-      // field is what tells the client which root the path belongs to.
-      const auto   size = backend->Size(id);
+      // Both local levels are the same on-disk format under different roots.
+      // The path is absolute: a client opens it as it is. It used to be a bare
+      // "<uuid>.bin", which a client resolved against its own directory.
+      const auto   size  = backend->Size(id);
+      const auto*  store = dynamic_cast<const payload::storage::DiskArrowStore*>(backend.get());
       DiskLocation disk;
       disk.set_length_bytes(size);
       disk.set_offset_bytes(0);
-      disk.set_path(payload::util::ToString(Key(id)) + ".bin");
+      disk.set_path(store ? store->PayloadFile(id).string() : payload::util::ToString(Key(id)) + ".bin");
       *descriptor->mutable_disk() = disk;
       return;
     }

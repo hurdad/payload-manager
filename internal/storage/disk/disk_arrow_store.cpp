@@ -60,7 +60,7 @@ void SyncDirectory(const std::filesystem::path& dir) {
 } // namespace
 
 DiskArrowStore::DiskArrowStore(std::filesystem::path root, Tier tier, payload::util::FilePermissions data_permissions, bool fsync)
-    : root_(std::move(root)), tier_(tier), data_permissions_(data_permissions), fsync_(fsync) {
+    : root_(std::filesystem::absolute(root).lexically_normal()), tier_(tier), data_permissions_(data_permissions), fsync_(fsync) {
   std::filesystem::create_directories(root_);
   // Leftovers of a Write or WriteSidecar a crash interrupted.
   std::error_code ec;
@@ -70,6 +70,10 @@ DiskArrowStore::DiskArrowStore(std::filesystem::path root, Tier tier, payload::u
       std::filesystem::remove(it->path(), remove_ec);
     }
   }
+}
+
+std::filesystem::path DiskArrowStore::PayloadFile(const PayloadID& id) const {
+  return PayloadPath(root_, Key(id));
 }
 
 /*

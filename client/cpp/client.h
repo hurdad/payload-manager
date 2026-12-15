@@ -89,7 +89,10 @@ class PayloadClient {
   /// Validate that a PayloadID contains a 16-byte UUID payload.
   static arrow::Status ValidatePayloadId(const payload::manager::v1::PayloadID& payload_id);
 
-  /// Mark a previously allocated payload as committed.
+  /// Mark a previously allocated payload as committed. For an object-tier
+  /// payload this uploads the buffer first. If it fails, Delete the payload:
+  /// when the service's answer was lost the uploaded object is kept, because
+  /// the service may be using it, and Delete removes both.
   arrow::Status CommitPayload(const payload::manager::v1::PayloadID& payload_id) const;
 
   /// Resolve payload metadata for a committed payload.
