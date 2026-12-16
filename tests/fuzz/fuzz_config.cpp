@@ -1,6 +1,13 @@
 // The YAML config loader: YAML -> protobuf Value -> JSON -> RuntimeConfig.
 // Any input either loads or throws std::exception; nothing else.
+#include <google/protobuf/message.h>
+// Protobuf logs through Abseil from 22 on, and has no log handler of its own any more.
+#if GOOGLE_PROTOBUF_VERSION >= 4022000
+#include <absl/base/log_severity.h>
+#include <absl/log/globals.h>
+#else
 #include <google/protobuf/stubs/logging.h>
+#endif
 
 #include <exception>
 #include <string>
@@ -14,7 +21,11 @@ namespace {
 // lines per CI run, burying anything that mattered. The loader's own
 // behaviour (load or throw) is what this target checks, so the log is noise.
 const bool kProtobufLogSilenced = [] {
+#if GOOGLE_PROTOBUF_VERSION >= 4022000
+  absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfinity);
+#else
   google::protobuf::SetLogHandler(nullptr);
+#endif
   return true;
 }();
 } // namespace

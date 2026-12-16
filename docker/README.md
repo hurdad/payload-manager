@@ -6,6 +6,7 @@ This directory contains all Docker build and Docker Compose assets for Payload M
 
 - `Dockerfile` — payload-manager image. OpenTelemetry is compiled in; no GPU.
 - `Dockerfile.cuda` — payload-manager image with GPU + OpenTelemetry support.
+- `Dockerfile.jp6.l4t-cuda` — payload-manager image on JetPack 6, for a Jetson. Optional: `Dockerfile` runs there too.
 - `Dockerfile.payloadctl` — `payloadctl` CLI image.
 - `Dockerfile.gateway` — multi-stage image: Node UI build → Go gateway build → distroless runtime. Embeds the compiled Svelte UI into the gateway binary. Runs as the distroless `nonroot` user; the healthcheck is the binary probing its own `/healthz`, because distroless carries neither a shell nor curl.
 
@@ -151,7 +152,7 @@ build uses. The C++ client implements this — `RingConsumer::Options::register_
 gives you `Lease::dev_va` next to `Lease::host_va` — see
 [GPU access on integrated-GPU hardware](../docs/ARCHITECTURE.md#gpu-access-on-integrated-gpu-hardware-jetson).
 
-There is no Jetson-specific Dockerfile. There was one, building Abseil, re2,
+A Jetson does not need an image of its own. There was one, building Abseil, re2,
 Protobuf, gRPC, OpenTelemetry, the AWS SDK, Arrow and libpqxx from source against
 an `l4t-cuda` base, because JetPack 6's Ubuntu 22.04 packages none of them at
 usable versions. That existed only to get CUDA. Without CUDA there is no reason
@@ -160,6 +161,17 @@ fine on the L4T kernel — packages every dependency at the same version the x86
 images already pin, `libarrow-dev` 26.0.1, `libpqxx-dev` 7.10.0 and
 `opentelemetry-cpp-dev` 1.23.0 included. The Jetson now gets the same image as
 everything else.
+
+`Dockerfile.jp6.l4t-cuda` is there for when the service has to run on JetPack's
+own userspace (Ubuntu 22.04, CUDA 12.2). It takes the libraries ready-made from
+[docker-jetpack](https://github.com/hurdad/docker-jetpack), so it compiles only
+libpqxx and payload-manager. It has the same features as `Dockerfile`, GPU tier
+off included, and is about 3 GB larger. CI does not build it; build it on the
+Jetson:
+
+```bash
+docker build -f docker/Dockerfile.jp6.l4t-cuda -t payload-manager:jetpack6-l4t-cuda .
+```
 
 ### Vulnerability scanning and SBOMs
 
