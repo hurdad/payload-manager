@@ -22,7 +22,7 @@ WORKDIR /workspace
 ARG JOBS=3
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libpq-dev \
+    && apt-get install -y --no-install-recommends libpq-dev libyaml-cpp-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Ubuntu 22.04 has 6.4, which lacks pqxx::prepped. 7.10 is also what the other images have.
@@ -68,7 +68,7 @@ WORKDIR /app
 
 # The ids are fixed for the same reason as in docker/Dockerfile.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libpq5 \
+    && apt-get install -y --no-install-recommends libpq5 libyaml-cpp0.7 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 999 payload \
     && useradd --system --no-create-home --shell /sbin/nologin --uid 999 --gid 999 payload
