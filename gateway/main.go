@@ -16,13 +16,13 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/signal"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -42,7 +42,7 @@ var payloadDownloadPathRe = regexp.MustCompile(`^/v1/payloads/([^/]+)/download$`
 func main() {
 	grpcAddr := flag.String("grpc-addr", envOr("GRPC_ADDR", "localhost:50051"), "gRPC server address")
 	httpAddr := flag.String("http-addr", envOr("HTTP_ADDR", ":8080"), "HTTP listen address")
-	diskRootPath := flag.String("disk-root", envOr("DISK_ROOT_PATH", "/var/lib/payload-manager/payloads"), "Payload disk storage root path")
+	diskRootPath := flag.String("disk-root", envOr("DISK_ROOT_PATH", "/var/lib/payload-manager/payloads"), "Where a relative disk path in a lease is resolved; only servers up to 0.3.0 send one. Later servers send absolute paths, so mount their data volume at the path they use")
 	shmRootPath := flag.String("shm-root", envOr("SHM_ROOT_PATH", "/dev/shm"), "Where the server's RAM payload segments are visible (needs the server's IPC namespace)")
 	maxBodyBytes := flag.Int64("max-body-bytes", envInt64Or("MAX_BODY_BYTES", middleware.DefaultMaxBodyBytes), "Largest request body accepted, in bytes; 0 disables the limit")
 	corsOrigins := flag.String("cors-origins", envOr("CORS_ORIGINS", ""), "Comma-separated origins allowed to make cross-origin requests; empty disables CORS, '*' allows any")
@@ -90,6 +90,9 @@ func main() {
 		adminv1.RegisterPayloadCatalogServiceHandlerFromEndpoint,
 		adminv1.RegisterPayloadDataServiceHandlerFromEndpoint,
 		adminv1.RegisterPayloadStreamServiceHandlerFromEndpoint,
+		// The ring routes are in the published OpenAPI document, so they
+		// have to be served: left out of this list, each one answered 404.
+		adminv1.RegisterPayloadRingServiceHandlerFromEndpoint,
 	}
 	for _, fn := range register {
 		if err := fn(ctx, mux, *grpcAddr, dialOpts); err != nil {
@@ -125,16 +128,7 @@ func main() {
 	}
 	handler := instrumentHandler(middleware.WithUUIDPathRewrite(middleware.WithCORS(middleware.WithBodyLimit(rootMux, *maxBodyBytes), origins)))
 
-	// ReadTimeout bounds reading the whole request, body included, so a client
-	// trickling a body cannot hold a connection open indefinitely. There is
-	// deliberately no WriteTimeout: downloads stream for as long as they take.
-	srv := &http.Server{
-		Addr:              *httpAddr,
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
+	srv := newHTTPServer(*httpAddr, handler)
 
 	// Stop accepting, then let in-flight requests finish. Payload downloads
 	// stream straight off disk and can run for minutes; ListenAndServe alone
@@ -173,6 +167,25 @@ func main() {
 	defer flushCancel()
 	if err := shutdownTelemetry(flushCtx); err != nil {
 		log.Printf("telemetry shutdown: %v", err)
+	}
+}
+
+// newHTTPServer holds the gateway's timeouts.
+//
+// ReadTimeout bounds reading the whole request, body included, so a client
+// trickling a body cannot hold a connection open indefinitely. It does not
+// bound the response: once the request has been read net/http clears the
+// connection's read deadline, so a stream subscription or a download that
+// outlasts it is not cut (TestReadTimeoutDoesNotCutALongResponse holds that
+// for HTTP/1.1 and HTTP/2). There is deliberately no WriteTimeout: downloads
+// stream for as long as they take.
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 }
 
@@ -312,6 +325,7 @@ type acquireLeaseResponse struct {
 	LeaseID struct {
 		Value string `json:"value"`
 	} `json:"leaseId"`
+	LeaseExpiresAt string `json:"leaseExpiresAt"`
 }
 
 // withPayloadDownload serves GET /v1/payloads/{id}/download.
@@ -324,7 +338,9 @@ type acquireLeaseResponse struct {
 //
 //   - RAM: straight from the shm segment. The gateway has to share the
 //     server's IPC namespace (`ipc: host` in compose) to see it.
-//   - Disk: from the file under diskRoot, as before.
+//   - Disk: from the absolute path in the lease, so the gateway must mount
+//     the server's data volume at the same path the server does. diskRoot is
+//     only for a relative path, which servers up to 0.3.0 answered with.
 //   - Cold disk and object: the lease asks for TIER_DISK_HOT with a blocking
 //     promotion, so these are copied up onto the hot level to be served. That
 //     moves a payload up, never down, and is the only way to reach its bytes.
@@ -339,14 +355,16 @@ func withPayloadDownload(next http.Handler, diskRoot, shmRoot string) http.Handl
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Decode the percent-encoded ID from the URL, then normalize to
-		// URL-safe base64 (no padding) so internal gRPC-gateway routes work
-		// even when the standard base64 ID contains '/' or '+'.
-		rawID := match[1]
-		if decoded, err := url.PathUnescape(rawID); err == nil {
-			rawID = decoded
+		// The id is the client's to choose and goes into the path of the
+		// sub-requests below, so it is checked before anything is built from
+		// it. Unchecked, "x%20y" panicked while parsing the sub-request (before
+		// authentication, and logged with a stack trace each time), and
+		// "spill%3F" turned the lease request into a call to another route.
+		payloadID, ok := normalizePayloadID(match[1])
+		if !ok {
+			http.Error(w, "invalid payload id: expected a UUID or its 16 bytes as base64", http.StatusBadRequest)
+			return
 		}
-		payloadID := toURLSafeBase64(rawID)
 
 		// Every sub-request below runs as the original caller.
 		c := callerFrom(r)
@@ -356,18 +374,12 @@ func withPayloadDownload(next http.Handler, diskRoot, shmRoot string) http.Handl
 			http.Error(w, err.Error(), statusCode)
 			return
 		}
-		if lease.LeaseID.Value != "" {
-			defer func() {
-				// Detached: by the time this runs the response is written and a
-				// client that disconnected mid-stream has already cancelled
-				// r.Context(). Releasing on the caller's live context would skip
-				// exactly the releases that matter, pinning the payload against
-				// eviction until the lease TTL expires.
-				if releaseErr := releaseReadLease(next, c.detached(), lease.LeaseID.Value); releaseErr != nil {
-					log.Printf("release lease failed for payload %s: %v", payloadID, releaseErr)
-				}
-			}()
-		}
+		// Detached inside: by the time this runs the response is written and a
+		// client that disconnected mid-stream has already cancelled
+		// r.Context(). Releasing on the caller's live context would skip
+		// exactly the releases that matter, pinning the payload against
+		// eviction until the lease TTL expires.
+		defer holdLease(next, c, payloadID, lease)()
 
 		desc := lease.PayloadDescriptor
 		var (
@@ -442,7 +454,7 @@ func withPayloadDownload(next http.Handler, diskRoot, shmRoot string) http.Handl
 // sub-requests the download handler issues against the gateway's own mux.
 //
 // withPayloadDownload does not proxy — it re-enters `next` with synthesized
-// requests. Those used to be built by bare httptest.NewRequest, copying no
+// requests. Those used to be built from scratch, copying no
 // headers and (for the snapshot) not even the context. That was invisible while
 // the API was unauthenticated; the moment a credential is required, all four
 // sub-requests arrive without one and every download fails.
@@ -452,8 +464,10 @@ func withPayloadDownload(next http.Handler, diskRoot, shmRoot string) http.Handl
 // "skip auth for internal calls" rule would make the download endpoint a
 // general-purpose way to call the API unauthenticated.
 type caller struct {
-	ctx    context.Context
-	header http.Header
+	ctx        context.Context
+	header     http.Header
+	host       string
+	remoteAddr string
 }
 
 // Headers copied onto sub-requests. Deliberately a short allow list rather than
@@ -462,24 +476,87 @@ type caller struct {
 var forwardedSubRequestHeaders = []string{"Authorization", "X-Request-Id"}
 
 func callerFrom(r *http.Request) caller {
-	return caller{ctx: r.Context(), header: r.Header}
+	return caller{ctx: r.Context(), header: r.Header, host: r.Host, remoteAddr: r.RemoteAddr}
 }
 
-// detached returns a caller that keeps the credentials but drops the deadline.
-// Releasing a lease has to run even when the client has gone away, which is
-// exactly when the original context is already cancelled.
-func (c caller) detached() caller {
-	return caller{ctx: context.WithoutCancel(c.ctx), header: c.header}
+// releaseTimeout bounds the detached lease release. The release outlives the
+// request on purpose, so nothing else would ever end it: against a backend
+// that accepts the call and never answers, each download left a goroutine and
+// a gRPC stream behind for good. A lease that is not released in this time
+// expires by itself.
+const releaseTimeout = 5 * time.Second
+
+// detached returns a caller that keeps the credentials, drops the caller's
+// cancellation and has d to finish in. Releasing a lease has to run even when
+// the client has gone away, which is exactly when the original context is
+// already cancelled.
+func (c caller) detached(d time.Duration) (caller, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), d)
+	return caller{ctx: ctx, header: c.header, host: c.host, remoteAddr: c.remoteAddr}, cancel
 }
 
-func (c caller) newRequest(method, path string, body io.Reader) *http.Request {
-	req := httptest.NewRequest(method, path, body).WithContext(c.ctx)
+// newRequest builds a sub-request for the gateway's own mux. path is always
+// assembled from validated ids (see normalizePayloadID and leasePath), so the
+// parse cannot fail on input a client chose; if it ever does, the error goes
+// back to the caller as a 500 and not, as it did through httptest.NewRequest,
+// as a panic.
+func (c caller) newRequest(method, path string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(c.ctx, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	// What a served request has and a client request lacks. grpc-gateway
+	// derives X-Forwarded-For and X-Forwarded-Host from them.
+	req.Host = c.host
+	req.RemoteAddr = c.remoteAddr
+	req.RequestURI = path
 	for _, h := range forwardedSubRequestHeaders {
 		if v := c.header.Get(h); v != "" {
 			req.Header.Set(h, v)
 		}
 	}
-	return req
+	return req, nil
+}
+
+// bufferedResponse collects a sub-request's answer in memory. The answers are
+// a lease or an error, a few hundred bytes of JSON.
+type bufferedResponse struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func newBufferedResponse() *bufferedResponse {
+	return &bufferedResponse{header: http.Header{}, code: http.StatusOK}
+}
+
+func (b *bufferedResponse) Header() http.Header         { return b.header }
+func (b *bufferedResponse) WriteHeader(code int)        { b.code = code }
+func (b *bufferedResponse) Write(p []byte) (int, error) { return b.body.Write(p) }
+
+var base64IDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{22}(==)?$`)
+
+// normalizePayloadID turns the id segment of a download URL, still
+// percent-encoded, into the URL-safe base64 the grpc-gateway routes take. It
+// accepts a canonical UUID or the base64 of 16 bytes, in the standard or the
+// URL-safe alphabet, padded or not, and nothing else: the result contains only
+// [A-Za-z0-9_=-], so it cannot add a segment, a query or a fragment to a path
+// it is put into.
+func normalizePayloadID(escaped string) (string, bool) {
+	id, err := url.PathUnescape(escaped)
+	if err != nil {
+		return "", false
+	}
+	if encoded, ok := middleware.UUIDToBase64(id); ok {
+		return encoded, true
+	}
+	// Standard base64 may contain '/' and '+'. The '/' has to go before the id
+	// is part of a path.
+	id = toURLSafeBase64(id)
+	if !base64IDRe.MatchString(id) {
+		return "", false
+	}
+	return id, true
 }
 
 // toURLSafeBase64 converts standard base64 to URL-safe base64 (RFC 4648 §5), keeping
@@ -489,41 +566,150 @@ func toURLSafeBase64(s string) string {
 	return strings.NewReplacer("+", "-", "/", "_").Replace(s)
 }
 
+// leaseRequestMs is the lease duration the download asks for. The server
+// clamps it to its leases.max_lease (two minutes unless configured), so this
+// only has to be longer than any max_lease in use: the download wants the
+// longest lease the server grants, and releases it as soon as it is done.
+const leaseRequestMs = 24 * 60 * 60 * 1000
+
 func acquireReadLease(next http.Handler, c caller, payloadID string) (*acquireLeaseResponse, int, error) {
 	reqBody := map[string]any{
 		"mode":               "LEASE_MODE_READ",
 		"minTier":            "TIER_DISK_HOT",
 		"promotionPolicy":    "PROMOTION_POLICY_BLOCKING",
-		"minLeaseDurationMs": "30000",
+		"minLeaseDurationMs": strconv.Itoa(leaseRequestMs),
 	}
 	body, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
 
-	rr := httptest.NewRecorder()
-	req := c.newRequest(http.MethodPost, "/v1/payloads/"+payloadID+"/lease", bytes.NewReader(body))
+	req, err := c.newRequest(http.MethodPost, "/v1/payloads/"+payloadID+"/lease", bytes.NewReader(body))
+	if err != nil {
+		return nil, http.StatusInternalServerError, errors.New("cannot build the lease request")
+	}
 	req.Header.Set("Content-Type", "application/json")
+	rr := newBufferedResponse()
 	next.ServeHTTP(rr, req)
-	if rr.Code >= 400 {
-		return nil, rr.Code, parseGatewayError(rr.Body.Bytes())
+	if rr.code >= 400 {
+		return nil, rr.code, parseGatewayError(rr.body.Bytes())
 	}
 
 	var resp acquireLeaseResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+	if err := json.Unmarshal(rr.body.Bytes(), &resp); err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
 	return &resp, http.StatusOK, nil
 }
 
+var pathSafeIDRe = regexp.MustCompile(`^[A-Za-z0-9_=-]+$`)
+
+// leasePath is the release route for a lease id as the lease response spells
+// it: standard base64, where about one id in four contains a '/'.
+// Concatenated as it came, such an id made a path of one segment too many,
+// the release answered 404 and the lease pinned the payload until it expired.
+func leasePath(leaseID string) (string, error) {
+	id := toURLSafeBase64(leaseID)
+	if !pathSafeIDRe.MatchString(id) {
+		return "", fmt.Errorf("lease id %q is not base64", leaseID)
+	}
+	return "/v1/leases/" + id, nil
+}
+
 func releaseReadLease(next http.Handler, c caller, leaseID string) error {
-	rr := httptest.NewRecorder()
-	req := c.newRequest(http.MethodDelete, "/v1/leases/"+leaseID, nil)
+	path, err := leasePath(leaseID)
+	if err != nil {
+		return err
+	}
+	req, err := c.newRequest(http.MethodDelete, path, nil)
+	if err != nil {
+		return err
+	}
+	rr := newBufferedResponse()
 	next.ServeHTTP(rr, req)
-	if rr.Code >= 400 {
-		return parseGatewayError(rr.Body.Bytes())
+	if rr.code >= 400 {
+		return parseGatewayError(rr.body.Bytes())
 	}
 	return nil
+}
+
+// Renewal timing. A lease is renewed when half of it is left, and never more
+// often than minRenewInterval. fallbackRenewInterval is for a lease whose
+// expiry cannot be used: absent, unparsable or, by this host's clock, already
+// past; it is half the server's shortest default lease.
+var (
+	minRenewInterval      = time.Second
+	fallbackRenewInterval = 10 * time.Second
+)
+
+func renewDelay(expiresAt string, now time.Time) time.Duration {
+	t, err := time.Parse(time.RFC3339Nano, expiresAt)
+	if err != nil || !t.After(now) {
+		return fallbackRenewInterval
+	}
+	return max(t.Sub(now)/2, minRenewInterval)
+}
+
+// holdLease keeps the payload leased for as long as a download runs, and
+// returns the function that ends it.
+//
+// A lease lasts at most the server's leases.max_lease and the API has no call
+// to extend one, so a download slower than that used to finish its tail
+// unprotected: the payload could be evicted or deleted under it and the client
+// got a short body. Leases are counted per payload, though, so taking a second
+// one before the first runs out and then releasing the first keeps the payload
+// pinned without a gap. The payload cannot move while it is leased, so the
+// placement the download opened stays the one being read.
+//
+// Renewal runs as the caller, like every other sub-request, and stops when
+// the caller's context ends. If a renewal fails (the token expired, the server
+// is restarting) the lease already held simply runs to its expiry.
+func holdLease(next http.Handler, c caller, payloadID string, first *acquireLeaseResponse) (release func()) {
+	current := first.LeaseID.Value
+	if current == "" {
+		return func() {}
+	}
+
+	releaseNow := func(leaseID string) {
+		detached, cancel := c.detached(releaseTimeout)
+		defer cancel()
+		if err := releaseReadLease(next, detached, leaseID); err != nil {
+			log.Printf("release lease failed for payload %s: %v", payloadID, err)
+		}
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		timer := time.NewTimer(renewDelay(first.LeaseExpiresAt, time.Now()))
+		defer timer.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-c.ctx.Done():
+				return
+			case <-timer.C:
+			}
+			renewed, _, err := acquireReadLease(next, c, payloadID)
+			if err != nil || renewed.LeaseID.Value == "" {
+				log.Printf("download %s: lease renewal failed, continuing on the lease held: %v", payloadID, err)
+				return
+			}
+			previous := current
+			current = renewed.LeaseID.Value
+			releaseNow(previous)
+			timer.Reset(renewDelay(renewed.LeaseExpiresAt, time.Now()))
+		}
+	}()
+
+	return func() {
+		close(stop)
+		wg.Wait() // after this nothing else writes current
+		releaseNow(current)
+	}
 }
 
 func parseGatewayError(body []byte) error {

@@ -59,3 +59,45 @@ func TestNonUUIDSegmentsAreUntouched(t *testing.T) {
 		}
 	}
 }
+
+// A stream is addressed by namespace and name, both free text, and a ring by
+// a string id. A caller that names one after a device or job UUID must still
+// be able to read and delete it: the rewrite used to turn those segments into
+// base64 as well, so the server was asked for a stream that does not exist.
+func TestUUIDNamedStreamsAndRingsAreNotRewritten(t *testing.T) {
+	const u = "00112233-4455-6677-8899-aabbccddeeff"
+	for _, path := range []string{
+		"/v1/streams/" + u + "/" + u,
+		"/v1/streams/ns/" + u + "/entries",
+		"/v1/streams/" + u + "/name/subscribe",
+		"/v1/rings/" + u + "/map",
+		"/v1/rings/" + u + "/slots/3/lease",
+		// Only the id segment of a payload route, not a later one.
+		"/v1/payloads/spill/" + u,
+		// Not under /v1 at all: the UI's own routes and static files.
+		"/payloads/" + u,
+		"/" + u,
+	} {
+		if got := capturePath(t, path); got != path {
+			t.Errorf("path %q was rewritten to %q", path, got)
+		}
+	}
+}
+
+func TestUUIDRewriteCoversEveryRouteThatTakesABinaryID(t *testing.T) {
+	const u = "00112233-4455-6677-8899-aabbccddeeff"
+	const b = "ABEiM0RVZneImaq7zN3u_w"
+	for in, want := range map[string]string{
+		"/v1/payloads/" + u + "/lease":           "/v1/payloads/" + b + "/lease",
+		"/v1/payloads/" + u + "/metadata/events": "/v1/payloads/" + b + "/metadata/events",
+		"/v1/leases/" + u:                        "/v1/leases/" + b,
+		"/v1/ring-leases/" + u:                   "/v1/ring-leases/" + b,
+		// The parent of a lineage edge is in the body; a second UUID in the
+		// path is not an id and stays as it is.
+		"/v1/payloads/" + u + "/" + u: "/v1/payloads/" + b + "/" + u,
+	} {
+		if got := capturePath(t, in); got != want {
+			t.Errorf("path %q became %q, want %q", in, got, want)
+		}
+	}
+}
