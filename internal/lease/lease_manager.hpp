@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "lease.hpp"
 #include "lease_table.hpp"
@@ -24,7 +26,9 @@ class LeaseManager {
   bool     HasActiveLeases(const payload::manager::v1::PayloadID& id);
   uint32_t CountActiveLeases(const payload::manager::v1::PayloadID& id);
 
-  void InvalidateAll(const payload::manager::v1::PayloadID& id);
+  // See LeaseTable::RemoveAll and LeaseTable::Restore.
+  std::vector<std::string> InvalidateAll(const payload::manager::v1::PayloadID& id);
+  void                     Restore(const std::vector<std::string>& invalidated);
 
   // Block until no active leases remain for the given payload, or deadline is reached.
   // Returns true on success (no active leases), false on timeout.

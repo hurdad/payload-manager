@@ -302,9 +302,16 @@ Application Build(const payload::runtime::config::RuntimeConfig& config) {
   // Computed from config rather than from the built manager because the rings
   // are constructed later — and because an unserviceable ring configuration
   // should be refused before anything is allocated.
-  uint64_t ring_total_bytes = 0;
+  //
+  // n_slots left out means kDefaultRingSlots, as RingTierManager::Build has
+  // it. Multiplying the raw 0 budgeted such a ring at nothing, so its slots
+  // were neither checked against the tmpfs nor taken out of the RAM tier's
+  // share of it.
+  constexpr uint32_t kDefaultRingSlots = 4; // keep in step with RingTierManager::Build
+  uint64_t           ring_total_bytes  = 0;
   for (const auto& ring : config.storage().ring().rings()) {
-    ring_total_bytes += static_cast<uint64_t>(ring.n_slots()) * ring.slot_size_bytes();
+    const uint32_t n_slots = ring.n_slots() > 0 ? ring.n_slots() : kDefaultRingSlots;
+    ring_total_bytes += static_cast<uint64_t>(n_slots) * ring.slot_size_bytes();
   }
 
   if (const auto shm_total = storage::RamArrowStore::ShmTotalBytes(); shm_total.has_value()) {

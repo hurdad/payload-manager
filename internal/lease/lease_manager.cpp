@@ -50,8 +50,12 @@ uint32_t LeaseManager::CountActiveLeases(const payload::manager::v1::PayloadID& 
   return table_.CountActive(id);
 }
 
-void LeaseManager::InvalidateAll(const payload::manager::v1::PayloadID& id) {
-  table_.RemoveAll(id);
+std::vector<std::string> LeaseManager::InvalidateAll(const payload::manager::v1::PayloadID& id) {
+  return table_.RemoveAll(id);
+}
+
+void LeaseManager::Restore(const std::vector<std::string>& invalidated) {
+  table_.Restore(invalidated);
 }
 
 bool LeaseManager::WaitUntilNoLeases(const payload::manager::v1::PayloadID& id, std::chrono::steady_clock::time_point deadline) {

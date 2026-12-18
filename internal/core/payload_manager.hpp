@@ -89,15 +89,38 @@ class PayloadManager {
   // Empty when the tiering loop may evict this payload from `tier` right now.
   // Otherwise why not, as a bounded label:
   //   exempt | gone | wrong_tier      the payload is not a candidate at all
-  //   busy                            not committed, or mid-spill
+  //   busy                            not committed, or being moved, deleted
+  //                                   or otherwise held exclusively right now
+  //   backoff                         a recent eviction of it failed; it is
+  //                                   left alone until its back-off runs out
   //   pinned | leased                 held in place by a pin or a read lease
   //   policy                          require_durable or min_residency_tier
-  //                                   forbids the target
+  //                                   forbids the target, or its spill target
+  //                                   is not below this tier
   //   target_unavailable | target_full
   // Without this the loop picked the least recently used payload whatever its
   // state, so one pinned or leased payload at the head of the LRU was retried
   // every tick and nothing behind it was ever evicted.
-  std::string_view EvictionSkipReason(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier tier);
+  //
+  // Never throws and never waits: it runs on the tiering loop, for every
+  // candidate. A payload whose lock is held exclusively (a spill or promote
+  // copying it, a delete) is "busy", not waited for. An id that is not a
+  // payload id, or names no payload, is "gone" and is dropped from the
+  // metadata cache so the walk does not meet it again.
+  std::string_view EvictionSkipReason(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier tier) noexcept;
+
+  // A background eviction of this payload failed. It is skipped as "backoff"
+  // for a while, doubling with each failure in a row up to a ceiling, so the
+  // loop moves on to the next candidate instead of picking the same one every
+  // tick. A spill that succeeds, or a delete, clears it.
+  void RecordEvictionFailure(const payload::manager::v1::PayloadID& id);
+
+  // Cache `metadata` for a payload that still exists; false, and nothing
+  // cached, when it does not. Under the payload's lock, which Delete takes
+  // exclusively before it clears the cache: a metadata update that committed
+  // just before a delete used to put its entry back after the delete had
+  // removed it, and nothing ever removed it again.
+  bool PutMetadataIfLive(const payload::manager::v1::PayloadID& id, const payload::manager::v1::PayloadMetadata& metadata);
 
   // Drop leases that expired without being released; run by the tiering loop.
   payload::lease::LeaseTable::SweepResult SweepExpiredLeases();
@@ -240,6 +263,29 @@ class PayloadManager {
   bool IsPinnedLocked(const payload::util::UUID& key, uint64_t now_ms);
   void SweepExpiredPins();
 
+  // Payloads whose last background eviction failed; see RecordEvictionFailure.
+  struct EvictionBackoff {
+    uint32_t                              failures = 0;
+    std::chrono::steady_clock::time_point retry_at{};
+  };
+  mutable std::mutex                                       eviction_backoff_guard_;
+  std::unordered_map<payload::util::UUID, EvictionBackoff> eviction_backoff_;
+  uint64_t                                                 eviction_backoff_base_ms_{1'000};
+  uint64_t                                                 eviction_backoff_max_ms_{60'000};
+
+  void ClearEvictionFailure(const payload::util::UUID& key);
+  // Forget entries nothing has retried for a while (their payload is gone, or
+  // the tier is no longer under pressure).
+  void SweepEvictionBackoff();
+
+  // Forget an eviction candidate that names no payload.
+  void DropEvictionCandidate(const payload::manager::v1::PayloadID& id) noexcept;
+  // EvictionSkipReason's body; may throw.
+  std::string_view EvictionSkipReasonImpl(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier tier);
+
+  // Mark the payload as just used for least-recently-used eviction.
+  void TouchRecency(const payload::manager::v1::PayloadID& id);
+
   // IDs that must never be automatically evicted (no_evict=true or EVICTION_PRIORITY_NEVER).
   mutable std::mutex                      no_evict_guard_;
   std::unordered_set<payload::util::UUID> no_evict_ids_;
@@ -344,6 +390,13 @@ class PayloadManager {
   // deleting anyway. Settable for tests; 5 s in production.
   void SetForceDeleteLeaseWaitMs(uint64_t wait_ms) {
     force_delete_lease_wait_ms_ = wait_ms;
+  }
+
+  // First and longest back-off after a failed background eviction. Settable
+  // for tests; 1 s doubling to 60 s in production.
+  void SetEvictionBackoffMs(uint64_t base_ms, uint64_t max_ms) {
+    eviction_backoff_base_ms_ = base_ms;
+    eviction_backoff_max_ms_  = max_ms;
   }
 
   // Wired by the factory from RuntimeConfig.default_payload_ttl_ms.

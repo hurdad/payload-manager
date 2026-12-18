@@ -100,6 +100,26 @@ TEST(FactoryBuild, RingsThatCannotFitInShmAreRefusedUpFront) {
   EXPECT_FALSE(std::filesystem::exists("/dev/shm/" + Prefix("ring-too-big-slots") + "-ring-huge-slot0")) << "nothing may be allocated first";
 }
 
+// A ring with n_slots left out gets four slots (RingTierManager::Build). The
+// budget multiplied the raw 0, so such a ring was counted as taking nothing:
+// it passed this check whatever its slot size.
+TEST(FactoryBuild, ARingWithNoSlotCountIsBudgetedAtItsDefaultSlots) {
+  const auto shm = payload::storage::RamArrowStore::ShmTotalBytes();
+  if (!shm) GTEST_SKIP() << "no /dev/shm to measure";
+  auto  config = MemoryConfig("ring-default-slots");
+  auto* ring   = config.mutable_storage()->mutable_ring()->add_rings();
+  ring->set_ring_id("unsized");
+  ring->set_slot_size_bytes(*shm / 3); // four of them are 4/3 of the tmpfs
+  ring->set_shm_prefix(Prefix("ring-default-slots-slots"));
+  try {
+    (void)payload::factory::Build(config);
+    FAIL() << "expected Build to refuse the ring";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("ring tier requires"), std::string::npos) << e.what();
+  }
+  EXPECT_FALSE(std::filesystem::exists("/dev/shm/" + Prefix("ring-default-slots-slots") + "-ring-unsized-slot0")) << "nothing may be allocated first";
+}
+
 TEST(FactoryBuild, RamCapacityBeyondTheTmpfsIsClamped) {
   const auto shm = payload::storage::RamArrowStore::ShmTotalBytes();
   if (!shm) GTEST_SKIP() << "no /dev/shm to measure";

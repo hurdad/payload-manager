@@ -21,6 +21,11 @@ class MetadataCache {
 
   std::optional<payload::manager::v1::PayloadMetadata> Get(const payload::manager::v1::PayloadID& id) const;
 
+  // Mark `id` as just used, if it is in the cache; nothing is added. This is
+  // what makes eviction least-recently-*used*: without it the order only moved
+  // when a payload's metadata was written, so it was commit order.
+  void Touch(const payload::manager::v1::PayloadID& id);
+
   std::vector<payload::manager::v1::PayloadID> ListIds() const;
 
   std::optional<payload::manager::v1::PayloadID> GetLeastRecentlyUsedId() const;

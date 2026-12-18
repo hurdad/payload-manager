@@ -111,11 +111,15 @@ TEST(VoidTier, DiskPressureFiresWhenBytesExceedLimit) {
   EXPECT_TRUE(state.DiskHotPressure());
 }
 
-TEST(VoidTier, DiskPressureNotFiredAtExactLimit) {
+// A tier cannot go past its cap, so reaching it is what pressure at the cap
+// means (see TieringPressure.HighWaterOf100EvictsOnlyAtHardCap).
+TEST(VoidTier, DiskPressureFiresAtExactLimit) {
   PressureState state;
   state.disk_hot_limit = 100;
-  state.disk_hot_bytes.store(100);
+  state.disk_hot_bytes.store(99);
   EXPECT_FALSE(state.DiskHotPressure());
+  state.disk_hot_bytes.store(100);
+  EXPECT_TRUE(state.DiskHotPressure());
 }
 
 // ---------------------------------------------------------------------------
@@ -187,11 +191,14 @@ TEST(VoidTier, GetDiskSpillTargetHonorsVoidOverride) {
 
 TEST(VoidTier, GetDiskSpillTargetNonVoidSpillTargetFallsBackToObject) {
   Fixture f;
-  // spill_target=TIER_DISK_HOT means "stay on disk" for RAM eviction, but for disk
-  // eviction we fall back to TIER_OBJECT since TIER_DISK_HOT is not a terminal tier.
+  // spill_target=TIER_DISK_HOT is where RAM eviction sends the payload. Once
+  // it is there, disk eviction falls back to TIER_OBJECT, since TIER_DISK_HOT
+  // is not a terminal tier. (Allocated in RAM and spilled: Allocate refuses a
+  // spill target that is not below the preferred tier.)
   EvictionPolicy policy;
   policy.set_spill_target(TIER_DISK_HOT);
-  auto id = f.AllocateAndCommit(TIER_DISK_HOT, 64, policy);
+  auto id = f.AllocateAndCommit(TIER_RAM, 64, policy);
+  f.manager->ExecuteSpill(id, TIER_DISK_HOT, /*fsync=*/false);
   EXPECT_EQ(f.manager->GetDiskHotSpillTarget(id), TIER_OBJECT);
 }
 

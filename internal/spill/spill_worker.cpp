@@ -60,6 +60,19 @@ void SpillWorker::Run() {
                         {payload::observability::StringField("payload_id", payload::util::PayloadIdToHex(task->id)),
                          payload::observability::StringField("reason", reason), payload::observability::StringField("error", e.what())});
       payload::observability::Metrics::Instance().RecordSpillFailure("background", reason);
+      // Keep the tiering loop off this payload for a while. It re-chooses its
+      // victim every tick, and one whose spill cannot succeed (its target is
+      // down, say) was chosen again each time, with nothing behind it evicted.
+      // Not for a payload that is gone: nothing will choose it again.
+      if (dynamic_cast<const payload::util::NotFound*>(&e) == nullptr) {
+        manager_->RecordEvictionFailure(task->id);
+      }
+    } catch (...) {
+      // Anything else would end the worker thread, and with it the process.
+      PAYLOAD_LOG_ERROR("spill failed", {payload::observability::StringField("payload_id", payload::util::PayloadIdToHex(task->id)),
+                                         payload::observability::StringField("error", "unknown exception")});
+      payload::observability::Metrics::Instance().RecordSpillFailure("background", "internal");
+      manager_->RecordEvictionFailure(task->id);
     }
     scheduler_->Done(task->id);
   }
