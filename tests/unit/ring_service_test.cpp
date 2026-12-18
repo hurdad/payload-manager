@@ -7,13 +7,17 @@
 #include "internal/service/ring_service.hpp"
 
 #include <gtest/gtest.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include <chrono>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
 #include "config/config.pb.h"
+#include "internal/ring/ring.hpp"
 #include "internal/ring/ring_lease_table.hpp"
 #include "internal/ring/ring_tier_manager.hpp"
 #include "internal/util/errors.hpp"
@@ -69,6 +73,40 @@ TEST(RingTierManager, BuildsConfiguredRingsAndLooksUpById) {
   EXPECT_EQ(r2->slot_size_bytes(), 8192u);
 
   EXPECT_EQ(mgr->GetRing("nonexistent"), nullptr);
+}
+
+TEST(RingTierManager, SlotPagesAreReservedAtStartup) {
+  // "Pre-allocated" has to mean the pages exist: with ftruncate alone they
+  // were taken on first write, and a producer writing into a slot the tmpfs
+  // had no room for got SIGBUS.
+  const auto prefix  = PidPrefix("reserved");
+  auto       manager = ring::RingTierManager::Build(MakeRingConfig("r", 2, 1 << 20, prefix), prefix);
+  ASSERT_NE(manager, nullptr);
+  for (int i = 0; i < 2; ++i) {
+    struct stat       st{};
+    const std::string path = "/dev/shm/" + prefix + "-ring-r-slot" + std::to_string(i);
+    ASSERT_EQ(stat(path.c_str(), &st), 0) << path;
+    EXPECT_GE(static_cast<uint64_t>(st.st_blocks) * 512u, 1u << 20) << path << " has untouched pages that are not allocated";
+  }
+}
+
+TEST(RingTierManager, ARingThatDoesNotFitFailsTheStartAndLeavesNothingBehind) {
+  struct statvfs fs{};
+  ASSERT_EQ(statvfs("/dev/shm", &fs), 0);
+  const uint64_t total = static_cast<uint64_t>(fs.f_blocks) * fs.f_frsize;
+  if (total == 0) GTEST_SKIP() << "/dev/shm has no size limit";
+
+  // A slot larger than the whole tmpfs, which the kernel refuses at once
+  // without allocating anything.
+  const auto prefix = PidPrefix("toolarge");
+  try {
+    ring::Ring ring(ring::Ring::Config{.ring_id = "big", .n_slots = 1, .slot_size_bytes = total + (1u << 20), .shm_prefix = prefix});
+    ADD_FAILURE() << "a ring larger than /dev/shm was created";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("no room"), std::string::npos) << e.what();
+    EXPECT_NE(std::string(e.what()).find(prefix + "-ring-big-slot0"), std::string::npos) << e.what();
+  }
+  EXPECT_NE(access(("/dev/shm/" + prefix + "-ring-big-slot0").c_str(), F_OK), 0) << "the failed slot's segment was left behind";
 }
 
 TEST(RingTierManager, DuplicateRingIdRejected) {

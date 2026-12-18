@@ -115,8 +115,10 @@ TEST(FactoryBuild, RamCapacityBeyondTheTmpfsIsClamped) {
 
 TEST(FactoryBuild, OrphanedShmSegmentsAreReclaimedAtStartup) {
   const auto prefix = Prefix("orphan");
-  const auto name   = prefix + "-0193f1c27a3b7c4d8e5f60718293a4b5";
-  const int  fd     = ::shm_open(("/" + name).c_str(), O_CREAT | O_RDWR, 0600);
+  // Named as the RAM store names a payload's segment, <prefix>-<uuid>: the
+  // sweep takes nothing else, so that it cannot take a neighbour's.
+  const auto name = prefix + "-0193f1c2-7a3b-7c4d-8e5f-60718293a4b5";
+  const int  fd   = ::shm_open(("/" + name).c_str(), O_CREAT | O_RDWR, 0600);
   ASSERT_GE(fd, 0);
   ::close(fd);
   ASSERT_TRUE(std::filesystem::exists("/dev/shm/" + name));

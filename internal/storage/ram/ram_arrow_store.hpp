@@ -74,6 +74,12 @@ class RamArrowStore final : public StorageBackend {
     Unlink shm segments belonging to this prefix that no longer correspond to a
     known payload, and return how many were removed.
 
+    Only names of the exact form "<prefix>-<uuid>" are considered. Ring slots
+    ("<prefix>-ring-...") and the segments of an instance whose prefix merely
+    begins with this one ("<prefix>-b-<uuid>") are not this sweep's to judge.
+    Two instances with the *same* prefix on one /dev/shm cannot be told apart
+    and will still reclaim each other's segments: give each its own prefix.
+
     A crashed or killed container leaves its /dev/shm/<prefix>-* segments
     behind. Nothing in this process's accounting knows about them, so it keeps
     accepting allocations until the tmpfs is full — at which point shm_open,
@@ -108,10 +114,19 @@ class RamArrowStore final : public StorageBackend {
 
   static UUID Key(const payload::manager::v1::PayloadID& id);
 
-  // Open (or create) a shm segment, mmap it, and return an Arrow buffer.
-  // writable=true → O_CREAT|O_RDWR + ftruncate; false → O_RDONLY.
-  // A segment created here gets `perms` when it has any, else 0666 as before.
-  static std::shared_ptr<arrow::Buffer> OpenShm(const std::string& name, size_t size_bytes, bool writable,
+  enum class ShmOpenMode {
+    kRead,    // map an existing segment read-only
+    kCreate,  // a new segment; fails, touching nothing, if the name exists
+    kReplace, // a new segment; a leftover under the same name is unlinked first
+  };
+
+  // Open or create a shm segment, mmap it, and return an Arrow buffer.
+  // Creating is always O_CREAT|O_EXCL: an existing segment is never truncated
+  // or written through. A new segment is sized and its pages reserved
+  // (posix_fallocate), so running out of tmpfs is a ResourceExhausted here
+  // and not a SIGBUS at the first write; it gets `perms` when it has any,
+  // else 0666 as before.
+  static std::shared_ptr<arrow::Buffer> OpenShm(const std::string& name, size_t size_bytes, ShmOpenMode mode,
                                                 const payload::util::FilePermissions& perms = {});
 
   std::string                    shm_prefix_;

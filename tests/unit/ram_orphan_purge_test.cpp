@@ -12,19 +12,24 @@
   cleans up after itself.
 */
 
+#include <arrow/buffer.h>
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <vector>
 
 #include "internal/storage/ram/ram_arrow_store.hpp"
+#include "internal/util/errors.hpp"
 #include "internal/util/uuid.hpp"
 
 namespace {
@@ -92,6 +97,40 @@ TEST(RamOrphanPurge, LeavesOtherPrefixesAlone) {
   EXPECT_TRUE(SegmentExists(theirs, uuid)) << "another service's segments must not be reclaimed";
 
   UnlinkIfPresent(theirs, uuid);
+}
+
+TEST(RamOrphanPurge, OnlyExactPayloadNamesAreReclaimed) {
+  // "<prefix>-" also begins the names of this prefix's ring slots and of
+  // every segment of an instance whose prefix is "<prefix>-b". The sweep used
+  // to take all of them: a second instance lost its live payloads and ring
+  // slots whenever the first one started.
+  const auto    prefix = UniquePrefix("exact");
+  RamArrowStore store(prefix);
+
+  const auto  orphan    = payload::util::ToString(payload::util::GenerateUUID());
+  const auto  neighbour = payload::util::ToString(payload::util::GenerateUUID());
+  std::string upper     = payload::util::ToString(payload::util::GenerateUUID());
+  for (auto& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+
+  const std::vector<std::string> not_ours{
+      "b-" + neighbour,     // a payload of the instance with prefix "<prefix>-b"
+      "b-ring-cam0-slot0",  // and one of its ring slots
+      "ring-cam0-slot0",    // a ring slot of this prefix
+      "ring-" + neighbour,  // a ring whose id happens to be a UUID
+      orphan + "-extra",    // a UUID and then more
+      orphan.substr(0, 35), // one character short
+      upper,                // not how this service writes a UUID
+      "lockfile",
+  };
+  CreateStraySegment(prefix, orphan);
+  for (const auto& suffix : not_ours) CreateStraySegment(prefix, suffix);
+
+  EXPECT_EQ(store.PurgeOrphans({}), 1u) << "only <prefix>-<uuid> is a payload segment";
+  EXPECT_FALSE(SegmentExists(prefix, orphan));
+  for (const auto& suffix : not_ours) {
+    EXPECT_TRUE(SegmentExists(prefix, suffix)) << prefix << "-" << suffix << " is not this sweep's to remove";
+    UnlinkIfPresent(prefix, suffix);
+  }
 }
 
 TEST(RamOrphanPurge, EmptyKnownSetPurgesEverythingOfOurs) {
@@ -189,4 +228,124 @@ TEST(RamShmSpace, AvailableIsCachedWithinTheTtl) {
   ASSERT_TRUE(first.has_value());
   ASSERT_TRUE(again.has_value());
   EXPECT_EQ(*first, *again) << "two reads inside the TTL must come from the cache";
+}
+
+// ---------------------------------------------------------------------------
+// Creating a segment
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string ReadSegment(const std::string& prefix, const std::string& uuid_hex, size_t bytes) {
+  const int fd = shm_open(("/" + prefix + "-" + uuid_hex).c_str(), O_RDONLY, 0);
+  if (fd < 0) return "<missing>";
+  std::string out(bytes, '\0');
+  const auto  n = ::pread(fd, out.data(), bytes, 0);
+  close(fd);
+  out.resize(n < 0 ? 0 : static_cast<size_t>(n));
+  return out;
+}
+
+} // namespace
+
+TEST(RamSegmentCreate, AllocateNeverReusesAnExistingSegment) {
+  // An id that already has a segment must fail, and fail without touching it.
+  // Without O_EXCL the second Allocate truncated the first payload's segment
+  // in place and handed it out again.
+  const auto    prefix = UniquePrefix("excl");
+  RamArrowStore store(prefix);
+  const auto    uuid = payload::util::GenerateUUID();
+  const auto    id   = payload::util::ToProto(uuid);
+  const auto    hex  = payload::util::ToString(uuid);
+
+  auto first = store.Allocate(id, 4096);
+  std::memset(first->mutable_data(), 'x', 4096);
+
+  EXPECT_THROW((void)store.Allocate(id, 64), std::runtime_error);
+
+  EXPECT_EQ(std::filesystem::file_size("/dev/shm/" + prefix + "-" + hex), 4096u) << "the live segment was resized";
+  EXPECT_EQ(ReadSegment(prefix, hex, 4096), std::string(4096, 'x')) << "the live segment was overwritten";
+  EXPECT_EQ(store.Read(id)->size(), 4096) << "and the store still serves the first one";
+
+  // A segment some other process left under the name is refused the same way.
+  const auto stray = payload::util::GenerateUUID();
+  CreateStraySegment(prefix, payload::util::ToString(stray), 128);
+  EXPECT_THROW((void)store.Allocate(payload::util::ToProto(stray), 64), std::runtime_error);
+  EXPECT_EQ(std::filesystem::file_size("/dev/shm/" + prefix + "-" + payload::util::ToString(stray)), 128u);
+
+  store.Remove(id);
+  UnlinkIfPresent(prefix, payload::util::ToString(stray));
+}
+
+TEST(RamSegmentCreate, WriteReplacesALeftoverWithoutTruncatingIt) {
+  // A payload promoted back into RAM can find a copy an interrupted earlier
+  // move left behind. It gets a new segment; whoever still maps the old one
+  // keeps its pages instead of having them truncated underneath.
+  const auto    prefix = UniquePrefix("replace");
+  RamArrowStore store(prefix);
+  const auto    uuid = payload::util::GenerateUUID();
+  const auto    id   = payload::util::ToProto(uuid);
+  const auto    hex  = payload::util::ToString(uuid);
+
+  CreateStraySegment(prefix, hex, 8192);
+  const int old_fd = shm_open(("/" + prefix + "-" + hex).c_str(), O_RDWR, 0);
+  ASSERT_GE(old_fd, 0);
+  void* old_map = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, old_fd, 0);
+  ASSERT_NE(old_map, MAP_FAILED);
+  std::memset(old_map, 'o', 8192);
+
+  auto fresh = arrow::AllocateBuffer(100).ValueOrDie();
+  std::memset(fresh->mutable_data(), 'n', 100);
+  store.Write(id, std::shared_ptr<arrow::Buffer>(std::move(fresh)), /*fsync=*/false);
+
+  EXPECT_EQ(ReadSegment(prefix, hex, 8192), std::string(100, 'n')) << "the name now holds the promoted bytes";
+  EXPECT_EQ(static_cast<const char*>(old_map)[8191], 'o') << "the old mapping is intact (reading it would SIGBUS had it been truncated)";
+  struct stat st{};
+  ASSERT_EQ(fstat(old_fd, &st), 0);
+  EXPECT_EQ(st.st_size, 8192) << "the old segment was truncated in place";
+
+  munmap(old_map, 8192);
+  close(old_fd);
+  store.Remove(id);
+}
+
+TEST(RamSegmentCreate, PagesAreReservedAtAllocation) {
+  // ftruncate alone reserves nothing: the pages were taken on first touch,
+  // and when the tmpfs had none left the touch was a SIGBUS. After Allocate
+  // the segment's blocks are already counted against the filesystem.
+  const auto    prefix = UniquePrefix("reserve");
+  RamArrowStore store(prefix);
+
+  constexpr uint64_t kChunk = 8ull * 1024 * 1024;
+  const auto         free   = RamArrowStore::ShmFreeBytes();
+  ASSERT_TRUE(free.has_value());
+  if (*free < kChunk * 2) GTEST_SKIP() << "not enough free space in /dev/shm to exercise this";
+
+  const auto uuid = payload::util::GenerateUUID();
+  auto       buf  = store.Allocate(payload::util::ToProto(uuid), kChunk);
+  ASSERT_NE(buf, nullptr);
+
+  struct stat st{};
+  ASSERT_EQ(stat(("/dev/shm/" + prefix + "-" + payload::util::ToString(uuid)).c_str(), &st), 0);
+  EXPECT_GE(static_cast<uint64_t>(st.st_blocks) * 512u, kChunk) << "no page of the segment has been touched, and all of them must be allocated";
+  EXPECT_EQ(buf->data()[kChunk - 1], 0) << "reserved pages read as zeros";
+
+  buf.reset();
+  store.Remove(payload::util::ToProto(uuid));
+}
+
+TEST(RamSegmentCreate, ASegmentTheTmpfsCannotHoldIsResourceExhausted) {
+  // Larger than the whole tmpfs: the kernel refuses the reservation at once,
+  // without allocating anything. That used to succeed (a size is only a
+  // number to ftruncate) and kill the first writer.
+  const auto total = RamArrowStore::ShmTotalBytes();
+  ASSERT_TRUE(total.has_value());
+  const auto    prefix = UniquePrefix("toolarge");
+  RamArrowStore store(prefix);
+  const auto    uuid = payload::util::GenerateUUID();
+  const auto    id   = payload::util::ToProto(uuid);
+
+  EXPECT_THROW((void)store.Allocate(id, *total + (1ull << 20)), payload::util::ResourceExhausted);
+  EXPECT_FALSE(SegmentExists(prefix, payload::util::ToString(uuid))) << "nothing is left behind";
+  EXPECT_THROW((void)store.Read(id), std::runtime_error);
 }

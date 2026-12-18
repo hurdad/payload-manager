@@ -18,6 +18,7 @@
 #include <string>
 #include <system_error>
 
+#include "internal/util/errors.hpp"
 #include "internal/util/uuid.hpp"
 #include "payload/manager/v1.hpp"
 
@@ -76,15 +77,56 @@ std::string RamArrowStore::ShmName(const PayloadID& id, const std::string& prefi
   return "/" + prefix + "-" + Key(id);
 }
 
+namespace {
+
+// Take the segment's pages now. ftruncate only sets a size: tmpfs hands out
+// pages on first touch, and when it has none left the touch is a SIGBUS -- in
+// the client writing its payload, or here in the memcpy of a promotion, which
+// takes the whole server down. posix_fallocate makes the shortage an error
+// code at the one point that can still report it.
+//
+// Returns 0 or an errno value (posix_fallocate does not set errno).
+int ReservePages(int fd, size_t size_bytes) {
+  int rc = 0;
+  do {
+    rc = posix_fallocate(fd, 0, static_cast<off_t>(size_bytes));
+  } while (rc == EINTR);
+  return rc;
+}
+
+} // namespace
+
 /*static*/
-std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, size_t size_bytes, bool writable,
+std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, size_t size_bytes, ShmOpenMode mode,
                                                       const payload::util::FilePermissions& perms) {
-  int fd = -1;
+  const bool writable = mode != ShmOpenMode::kRead;
+  int        fd       = -1;
 
   if (writable) {
-    fd = shm_open(name.c_str(), O_CREAT | O_RDWR, 0666);
+    if (size_bytes == 0) {
+      // Before anything is created: there used to be a segment left behind.
+      throw std::runtime_error("shm segment has zero size: " + name);
+    }
+    // O_EXCL always. Without it, opening a name that is already a payload
+    // truncated that payload's segment in place and handed it out again, and
+    // the caller's rollback then unlinked it.
+    fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0666);
+    if (fd < 0 && errno == EEXIST && mode == ShmOpenMode::kReplace) {
+      // A payload moving back into RAM can find a segment under its own name:
+      // the copy an earlier move left when the process died before recording
+      // it (the start-up sweep keeps it, the id being a known payload). The
+      // catalog says the bytes live elsewhere, so the leftover is replaced --
+      // by a new segment, not by truncating the old one, so that anything
+      // still mapping the old one keeps its pages.
+      shm_unlink(name.c_str());
+      fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0666);
+    }
     if (fd < 0) {
-      throw std::runtime_error("shm_open(create) failed for " + name + ": " + strerror(errno));
+      const int saved = errno;
+      if (saved == EEXIST) {
+        throw std::runtime_error("shm segment " + name + " already exists; refusing to overwrite it");
+      }
+      throw std::runtime_error("shm_open(create) failed for " + name + ": " + strerror(saved));
     }
     if (!perms.empty()) {
       // Configured (storage.data_mode / data_group): it has to take effect,
@@ -108,6 +150,17 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, s
       shm_unlink(name.c_str());
       throw std::runtime_error("ftruncate failed for " + name + ": " + strerror(saved));
     }
+    if (const int rc = ReservePages(fd, size_bytes); rc != 0) {
+      close(fd);
+      shm_unlink(name.c_str());
+      if (rc == ENOSPC || rc == ENOMEM || rc == EDQUOT) {
+        // The tier's accounting thought there was room and the tmpfs (or the
+        // container's memory limit) disagrees: something else is using it.
+        throw payload::util::ResourceExhausted("RAM tier: no room in /dev/shm for a " + std::to_string(size_bytes) + "-byte payload (" +
+                                               strerror(rc) + ")");
+      }
+      throw std::runtime_error("posix_fallocate(" + std::to_string(size_bytes) + ") failed for " + name + ": " + strerror(rc));
+    }
   } else {
     fd = shm_open(name.c_str(), O_RDONLY, 0);
     if (fd < 0) {
@@ -119,11 +172,10 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, s
         size_bytes = static_cast<size_t>(st.st_size);
       }
     }
-  }
-
-  if (size_bytes == 0) {
-    close(fd);
-    throw std::runtime_error("shm segment has zero size: " + name);
+    if (size_bytes == 0) {
+      close(fd);
+      throw std::runtime_error("shm segment has zero size: " + name);
+    }
   }
 
   const int prot = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
@@ -131,6 +183,7 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, s
   if (ptr == MAP_FAILED) {
     const int saved = errno;
     close(fd);
+    if (writable) shm_unlink(name.c_str()); // ours, and nothing refers to it yet
     throw std::runtime_error("mmap failed for " + name + ": " + strerror(saved));
   }
 
@@ -145,10 +198,13 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::OpenShm(const std::string& name, s
 /*
   Allocate: create the shm segment so the client can map and write into it.
   The server holds the mmap'd buffer so spill/promotion can read it.
+
+  The id is new, so the name must be too: an existing segment is an error
+  (and is left as it is), never something to reuse.
 */
 std::shared_ptr<arrow::Buffer> RamArrowStore::Allocate(const PayloadID& id, uint64_t size_bytes) {
   const auto name = ShmName(id);
-  auto       buf  = OpenShm(name, size_bytes, /*writable=*/true, data_permissions_);
+  auto       buf  = OpenShm(name, size_bytes, ShmOpenMode::kCreate, data_permissions_);
 
   std::unique_lock lock(mutex_);
   buffers_[Key(id)] = buf;
@@ -170,7 +226,7 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::Read(const PayloadID& id) {
 
   // Re-open after restart
   const auto name = ShmName(id);
-  auto       buf  = OpenShm(name, 0, /*writable=*/false);
+  auto       buf  = OpenShm(name, 0, ShmOpenMode::kRead);
 
   std::unique_lock lock(mutex_);
   buffers_[Key(id)] = buf;
@@ -179,11 +235,13 @@ std::shared_ptr<arrow::Buffer> RamArrowStore::Read(const PayloadID& id) {
 
 /*
   Write: used for promotions (DISK → RAM). Create shm and copy data in.
+  The pages are reserved before the copy, so a full tmpfs is an error here
+  rather than a SIGBUS in the memcpy.
 */
 void RamArrowStore::Write(const PayloadID& id, const std::shared_ptr<arrow::Buffer>& buffer, bool /*fsync*/) {
   const auto name       = ShmName(id);
   const auto size_bytes = static_cast<size_t>(buffer->size());
-  auto       buf        = OpenShm(name, size_bytes, /*writable=*/true, data_permissions_);
+  auto       buf        = OpenShm(name, size_bytes, ShmOpenMode::kReplace, data_permissions_);
 
   std::memcpy(reinterpret_cast<uint8_t*>(buf->mutable_data()), buffer->data(), size_bytes);
 
@@ -195,6 +253,21 @@ namespace {
 
 // Where glibc's shm_open places POSIX shared memory objects on Linux.
 constexpr const char* kShmDir = "/dev/shm";
+
+// xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx in lower-case hex: what util::ToString
+// writes, and so what every payload segment's name ends in.
+bool IsCanonicalUuid(const std::string& s) {
+  if (s.size() != 36) return false;
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (c != '-') return false;
+    } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 } // namespace
 
@@ -256,7 +329,16 @@ std::size_t RamArrowStore::PurgeOrphans(const std::unordered_set<std::string>& k
       continue; // not ours
     }
 
+    // Only a name that is exactly "<prefix>-<uuid>" is a payload segment of
+    // this prefix. Everything else that merely starts the same way is left
+    // alone: "pm-ring-<id>-slot<n>" is a ring slot (the ring recreates its
+    // own at start-up), and "pm-b-<uuid>" belongs to an instance whose prefix
+    // is "pm-b". Taking every "pm-*" name unlinked a neighbour's live
+    // payloads and ring slots whenever this instance started.
     const std::string uuid_hex = name.substr(prefix.size());
+    if (!IsCanonicalUuid(uuid_hex)) {
+      continue;
+    }
     if (known_uuid_hex.count(uuid_hex) != 0) {
       continue; // live payload
     }

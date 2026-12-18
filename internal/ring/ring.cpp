@@ -24,7 +24,8 @@ std::string SlotShmName(const std::string& shm_prefix, const std::string& ring_i
 }
 
 // Open (or create) a writable POSIX shm region, ftruncate to
-// `bytes`, mmap RW. Returns fd + mapped pointer. Throws on failure.
+// `bytes`, reserve its pages, mmap RW. Returns fd + mapped pointer.
+// Throws on failure.
 // Mirrors RamArrowStore::OpenShm's writable path but kept private to
 // the ring module so we don't pull in arrow::Buffer just to allocate
 // raw memory.
@@ -61,6 +62,24 @@ ShmRegion OpenWritableShm(const std::string& name, size_t bytes, const payload::
     close(fd);
     shm_unlink(name.c_str());
     throw std::runtime_error("ring ftruncate(" + std::to_string(bytes) + ") failed for " + name + ": " + std::strerror(saved));
+  }
+  // Slots are documented as pre-allocated, and ftruncate alone does not make
+  // them so: tmpfs takes pages on first touch, and a producer writing into a
+  // slot the tmpfs had no room for got SIGBUS. Reserve every page now, so a
+  // ring that does not fit stops the start with a message instead.
+  int rc = 0;
+  do {
+    rc = posix_fallocate(fd, 0, static_cast<off_t>(bytes));
+  } while (rc == EINTR);
+  if (rc != 0) {
+    close(fd);
+    shm_unlink(name.c_str());
+    if (rc == ENOSPC || rc == ENOMEM || rc == EDQUOT) {
+      throw std::runtime_error("ring slot " + name + ": /dev/shm has no room for its " + std::to_string(bytes) + " bytes (" + std::strerror(rc) +
+                               "); the ring's slots do not fit in the shared memory available -- enlarge /dev/shm (--shm-size, or the pod's "
+                               "memory-backed emptyDir) or reduce n_slots / slot_size_bytes");
+    }
+    throw std::runtime_error("ring posix_fallocate(" + std::to_string(bytes) + ") failed for " + name + ": " + std::strerror(rc));
   }
   void* ptr = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (ptr == MAP_FAILED) {
