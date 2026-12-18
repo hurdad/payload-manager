@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "internal/db/api/input_checks.hpp"
+#include "internal/util/errors.hpp"
 #include "internal/util/uuid.hpp"
 #include "labels_json.hpp"
 #include "payload/manager/v1.hpp"
@@ -34,6 +36,15 @@ Enum CheckedEnumCast(int raw, IsValidFn is_valid, const char* field_name) {
   }
   return static_cast<Enum>(raw);
 }
+
+uint64_t ClampToBigint(uint64_t v) {
+  return std::min(v, static_cast<uint64_t>(std::numeric_limits<int64_t>::max()));
+}
+
+// to_timestamp() ends in the year 294276. Nothing is appended after a time
+// this far out (about the year 255000), so comparing against it instead of a
+// larger value changes no answer.
+constexpr uint64_t kMaxTimestampMs = 8'000'000'000'000'000ull;
 
 } // namespace
 
@@ -175,9 +186,14 @@ Result PgRepository::SetPayloadLabels(Transaction& t, const payload::util::UUID&
 }
 Result PgRepository::UpdatePayload(Transaction& t, const model::PayloadRecord& r) {
   try {
-    TX(t).Work().exec(pqxx::prepped{"update_payload"},
-                      pqxx::params{payload::util::ToString(r.id), (int)r.tier, (int)r.state, r.size_bytes, r.version, r.expires_at_ms,
-                                   (int)r.no_evict, r.eviction_priority, r.spill_target, r.min_residency_tier, (int)r.require_durable});
+    const auto res =
+        TX(t).Work().exec(pqxx::prepped{"update_payload"},
+                          pqxx::params{payload::util::ToString(r.id), (int)r.tier, (int)r.state, r.size_bytes, r.version, r.expires_at_ms,
+                                       (int)r.no_evict, r.eviction_priority, r.spill_target, r.min_residency_tier, (int)r.require_durable});
+    // An UPDATE that matches nothing is not an error to Postgres. It is to
+    // the caller: the payload it meant to change is gone (deleted or expired
+    // meanwhile), and the in-memory backend has always said so.
+    if (res.affected_rows() == 0) return Result::Err(ErrorCode::NotFound, "payload " + payload::util::ToString(r.id) + " does not exist");
     return Result::Ok();
   } catch (const std::exception& e) {
     return Translate(e);
@@ -228,18 +244,29 @@ Result PgRepository::DeletePayload(Transaction& t, const payload::util::UUID& id
 }
 
 Result PgRepository::UpsertMetadata(Transaction& t, const model::MetadataRecord& r) {
+  // Throws InvalidArgument for a document that is not JSON; see
+  // NormalizeMetadataJson. An empty document is kept as a JSONB null (the
+  // column is NOT NULL) and read back as empty by GetMetadata.
+  const std::string json = NormalizeMetadataJson(r.json);
+  if (!IsCanonicalUuid(r.id)) return Result::Err(ErrorCode::NotFound, "payload " + r.id + " does not exist");
   try {
     TX(t).Work().exec(
         "INSERT INTO payload_metadata(id,json,schema,updated_at_ms) VALUES($1,$2::jsonb,$3,$4) "
         "ON CONFLICT(id) DO UPDATE SET json=EXCLUDED.json,schema=EXCLUDED.schema,updated_at_ms=EXCLUDED.updated_at_ms;",
-        pqxx::params{r.id, r.json, r.schema, r.updated_at_ms});
+        pqxx::params{r.id, json.empty() ? std::string("null") : json, r.schema, r.updated_at_ms});
     return Result::Ok();
+  } catch (const pqxx::data_exception& e) {
+    // The id is a UUID and the document passed the check above, so what
+    // Postgres still refuses to convert is in the document or the schema
+    // name: the caller's data, not a database fault.
+    throw payload::util::InvalidArgument(std::string("metadata cannot be stored: ") + e.what());
   } catch (const std::exception& e) {
     return Translate(e);
   }
 }
 
 std::optional<model::MetadataRecord> PgRepository::GetMetadata(Transaction& t, const std::string& id) {
+  if (!IsCanonicalUuid(id)) return std::nullopt; // names no payload; Postgres would fail the cast to uuid
   try {
     auto res = TX(t).Work().exec("SELECT id,json::text,schema,updated_at_ms FROM payload_metadata WHERE id=$1;", pqxx::params{id});
     if (res.empty()) {
@@ -247,8 +274,9 @@ std::optional<model::MetadataRecord> PgRepository::GetMetadata(Transaction& t, c
     }
 
     model::MetadataRecord r;
-    r.id            = res[0][0].c_str();
-    r.json          = res[0][1].c_str();
+    r.id   = res[0][0].c_str();
+    r.json = res[0][1].c_str();
+    if (r.json == "null") r.json.clear(); // "no document"; see UpsertMetadata
     r.schema        = res[0][2].is_null() ? "" : res[0][2].c_str();
     r.updated_at_ms = res[0][3].as<uint64_t>();
     return r;
@@ -258,11 +286,8 @@ std::optional<model::MetadataRecord> PgRepository::GetMetadata(Transaction& t, c
 }
 
 Result PgRepository::LockPayload(Transaction& t, const std::string& id) {
-  try {
-    (void)payload::util::FromString(id); // not a UUID: there is no such payload
-  } catch (const std::exception&) {
-    return Result::Err(ErrorCode::NotFound, "payload " + id + " does not exist");
-  }
+  // Not a UUID as the repositories spell one: there is no such payload.
+  if (!IsCanonicalUuid(id)) return Result::Err(ErrorCode::NotFound, "payload " + id + " does not exist");
   try {
     // The payload row, not the metadata row: it always exists (metadata
     // references it), so even a first write of metadata is serialised.
@@ -275,9 +300,16 @@ Result PgRepository::LockPayload(Transaction& t, const std::string& id) {
 }
 
 Result PgRepository::InsertMetadataEvent(Transaction& t, const model::MetadataEventRecord& r) {
+  if (!IsCanonicalUuid(r.id)) return Result::Err(ErrorCode::NotFound, "payload " + r.id + " does not exist");
   try {
+    // data is the event's bytes (a serialized message, typically) and the
+    // column is BYTEA, so it is bound as binary. Bound as a std::string it
+    // went as text, which Postgres reads in bytea *escape syntax*: a
+    // backslash started an escape (failing the insert, or changing the bytes
+    // when what followed happened to be one), and the value ended at the
+    // first NUL.
     TX(t).Work().exec("INSERT INTO payload_metadata_events(id,data,schema,source,version,ts_ms) VALUES($1,$2,$3,$4,$5,$6);",
-                      pqxx::params{r.id, r.data, r.schema, r.source, r.version, r.ts_ms});
+                      pqxx::params{r.id, pqxx::binary_cast(r.data), r.schema, r.source, r.version, r.ts_ms});
     return Result::Ok();
   } catch (const std::exception& e) {
     return Translate(e);
@@ -285,6 +317,8 @@ Result PgRepository::InsertMetadataEvent(Transaction& t, const model::MetadataEv
 }
 
 Result PgRepository::InsertLineage(Transaction& t, const model::LineageRecord& r) {
+  if (!IsCanonicalUuid(r.parent_id)) return Result::Err(ErrorCode::NotFound, "parent payload " + r.parent_id + " does not exist");
+  if (!IsCanonicalUuid(r.child_id)) return Result::Err(ErrorCode::NotFound, "child payload " + r.child_id + " does not exist");
   try {
     TX(t).Work().exec(
         "INSERT INTO payload_lineage(parent_id,child_id,operation,role,parameters,created_at_ms) VALUES($1,$2,$3,$4,$5,$6) "
@@ -297,6 +331,7 @@ Result PgRepository::InsertLineage(Transaction& t, const model::LineageRecord& r
 }
 
 std::vector<model::LineageRecord> PgRepository::GetParents(Transaction& t, const std::string& id) {
+  if (!IsCanonicalUuid(id)) return {}; // names no payload, so it has no edges
   try {
     auto res = TX(t).Work().exec(
         "SELECT parent_id,child_id,operation,role,parameters,created_at_ms FROM payload_lineage WHERE child_id=$1 ORDER BY created_at_ms ASC;",
@@ -321,6 +356,7 @@ std::vector<model::LineageRecord> PgRepository::GetParents(Transaction& t, const
 }
 
 std::vector<model::LineageRecord> PgRepository::GetChildren(Transaction& t, const std::string& id) {
+  if (!IsCanonicalUuid(id)) return {};
   try {
     auto res = TX(t).Work().exec(
         "SELECT parent_id,child_id,operation,role,parameters,created_at_ms FROM payload_lineage WHERE parent_id=$1 ORDER BY created_at_ms ASC;",
@@ -345,6 +381,7 @@ std::vector<model::LineageRecord> PgRepository::GetChildren(Transaction& t, cons
 }
 
 Result PgRepository::CreateStream(Transaction& t, model::StreamRecord& r) {
+  CheckStreamRetention(r);
   try {
     auto res = TX(t).Work().exec(
         "INSERT INTO streams(namespace,name,retention_max_entries,retention_max_age_sec,created_at) "
@@ -427,6 +464,7 @@ Result PgRepository::DeleteStreamById(Transaction& t, uint64_t stream_id) {
 }
 
 Result PgRepository::AppendStreamEntries(Transaction& t, uint64_t stream_id, std::vector<model::StreamEntryRecord>& entries) {
+  for (const auto& e : entries) CheckStreamEntry(e);
   try {
     if (entries.empty()) return Result::Ok();
     // Reserves the offsets and locks the stream row until commit, so appends
@@ -459,6 +497,14 @@ Result PgRepository::AppendStreamEntries(Transaction& t, uint64_t stream_id, std
 std::vector<model::StreamEntryRecord> PgRepository::ReadStreamEntries(Transaction& t, uint64_t stream_id, uint64_t start_offset,
                                                                       std::optional<uint64_t> max_entries,
                                                                       std::optional<uint64_t> min_append_time_ms) {
+  // Offsets and counts are BIGINT columns; a client can ask for any uint64.
+  // Past what the column holds there is nothing to find, and a count that
+  // large is no limit at all. Sent as they were, Postgres failed the
+  // statement ("value out of range for type bigint") and the caller got
+  // INTERNAL where the in-memory backend returns an empty read.
+  if (!FitsBigint(stream_id) || !FitsBigint(start_offset)) return {};
+  if (max_entries) max_entries = ClampToBigint(*max_entries);
+  if (min_append_time_ms) min_append_time_ms = std::min(*min_append_time_ms, kMaxTimestampMs);
   try {
     std::vector<model::StreamEntryRecord> out;
 
@@ -524,6 +570,8 @@ std::optional<uint64_t> PgRepository::GetMaxStreamOffset(Transaction& t, uint64_
 
 std::vector<model::StreamEntryRecord> PgRepository::ReadStreamEntriesRange(Transaction& t, uint64_t stream_id, uint64_t start_offset,
                                                                            uint64_t end_offset) {
+  if (!FitsBigint(stream_id) || !FitsBigint(start_offset)) return {};
+  end_offset = ClampToBigint(end_offset);
   try {
     std::vector<model::StreamEntryRecord> out;
 
@@ -555,8 +603,8 @@ std::vector<model::StreamEntryRecord> PgRepository::ReadStreamEntriesRange(Trans
 }
 
 Result PgRepository::TrimStreamEntriesToMaxCount(Transaction& t, uint64_t stream_id, uint64_t max_entries) {
-  if (max_entries == 0) {
-    return Result::Ok();
+  if (max_entries == 0 || !FitsBigint(max_entries)) {
+    return Result::Ok(); // no stream holds more than a BIGINT's worth to trim
   }
 
   try {
@@ -574,6 +622,7 @@ Result PgRepository::TrimStreamEntriesToMaxCount(Transaction& t, uint64_t stream
 }
 
 Result PgRepository::DeleteStreamEntriesOlderThan(Transaction& t, uint64_t stream_id, uint64_t min_append_time_ms) {
+  min_append_time_ms = std::min(min_append_time_ms, kMaxTimestampMs);
   try {
     TX(t).Work().exec(
         "DELETE FROM stream_entries "
@@ -586,6 +635,7 @@ Result PgRepository::DeleteStreamEntriesOlderThan(Transaction& t, uint64_t strea
 }
 
 Result PgRepository::CommitConsumerOffset(Transaction& t, const model::StreamConsumerOffsetRecord& record) {
+  CheckConsumerOffset(record);
   try {
     TX(t).Work().exec(
         "INSERT INTO stream_consumer_offsets(stream_id,consumer_group,\"offset\",updated_at) "

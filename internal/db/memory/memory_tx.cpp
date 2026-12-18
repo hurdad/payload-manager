@@ -38,10 +38,19 @@ void MemoryTransaction::CommitLocked() {
     repo_.committed_.payloads.erase(id);
   }
 
+  // Whether a payload is there now, with this transaction's own inserts and
+  // deletes applied. Metadata, events and lineage were checked against the
+  // snapshot when they were written; a Delete that committed since then has
+  // already cascaded, and writing them now would leave rows for a payload
+  // that no longer exists. Postgres cannot end up there: the writer holds a
+  // key-share lock on the payload row, so the delete waits and then cascades
+  // over what the writer added. Dropping the rows here is that same order.
+  const auto exists = [&](const std::string& id) { return MemoryRepository::PayloadExists(repo_.committed_, id); };
+
   // Per-key merge for metadata.
   for (const auto& id : modified_metadata_ids_) {
     auto it = working_.metadata.find(id);
-    if (it != working_.metadata.end()) {
+    if (it != working_.metadata.end() && exists(id)) {
       repo_.committed_.metadata[id] = it->second;
     }
   }
@@ -54,16 +63,21 @@ void MemoryTransaction::CommitLocked() {
   // began; counting from the committed size instead dropped this
   // transaction's rows whenever another one had committed in between.
   // DeletePayload keeps events_base_/lineage_base_ pointing at that tail.
-  auto append_new = [](auto& dst, const auto& src, size_t snapshot, auto&& same) {
+  auto append_new = [](auto& dst, const auto& src, size_t snapshot, auto&& same, auto&& still_wanted) {
     for (size_t i = snapshot; i < src.size(); ++i) {
+      if (!still_wanted(src[i])) continue;
       bool dup = false;
       for (const auto& e : dst) dup = dup || same(e, src[i]);
       if (!dup) dst.push_back(src[i]);
     }
   };
-  append_new(repo_.committed_.metadata_events, working_.metadata_events, events_base_, [](const auto&, const auto&) { return false; });
-  append_new(repo_.committed_.lineage, working_.lineage, lineage_base_,
-             [](const auto& a, const auto& b) { return a.parent_id == b.parent_id && a.child_id == b.child_id; });
+  append_new(
+      repo_.committed_.metadata_events, working_.metadata_events, events_base_, [](const auto&, const auto&) { return false; },
+      [&](const auto& e) { return exists(e.id); });
+  append_new(
+      repo_.committed_.lineage, working_.lineage, lineage_base_,
+      [](const auto& a, const auto& b) { return a.parent_id == b.parent_id && a.child_id == b.child_id; },
+      [&](const auto& e) { return exists(e.parent_id) && exists(e.child_id); });
   // Cascade deletes into rows other transactions committed meanwhile.
   for (const auto& id : deleted_payload_ids_) {
     const auto key = payload::util::ToString(id);

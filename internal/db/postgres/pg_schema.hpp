@@ -19,13 +19,26 @@
 // Idempotent: every statement is CREATE ... IF NOT EXISTS, ADD COLUMN IF NOT
 // EXISTS, or a guarded DO block, so it is safe on a fresh database and on one
 // created by an older build.
+//
+// Quiet on a database that is already current: a column or index that exists
+// is found by a catalog query, and the ALTER TABLE / CREATE INDEX that would
+// have locked its table is not issued at all. Against a current schema the
+// bootstrap takes nothing stronger than ACCESS SHARE on any table, so it does
+// not queue behind, or in front of, a live instance's transactions.
 
+#include <chrono>
 #include <string>
 
 namespace payload::db::postgres {
 
+// How long the bootstrap waits for a table lock before giving up.
+inline constexpr std::chrono::milliseconds kBootstrapLockTimeout{5000};
+
 // Create or upgrade the schema at `conninfo`, then verify the expected
-// columns are readable. Throws pqxx exceptions on failure.
-void BootstrapSchema(const std::string& conninfo);
+// columns are readable. Tables are created in, and looked up in, the
+// connection's current schema. Throws pqxx exceptions on failure, and a
+// std::runtime_error saying so when a table lock a migration needs is not
+// granted within `lock_timeout`.
+void BootstrapSchema(const std::string& conninfo, std::chrono::milliseconds lock_timeout = kBootstrapLockTimeout);
 
 } // namespace payload::db::postgres
