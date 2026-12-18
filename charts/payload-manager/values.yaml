@@ -1,0 +1,105 @@
+# One server. It owns its RAM and disk tiers, so there is no replica count: a second server would be
+# a second payload-manager, not a copy of this one.
+
+image:
+  repository: ghcr.io/hurdad/payload-manager    # payload-manager-cuda for the GPU tier
+  tag: ""                                       # empty: the chart's appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# The server's runtime config, as config/README.md of the repository describes it. A values file of
+# yours need only name what differs. This default keeps the catalog in memory: payload references do
+# not survive a restart. For a real deployment name a PostgreSQL database, without the password (see
+# `env` below), and take the memory catalog out:
+#   database:
+#     memory: null
+#     postgres: {connection_uri: "postgresql://payload@postgres:5432/payload_manager", max_connections: 32}
+# It may also be one text, to give a config file as it is.
+config:
+  server:
+    bind_address: "0.0.0.0:50051"
+  database:
+    memory: {}
+  storage:
+    ram:
+      capacity_bytes: 268435456        # 256 MiB; keep it under shm.sizeLimit
+      shm_prefix: "pm"
+    disk_hot:
+      root_path: "/var/lib/payload-manager/payloads"
+      capacity_bytes: 8589934592       # 8 GiB; keep it under persistence.size
+      fsync: true
+  logging:
+    level: "info"
+
+# Environment of the server, for what must not be in the config. From Secrets:
+#   PGPASSWORD                                  the database password, when the URI has none
+#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY    the object tier's S3 keys (credentials_kind DEFAULT)
+# and the standard OTEL_* variables.
+#   env:
+#     - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: payload-db, key: password}}}
+env: []
+envFrom: []
+
+# The disk tier, at /var/lib/payload-manager. Off: an emptyDir, lost with the pod.
+persistence:
+  enabled: false
+  size: 10Gi
+  storageClass: ""          # empty: the cluster's default
+  accessModes: [ReadWriteOnce]
+  existingClaim: ""         # use this claim and make none
+  annotations: {}
+
+# The RAM tier is POSIX shared memory. Clients on the same machine map a payload instead of copying
+# it, if they see the same /dev/shm: with hostIPC that is the host's, for every pod that sets hostIPC
+# too. Without it the server has its own, of this size, which only the gateway beside it shares.
+shm:
+  hostIPC: false
+  sizeLimit: 512Mi
+
+service:
+  type: ClusterIP
+  port: 50051
+  annotations: {}
+
+# The HTTP gateway and web UI, as a second container beside the server, so that its downloads can
+# read the server's RAM and disk tiers. It has no login of its own: do not open it to a network you
+# do not trust unless the server has TLS and auth on.
+gateway:
+  enabled: false
+  image:
+    repository: ghcr.io/hurdad/payload-manager-gateway
+    tag: ""                 # empty: the chart's appVersion
+    pullPolicy: IfNotPresent
+  port: 8080
+  diskRoot: /var/lib/payload-manager/payloads   # the server's storage.disk_hot.root_path
+  env: []
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 256Mi}
+  ingress:
+    host: ""                # empty: no Ingress
+    className: ""
+    annotations: {}
+    tlsSecretName: ""
+
+resources:
+  requests: {cpu: 100m, memory: 256Mi}
+  limits: {memory: 2Gi}
+
+# For the GPU tier: the cuda image above, runtimeClassName nvidia where the cluster has that class,
+# and `nvidia.com/gpu: 1` in resources.limits.
+runtimeClassName: ""
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+terminationGracePeriodSeconds: 30
+# The image's user. fsGroup lets it write to a new volume.
+podSecurityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999, seccompProfile: {type: RuntimeDefault}}
+securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+extraVolumes: []            # for TLS certificates and the like
+extraVolumeMounts: []

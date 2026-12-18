@@ -1,0 +1,8 @@
+payload-manager answers gRPC at {{ include "pm.fullname" . }}.{{ .Release.Namespace }}:{{ .Values.service.port }}
+{{- if .Values.gateway.enabled }}
+and HTTP, with the web UI, at {{ include "pm.fullname" . }}.{{ .Release.Namespace }}:{{ .Values.gateway.port }}
+{{- end }}
+{{- if contains "memory:" (include "pm.config" .) }}
+
+Its catalog is in memory: payload references do not survive a restart.
+{{- end }}
