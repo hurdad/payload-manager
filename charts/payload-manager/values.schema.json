@@ -9,6 +9,7 @@
       "properties": {"repository": {"type": "string", "minLength": 1}, "tag": {"type": "string"}, "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}}
     },
     "config": {"type": ["object", "string"], "minProperties": 1, "minLength": 1, "description": "The server's runtime config, as a map or as one text"},
+    "containerPort": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "The port of config.server.bind_address"},
     "env": {"type": "array"},
     "envFrom": {"type": "array"},
     "persistence": {
@@ -22,9 +23,14 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "port": {"type": "integer"},
+        "scheme": {"enum": ["http", "https"], "description": "https when the gateway serves TLS; sets the scheme of its probes"},
         "diskRoot": {"type": "string"},
+        "env": {"type": "array"},
+        "extraVolumeMounts": {"type": "array"},
         "ingress": {"type": "object", "properties": {"host": {"type": "string"}, "className": {"type": "string"}, "tlsSecretName": {"type": "string"}}}
       }
-    }
+    },
+    "extraVolumes": {"type": "array"},
+    "extraVolumeMounts": {"type": "array"}
   }
 }

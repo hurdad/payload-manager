@@ -2,7 +2,11 @@
 # Installs the chart on a throwaway k3s in Docker, twice: as it comes, with the catalog in memory, and
 # with PostgreSQL, a volume and the gateway. Each time payloadctl allocates, commits and resolves a
 # payload; the second time the server is also restarted in between, and the gateway is asked for it.
-# Needs Docker and helm. Images come from ghcr.io, with the tag in PM_TEST_TAG or the chart's appVersion.
+# The second install also moves the server to another port and has the gateway serve HTTPS from a
+# mounted Secret, so it only becomes ready if containerPort, gateway.scheme and
+# gateway.extraVolumeMounts do what they say.
+# Needs Docker, helm and openssl. Images come from ghcr.io, with the tag in PM_TEST_TAG or the chart's
+# appVersion.
 #   charts/payload-manager/tests/with-k3s.sh
 set -euo pipefail
 chart=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -14,6 +18,19 @@ cleanup() {
   rm -rf "${work:?}"
 }
 trap cleanup EXIT
+
+# What rendering alone can show, before anything is started.
+if helm template pm "$chart" --set containerPort=6000 >"$work/render.log" 2>&1; then
+  echo "the chart accepted a containerPort that is not the port of config.server.bind_address"; exit 1
+fi
+grep -q 'containerPort is 6000' "$work/render.log" || { cat "$work/render.log"; exit 1; }
+if helm template pm "$chart" --set gateway.enabled=true --set gateway.scheme=ftp >/dev/null 2>&1; then
+  echo "the chart accepted gateway.scheme=ftp"; exit 1
+fi
+if helm template pm "$chart" --set gateway.enabled=true | grep -q 'scheme: HTTPS'; then
+  echo "the gateway's probes use HTTPS without gateway.scheme=https"; exit 1
+fi
+echo "the chart refuses a containerPort or a gateway.scheme that cannot work"
 
 docker run -d --name "$name" --hostname "$name" --privileged --tmpfs /run --tmpfs /var/run -p 127.0.0.1::6443 \
   rancher/k3s:v1.37.3-k3s1 server --disable traefik,metrics-server,servicelb --tls-san 127.0.0.1 >/dev/null
@@ -99,9 +116,17 @@ spec:
           readinessProbe: {exec: {command: [pg_isready, -U, payload, -d, payload_manager]}, periodSeconds: 3}
 YAML
 kube rollout status deploy/postgres --timeout=300s >/dev/null
+# A certificate for the gateway, in a Secret that only gateway.extraVolumeMounts can put in its container.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=full-payload-manager \
+  -keyout "$work/tls.key" -out "$work/tls.crt" >/dev/null 2>&1
+docker cp "$work/tls.crt" "$name:/tmp/tls.crt" >/dev/null
+docker cp "$work/tls.key" "$name:/tmp/tls.key" >/dev/null
+kube create secret tls gateway-tls --cert=/tmp/tls.crt --key=/tmp/tls.key >/dev/null
 cat > "$work/values.yaml" <<'YAML'
 # Only what differs from the chart's config: Helm merges the rest in.
 config:
+  server:
+    bind_address: "0.0.0.0:50061"   # not the default: containerPort must carry it everywhere
   database:
     memory: null
     postgres:
@@ -113,7 +138,17 @@ config:
 env:
   - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: payload-db, key: password}}}
 persistence: {enabled: true, size: 1Gi}
-gateway: {enabled: true}
+containerPort: 50061
+extraVolumes:
+  - {name: gateway-tls, secret: {secretName: gateway-tls}}
+gateway:
+  enabled: true
+  scheme: https
+  env:
+    - {name: TLS_CERT, value: /etc/gateway-tls/tls.crt}
+    - {name: TLS_KEY, value: /etc/gateway-tls/tls.key}
+  extraVolumeMounts:
+    - {name: gateway-tls, mountPath: /etc/gateway-tls, readOnly: true}
 YAML
 installed full -f "$work/values.yaml"
 # Helm must not have rewritten the large number, nor kept the memory catalog.
@@ -127,12 +162,18 @@ kube rollout status deploy/full-payload-manager --timeout=300s >/dev/null
 ctl full resolve "$id" >/dev/null
 echo "and resolved again after a restart of the server"
 
-web() { once web curlimages/curl:8.16.0 -sS -m 20 -o /dev/null -w '%{http_code}' "http://full-payload-manager:8080$1"; }
+# The pod is ready, so the HTTPS probes passed, against a certificate from the mounted Secret; and the
+# gateway reached the server on the moved port, or the payload below would not be found.
+[ "$(kube get deploy full-payload-manager -o jsonpath='{.spec.template.spec.containers[0].ports[0].containerPort}')" = 50061 ] \
+  || { echo "the server's container port is not containerPort"; exit 1; }
+# -k: the certificate is self-signed. The Service port for gRPC stays 50051 (service.port), which is
+# what ctl used above.
+web() { once web curlimages/curl:8.16.0 -sSk -m 20 -o /dev/null -w '%{http_code}' "https://full-payload-manager:8080$1"; }
 code=$(web /healthz)
 [ "$code" = 200 ] || { echo "the gateway's /healthz answered $code"; exit 1; }
 code=$(web "/v1/payloads/$id/snapshot")
 [ "$code" = 200 ] || { echo "the gateway answered $code for the payload"; kube logs deploy/full-payload-manager -c gateway --tail 20; exit 1; }
 code=$(web /)
 [ "$code" = 200 ] || { echo "the gateway's UI answered $code"; exit 1; }
-echo "the gateway answers /healthz, the payload and the UI"
+echo "the gateway answers /healthz, the payload and the UI, over HTTPS"
 echo "chart test passed"

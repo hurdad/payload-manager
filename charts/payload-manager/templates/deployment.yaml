@@ -1,3 +1,4 @@
+{{- include "pm.checkPort" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -48,7 +49,7 @@ spec:
           envFrom: {{- toYaml . | nindent 12 }}
           {{- end }}
           ports:
-            - {name: grpc, containerPort: 50051}
+            - {name: grpc, containerPort: {{ .Values.containerPort }}}
           # The first start makes the catalog's tables.
           startupProbe: {tcpSocket: {port: grpc}, periodSeconds: 2, failureThreshold: 90}
           readinessProbe: {tcpSocket: {port: grpc}, periodSeconds: 5}
@@ -70,7 +71,7 @@ spec:
           image: "{{ .Values.gateway.image.repository }}:{{ .Values.gateway.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.gateway.image.pullPolicy }}
           env:
-            - {name: GRPC_ADDR, value: "localhost:50051"}
+            - {name: GRPC_ADDR, value: "localhost:{{ .Values.containerPort }}"}
             - {name: HTTP_ADDR, value: ":{{ .Values.gateway.port }}"}
             - {name: DISK_ROOT_PATH, value: {{ .Values.gateway.diskRoot | quote }}}
             {{- with .Values.gateway.env }}
@@ -78,14 +79,19 @@ spec:
             {{- end }}
           ports:
             - {name: http, containerPort: {{ .Values.gateway.port }}}
-          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
-          livenessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 30, failureThreshold: 5}
+          # scheme HTTPS when the gateway serves TLS (TLS_CERT and TLS_KEY in gateway.env): a plain
+          # probe of a TLS port fails, and the kubelet would restart the gateway for ever.
+          readinessProbe: {httpGet: {path: /healthz, port: http, scheme: {{ include "pm.gatewayScheme" . | upper }}}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: http, scheme: {{ include "pm.gatewayScheme" . | upper }}}, periodSeconds: 30, failureThreshold: 5}
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           resources: {{- toYaml .Values.gateway.resources | nindent 12 }}
           volumeMounts:
             - {name: data, mountPath: /var/lib/payload-manager, readOnly: true}
             {{- if not .Values.shm.hostIPC }}
             - {name: shm, mountPath: /dev/shm}
+            {{- end }}
+            {{- with .Values.gateway.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
         {{- end }}
       volumes:
