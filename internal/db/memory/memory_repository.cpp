@@ -4,6 +4,7 @@
 #include <chrono>
 #include <tuple>
 
+#include "internal/db/api/input_checks.hpp"
 #include "internal/util/uuid.hpp"
 #include "memory_tx.hpp"
 
@@ -37,11 +38,11 @@ static MemoryTransaction& TX(db::Transaction& tx) {
 }
 
 bool MemoryRepository::PayloadExists(const State& s, const std::string& id) {
-  try {
-    return s.payloads.contains(payload::util::FromString(id));
-  } catch (const std::exception&) {
-    return false;
-  }
+  // Canonical spelling only, as the Postgres backend: metadata and lineage
+  // are keyed by this text, so "the same UUID written differently" would be
+  // a second key for one payload.
+  if (!IsCanonicalUuid(id)) return false;
+  return s.payloads.contains(payload::util::FromString(id));
 }
 
 Result MemoryRepository::InsertPayload(Transaction& t, const model::PayloadRecord& r) {
@@ -164,13 +165,9 @@ std::vector<model::PayloadRecord> MemoryRepository::ListExpiredPayloads(Transact
 }
 
 Result MemoryRepository::LockPayload(Transaction& t, const std::string& id) {
-  auto&               tx = TX(t);
-  payload::util::UUID uuid;
-  try {
-    uuid = payload::util::FromString(id);
-  } catch (const std::exception&) {
-    return Result::Err(ErrorCode::NotFound, "payload " + id + " does not exist");
-  }
+  auto& tx = TX(t);
+  if (!IsCanonicalUuid(id)) return Result::Err(ErrorCode::NotFound, "payload " + id + " does not exist");
+  const payload::util::UUID uuid = payload::util::FromString(id);
   if (!tx.held_locks_.contains(uuid)) {
     std::unique_lock lock(locks_mutex_);
     locks_cv_.wait(lock, [&] { return !locked_.contains(uuid); });
@@ -213,8 +210,14 @@ void MemoryRepository::ReleaseLocks(std::unordered_set<payload::util::UUID>& hel
 
 Result MemoryRepository::UpsertMetadata(Transaction& t, const model::MetadataRecord& r) {
   auto& tx = TX(t);
+  // Throws InvalidArgument for a document that is not JSON; see
+  // NormalizeMetadataJson. Before the existence check, as in Postgres, where
+  // the foreign key is only consulted by the statement itself.
+  std::string json = NormalizeMetadataJson(r.json);
   if (!PayloadExists(tx.View(), r.id)) return Result::Err(ErrorCode::NotFound, "payload " + r.id + " does not exist");
-  tx.Mutable().metadata[r.id] = r;
+  auto& stored = tx.Mutable().metadata[r.id];
+  stored       = r;
+  stored.json  = std::move(json);
   tx.modified_metadata_ids_.insert(r.id);
   tx.deleted_metadata_ids_.erase(r.id);
   return Result::Ok();
@@ -261,6 +264,7 @@ std::vector<model::LineageRecord> MemoryRepository::GetChildren(Transaction& t, 
 }
 
 Result MemoryRepository::CreateStream(Transaction& t, model::StreamRecord& r) {
+  CheckStreamRetention(r);
   auto&      tx  = TX(t);
   auto&      s   = tx.Mutable();
   const auto key = StreamNameKey(r.stream_namespace, r.name);
@@ -338,6 +342,7 @@ Result MemoryRepository::DeleteStreamById(Transaction& t, uint64_t stream_id) {
 }
 
 Result MemoryRepository::AppendStreamEntries(Transaction& t, uint64_t stream_id, std::vector<model::StreamEntryRecord>& entries) {
+  for (const auto& entry : entries) CheckStreamEntry(entry);
   auto& tx = TX(t);
   auto& s  = tx.Mutable();
   if (!s.streams.contains(stream_id)) {
@@ -447,6 +452,7 @@ Result MemoryRepository::DeleteStreamEntriesOlderThan(Transaction& t, uint64_t s
 }
 
 Result MemoryRepository::CommitConsumerOffset(Transaction& t, const model::StreamConsumerOffsetRecord& record) {
+  CheckConsumerOffset(record);
   auto& tx = TX(t);
   auto& s  = tx.Mutable();
   if (!s.streams.contains(record.stream_id)) {

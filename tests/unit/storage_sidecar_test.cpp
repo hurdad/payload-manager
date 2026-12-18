@@ -167,6 +167,39 @@ TEST(StorageSidecar, DiskWriteSidecar) {
   EXPECT_FALSE(parsed.uuid().value().empty()) << "uuid must be set";
 }
 
+TEST(StorageSidecar, AFailedSidecarWriteLeavesTheOldSidecarInPlace) {
+  // A sidecar that cannot be written (a full disk) must be an error, and must
+  // not replace the one already there. The stream's failure used to go
+  // unchecked, and the empty temp file was renamed over the good sidecar.
+  // /dev/full stands in for the full disk: every write to it is ENOSPC.
+  if (!std::filesystem::exists("/dev/full")) GTEST_SKIP() << "/dev/full is not available";
+  TempDir                          tmp;
+  payload::storage::DiskArrowStore store(tmp.path);
+
+  const auto             uuid = payload::util::GenerateUUID();
+  PayloadID              id   = payload::util::ToProto(uuid);
+  PayloadArchiveMetadata meta;
+  *meta.mutable_uuid() = id;
+  meta.set_metadata_version(1);
+  store.WriteSidecar(id, meta);
+  const auto sidecar = tmp.path / (payload::util::ToString(uuid) + ".meta.json");
+  ASSERT_EQ(ParseSidecar(sidecar).metadata_version(), 1);
+
+  // The next write's temp file is where every write fails.
+  std::filesystem::create_symlink("/dev/full", sidecar.string() + ".tmp");
+  meta.set_metadata_version(2);
+  EXPECT_THROW(store.WriteSidecar(id, meta), std::runtime_error);
+
+  ASSERT_TRUE(std::filesystem::is_regular_file(std::filesystem::symlink_status(sidecar))) << "the sidecar was replaced by the failed write";
+  EXPECT_EQ(ParseSidecar(sidecar).metadata_version(), 1) << "the old sidecar must survive a failed rewrite";
+  EXPECT_FALSE(std::filesystem::exists(std::filesystem::symlink_status(sidecar.string() + ".tmp"))) << "and the temp file is cleaned up";
+
+  // With the obstacle gone the rewrite goes through, fsync on or off.
+  payload::storage::DiskArrowStore durable(tmp.path, TIER_DISK_HOT, {}, /*fsync=*/true);
+  durable.WriteSidecar(id, meta);
+  EXPECT_EQ(ParseSidecar(sidecar).metadata_version(), 2);
+}
+
 TEST(StorageSidecar, DiskRemoveDeletesSidecar) {
   TempDir tmp;
 

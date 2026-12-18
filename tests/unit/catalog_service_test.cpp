@@ -106,7 +106,7 @@ TEST(CatalogService, UpdateMetadataMergeUsesRepositoryStateAndWritesThroughCache
   UpdatePayloadMetadataRequest replace;
   replace.mutable_id()->set_value(Bin("payload-merge"));
   replace.set_mode(METADATA_UPDATE_MODE_REPLACE);
-  replace.mutable_metadata()->set_data("initial");
+  replace.mutable_metadata()->set_data(R"("initial")");
   replace.mutable_metadata()->set_schema("schema.v1");
   service.UpdateMetadata(replace);
 
@@ -120,15 +120,15 @@ TEST(CatalogService, UpdateMetadataMergeUsesRepositoryStateAndWritesThroughCache
   auto       record_tx = ctx.repository->Begin();
   const auto db_record = ctx.repository->GetMetadata(*record_tx, Id("payload-merge"));
   ASSERT_TRUE(db_record.has_value());
-  EXPECT_EQ(db_record->json, "initial");
+  EXPECT_EQ(db_record->json, R"("initial")");
   EXPECT_EQ(db_record->schema, "schema.v2");
 
   const auto cached = ctx.metadata->Get(merge.id());
   ASSERT_TRUE(cached.has_value());
-  EXPECT_EQ(cached->data(), "initial");
+  EXPECT_EQ(cached->data(), R"("initial")");
   EXPECT_EQ(cached->schema(), "schema.v2");
 
-  EXPECT_EQ(resp.metadata().data(), "initial");
+  EXPECT_EQ(resp.metadata().data(), R"("initial")");
   EXPECT_EQ(resp.metadata().schema(), "schema.v2");
 }
 
@@ -243,11 +243,11 @@ TEST(CatalogService, ConcurrentMergesDoNotLoseEachOthersFields) {
     UpdatePayloadMetadataRequest base;
     base.mutable_id()->set_value(bin_id);
     base.set_mode(METADATA_UPDATE_MODE_REPLACE);
-    base.mutable_metadata()->set_data("data-0");
+    base.mutable_metadata()->set_data(R"("data-0")");
     base.mutable_metadata()->set_schema("schema-0");
     service.UpdateMetadata(base);
 
-    const auto  data   = "data-" + std::to_string(round + 1);
+    const auto  data   = "\"data-" + std::to_string(round + 1) + "\""; // metadata is a JSON document
     const auto  schema = "schema-" + std::to_string(round + 1);
     std::thread a([&] {
       UpdatePayloadMetadataRequest r;

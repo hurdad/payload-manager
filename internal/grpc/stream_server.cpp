@@ -58,6 +58,9 @@ namespace {
 
 ::grpc::Status StreamServer::Subscribe(::grpc::ServerContext* ctx, const payload::manager::v1::SubscribeRequest* req,
                                        ::grpc::ServerWriter<payload::manager::v1::SubscribeResponse>* writer) {
+  // Once the first query has returned, failures come from the unobserved
+  // polls that follow it, and are logged here or not at all.
+  bool polling = false;
   try {
     // Read before the first query, so an append that lands between the query
     // and the wait still wakes this subscriber.
@@ -66,6 +69,7 @@ namespace {
     // The start position and any existing entries. This is the observed part:
     // one span and one request per Subscribe call.
     auto batch = service_->Subscribe(*req);
+    polling    = true;
 
     payload::manager::v1::SubscribeRequest poll_req;
     *poll_req.mutable_stream() = req->stream();
@@ -107,7 +111,7 @@ namespace {
 
     return ::grpc::Status::OK;
   } catch (const std::exception& e) {
-    return ToStatus(e);
+    return polling ? ToStatusLogged("StreamService.Subscribe", e) : ToStatus(e);
   }
 }
 

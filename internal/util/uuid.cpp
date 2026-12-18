@@ -1,8 +1,11 @@
 
 #include "uuid.hpp"
 
+#include <sys/random.h>
+
+#include <cerrno>
+#include <cstring>
 #include <iomanip>
-#include <random>
 #include <sstream>
 #include <stdexcept>
 
@@ -10,15 +13,34 @@
 
 namespace payload::util {
 
-UUID GenerateUUID() {
-  static thread_local std::mt19937_64     rng{std::random_device{}()};
-  std::uniform_int_distribution<uint64_t> dist;
+namespace {
 
-  UUID     id{};
-  uint64_t hi = dist(rng);
-  uint64_t lo = dist(rng);
-  std::memcpy(id.data(), &hi, 8);
-  std::memcpy(id.data() + 8, &lo, 8);
+// Fills `out` from the kernel's CSPRNG. getrandom(2) on the urandom pool only
+// blocks before the pool is first seeded (early boot) and, for requests this
+// small, is never interrupted part-way; EINTR is retried all the same.
+void FillRandom(uint8_t* out, size_t size) {
+  size_t done = 0;
+  while (done < size) {
+    const ssize_t n = ::getrandom(out + done, size - done, 0);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      throw std::runtime_error(std::string("GenerateUUID: getrandom failed: ") + std::strerror(errno));
+    }
+    done += static_cast<size_t>(n);
+  }
+}
+
+} // namespace
+
+// Version 4, all 122 random bits from the OS. This used to be a thread_local
+// mt19937_64 seeded with one 32-bit random_device value: only 2^32 sequences
+// existed, so two threads (or two starts) that drew the same seed minted the
+// same payload ids, and anyone who saw a few ids could predict the next ones.
+// Payload and lease ids are both capabilities of a sort -- a lease id is all
+// Release asks for -- so they come from the CSPRNG.
+UUID GenerateUUID() {
+  UUID id{};
+  FillRandom(id.data(), id.size());
 
   id[6] = (id[6] & 0x0fu) | 0x40u; // version 4
   id[8] = (id[8] & 0x3fu) | 0x80u; // RFC4122 variant
@@ -85,6 +107,13 @@ std::string PayloadIdToHex(const payload::manager::v1::PayloadID& id) {
     return ToString(FromProto(id));
   }
   return id.value();
+}
+
+std::string PayloadIdForLog(const payload::manager::v1::PayloadID& id) {
+  if (id.value().size() == 16) {
+    return ToString(FromProto(id));
+  }
+  return "<invalid id, " + std::to_string(id.value().size()) + " bytes>";
 }
 
 } // namespace payload::util

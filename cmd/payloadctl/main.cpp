@@ -153,6 +153,23 @@ static std::string FormatLabels(const google::protobuf::Map<std::string, std::st
   return out.empty() ? "-" : out;
 }
 
+// A non-negative decimal integer argument, or nullopt after saying on stderr
+// what is wrong with it. std::stoull alone throws on "abc", reads "-1" as
+// 2^64-1 and "5s" as 5; all three used to end in an uncaught exception or a
+// request nobody meant.
+static std::optional<uint64_t> ParseCount(const std::string& arg, const char* what) {
+  if (arg.empty() || arg.find_first_not_of("0123456789") != std::string::npos) {
+    std::cerr << "invalid " << what << ": '" << arg << "' is not a non-negative integer\n";
+    return std::nullopt;
+  }
+  try {
+    return std::stoull(arg);
+  } catch (const std::out_of_range&) {
+    std::cerr << "invalid " << what << ": '" << arg << "' is too large\n";
+    return std::nullopt;
+  }
+}
+
 static std::optional<Tier> ParseTier(std::string value) {
   // The usage text, the README and every example spell this `tier=ram`, but
   // only the bare name used to parse, so the documented form was rejected
@@ -213,21 +230,9 @@ int Run(int argc, char** argv) {
   if (cmd == "allocate") {
     if (argc < 4) return 1;
 
-    // std::stoull throws on "abc" and accepts "-1" as 2^64-1; both used to
-    // end in an uncaught exception or a nonsense request rather than a usage
-    // error.
-    const std::string size_arg = argv[3];
-    if (size_arg.empty() || size_arg.find_first_not_of("0123456789") != std::string::npos) {
-      std::cerr << "invalid size_bytes: '" << size_arg << "' is not a non-negative integer\n";
-      return 1;
-    }
-    uint64_t size_bytes = 0;
-    try {
-      size_bytes = std::stoull(size_arg);
-    } catch (const std::out_of_range&) {
-      std::cerr << "invalid size_bytes: '" << size_arg << "' is too large\n";
-      return 1;
-    }
+    const auto parsed_size = ParseCount(argv[3], "size_bytes");
+    if (!parsed_size) return 1;
+    const uint64_t size_bytes = *parsed_size;
 
     AllocatePayloadRequest   req;
     std::vector<std::string> rest;
@@ -458,7 +463,12 @@ int Run(int argc, char** argv) {
 
     PinRequest req;
     *req.mutable_id() = MakeID(argv[3]);
-    req.set_duration_ms(argc >= 5 ? std::stoull(argv[4]) : 0);
+    if (argc >= 5) {
+      // Milliseconds, digits only: "-1" was a pin of 2^64-1 ms and "5s" one of 5 ms.
+      const auto duration_ms = ParseCount(argv[4], "duration_ms");
+      if (!duration_ms) return 1;
+      req.set_duration_ms(*duration_ms);
+    }
 
     google::protobuf::Empty resp;
 
@@ -507,10 +517,19 @@ int Run(int argc, char** argv) {
       return 2;
     }
 
+    // Payload counts per tier, then the bytes they hold. The first four
+    // lines are as they have always been; the cold tier and the byte totals
+    // used to be left out, so a deployment's cold storage did not show at all.
     std::cout << "ram=" << resp.payloads_ram() << "\n";
     std::cout << "disk_hot=" << resp.payloads_disk_hot() << "\n";
     std::cout << "gpu=" << resp.payloads_gpu() << "\n";
     std::cout << "object=" << resp.payloads_object() << "\n";
+    std::cout << "disk_cold=" << resp.payloads_disk_cold() << "\n";
+    std::cout << "bytes_ram=" << resp.bytes_ram() << "\n";
+    std::cout << "bytes_disk_hot=" << resp.bytes_disk_hot() << "\n";
+    std::cout << "bytes_gpu=" << resp.bytes_gpu() << "\n";
+    std::cout << "bytes_object=" << resp.bytes_object() << "\n";
+    std::cout << "bytes_disk_cold=" << resp.bytes_disk_cold() << "\n";
     return 0;
   }
 
@@ -533,15 +552,6 @@ int Run(int argc, char** argv) {
       req.set_tier_filter(parsed.value());
     }
 
-    ListPayloadsResponse resp;
-
-    auto status = catalog_stub->ListPayloads(&ctx, req, &resp);
-
-    if (!status.ok()) {
-      std::cerr << status.error_message() << "\n";
-      return 2;
-    }
-
     std::cout << std::left << std::setw(38) << "UUID" << std::setw(11) << "TIER" << std::setw(12) << "STATE" << std::setw(14) << "SIZE"
               << std::setw(10) << "AGE(s)" << std::setw(8) << "LEASES" << "LABELS" << "\n";
 
@@ -558,19 +568,43 @@ int Run(int argc, char** argv) {
     static const char* kTierName[]  = {"?", "gpu", "ram", "disk-hot", "object", "void", "ring", "disk-cold"};
     static const char* kStateName[] = {"?", "allocated", "active", "spilling", "durable", "evicting", "deleting", "expired", "deleted"};
 
-    for (const auto& p : resp.payloads()) {
-      const std::string uuid = ToUuidString(p.id().value());
+    // Every page, not the first: with no page_size the server sends its
+    // default of 50, and the count printed below was of that page -- a
+    // catalog of thousands listed as "50 payload(s)". The largest page the
+    // server allows keeps the round trips down.
+    req.set_page_size(500);
+    uint64_t shown = 0;
+    for (;;) {
+      ListPayloadsResponse resp;
+      grpc::ClientContext  page_ctx; // a ClientContext is good for one call
 
-      int tier_idx  = (p.tier() >= 0 && p.tier() < static_cast<int>(std::size(kTierName))) ? p.tier() : 0;
-      int state_idx = (p.state() >= 0 && p.state() < 9) ? p.state() : 0;
+      auto status = catalog_stub->ListPayloads(&page_ctx, req, &resp);
 
-      const std::string age = p.created_at_ms() > 0 ? std::to_string((now_ms - p.created_at_ms()) / 1000) : "?";
+      if (!status.ok()) {
+        std::cerr << status.error_message() << "\n";
+        return 2;
+      }
 
-      std::cout << std::left << std::setw(38) << uuid << std::setw(11) << kTierName[tier_idx] << std::setw(12) << kStateName[state_idx]
-                << std::setw(14) << p.size_bytes() << std::setw(10) << age << std::setw(8) << p.active_leases() << FormatLabels(p.labels()) << "\n";
+      for (const auto& p : resp.payloads()) {
+        const std::string uuid = ToUuidString(p.id().value());
+
+        int tier_idx  = (p.tier() >= 0 && p.tier() < static_cast<int>(std::size(kTierName))) ? p.tier() : 0;
+        int state_idx = (p.state() >= 0 && p.state() < 9) ? p.state() : 0;
+
+        const std::string age = (p.created_at_ms() > 0 && now_ms >= p.created_at_ms()) ? std::to_string((now_ms - p.created_at_ms()) / 1000) : "?";
+
+        std::cout << std::left << std::setw(38) << uuid << std::setw(11) << kTierName[tier_idx] << std::setw(12) << kStateName[state_idx]
+                  << std::setw(14) << p.size_bytes() << std::setw(10) << age << std::setw(8) << p.active_leases() << FormatLabels(p.labels()) << "\n";
+      }
+      shown += static_cast<uint64_t>(resp.payloads_size());
+
+      // An empty page with a token would loop for ever on a server that
+      // misbehaves; treat it as the end.
+      if (resp.next_page_token().empty() || resp.payloads_size() == 0) break;
+      req.set_page_token(resp.next_page_token());
     }
 
-    std::cout << resp.payloads_size() << " payload(s)\n";
+    std::cout << shown << " payload(s)\n";
     return 0;
   }
 

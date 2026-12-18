@@ -213,12 +213,40 @@ void DiskArrowStore::WriteSidecar(const PayloadID& id, const payload::manager::c
   const auto path = SidecarPath(root_, Key(id));
   const auto tmp  = path.string() + ".tmp";
 
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      throw std::runtime_error("WriteSidecar: open failed for " + tmp + ": " + std::strerror(errno));
+  // Written with write(2) like the payload itself, so that every step can
+  // fail visibly: an ofstream that could not write (a full disk) was closed
+  // by its destructor without a word, and the short file was then renamed
+  // over a good sidecar.
+  const auto fail = [&](const char* what, int saved) {
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+    throw std::runtime_error(std::string("WriteSidecar: ") + what + " failed for " + tmp + ": " + std::strerror(saved));
+  };
+  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+  if (fd < 0) {
+    throw std::runtime_error("WriteSidecar: open failed for " + tmp + ": " + std::strerror(errno));
+  }
+  const char* data = json.data();
+  size_t      left = json.size();
+  while (left > 0) {
+    const ssize_t n = ::write(fd, data, left);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      const int saved = errno;
+      close(fd);
+      fail("write", saved);
     }
-    out.write(json.data(), static_cast<std::streamsize>(json.size()));
+    data += n;
+    left -= static_cast<size_t>(n);
+  }
+  // The sidecar is as durable as the payload it describes.
+  if (fsync_ && ::fsync(fd) != 0) {
+    const int saved = errno;
+    close(fd);
+    fail("fsync", saved);
+  }
+  if (close(fd) != 0) {
+    fail("close", errno);
   }
 
   try {
@@ -229,6 +257,8 @@ void DiskArrowStore::WriteSidecar(const PayloadID& id, const payload::manager::c
     std::filesystem::remove(tmp, ec);
     throw;
   }
+  // The rename is only durable once the directory entry is.
+  if (fsync_) SyncDirectory(root_);
 }
 
 } // namespace payload::storage

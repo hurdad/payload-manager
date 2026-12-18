@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <stdexcept>
+#include <string>
 
 #include "internal/grpc/grpc_error.hpp"
 
@@ -25,7 +26,34 @@ void ExpectRow(::grpc::StatusCode code, std::string_view name, std::string_view 
   EXPECT_EQ(c.server_fault, server_fault) << name;
   const auto status = payload::grpc::ToStatus(e);
   EXPECT_EQ(status.error_code(), code) << name;
-  EXPECT_EQ(status.error_message(), "boom");
+  // A server fault's text stays in the log (it can name hosts, paths, SQL);
+  // everything else is the caller's to read.
+  if (code == ::grpc::StatusCode::INTERNAL) {
+    EXPECT_EQ(status.error_message(), payload::grpc::kInternalErrorMessage);
+  } else if (code == ::grpc::StatusCode::UNAVAILABLE) {
+    EXPECT_EQ(status.error_message(), payload::grpc::kUnavailableMessage);
+  } else {
+    EXPECT_EQ(status.error_message(), "boom");
+  }
+}
+
+TEST(ErrorClass, ServerFaultTextDoesNotReachTheCaller) {
+  const std::runtime_error db(
+      "connection to server at \"db.internal\" (10.0.0.7), port 5432 failed: FATAL: password authentication failed for "
+      "user \"payload\"");
+  const auto internal = payload::grpc::ToStatus(db);
+  EXPECT_EQ(internal.error_code(), ::grpc::StatusCode::INTERNAL);
+  EXPECT_EQ(internal.error_message().find("db.internal"), std::string::npos) << internal.error_message();
+  EXPECT_EQ(internal.error_message().find("payload\""), std::string::npos) << internal.error_message();
+
+  const payload::util::Unavailable pool("no database connection free after 5000 ms (pool of 8 to postgresql://payload@db.internal/pm)");
+  const auto                       unavailable = payload::grpc::ToStatus(pool);
+  EXPECT_EQ(unavailable.error_code(), ::grpc::StatusCode::UNAVAILABLE);
+  EXPECT_EQ(unavailable.error_message().find("db.internal"), std::string::npos) << unavailable.error_message();
+
+  // A full tier is the caller's to act on, and says which tier.
+  const payload::util::ResourceExhausted full("RAM tier is full");
+  EXPECT_EQ(payload::grpc::ToStatus(full).error_message(), "RAM tier is full");
 }
 
 TEST(ErrorClass, EveryServiceErrorHasItsRow) {

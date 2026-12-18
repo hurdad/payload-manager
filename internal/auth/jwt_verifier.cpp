@@ -27,6 +27,13 @@ namespace {
 namespace cfg = payload::runtime::config;
 
 constexpr uint64_t kDefaultClockSkewSeconds = 60;
+// The skew is how long an expired token still works. Five minutes covers any
+// clock an NTP client keeps; a larger value is a typo or a unit mistake (a
+// value in milliseconds), and either way it is refused at start-up.
+constexpr uint64_t kMaxClockSkewSeconds = 300;
+// RS256 keys below this are within reach of factoring (NIST SP 800-131A
+// disallows them), so a token "signed" by one proves little.
+constexpr int kMinRsaKeyBits = 2048;
 
 /// A token longer than this is refused before any parsing. Nothing legitimate
 /// here approaches it, and it bounds the work an unauthenticated caller can
@@ -280,8 +287,14 @@ class JwtVerifier final : public TokenVerifier {
     if (!NumericClaim(claims, "exp", &exp)) return VerifyOutcome::Failure("missing_exp");
     if (now > exp + skew) return VerifyOutcome::Failure("expired");
 
-    double nbf = 0;
-    if (NumericClaim(claims, "nbf", &nbf) && now + skew < nbf) return VerifyOutcome::Failure("not_yet_valid");
+    // nbf is optional, but when present it has to be a number (RFC 7519
+    // 4.1.5). One that is a string or an object used to be skipped as if it
+    // were absent, so a token saying "not before <something>" was valid now.
+    if (Field(claims, "nbf") != nullptr) {
+      double nbf = 0;
+      if (!NumericClaim(claims, "nbf", &nbf)) return VerifyOutcome::Failure("malformed");
+      if (now + skew < nbf) return VerifyOutcome::Failure("not_yet_valid");
+    }
 
     if (!issuer_.empty() && StringClaim(claims, "iss") != issuer_) return VerifyOutcome::Failure("wrong_issuer");
     if (!audience_.empty() && !AudienceMatches(claims, audience_)) return VerifyOutcome::Failure("wrong_audience");
@@ -313,6 +326,14 @@ class JwtVerifier final : public TokenVerifier {
     if (id != EVP_PKEY_RSA && id != EVP_PKEY_EC) {
       EVP_PKEY_free(key);
       throw std::runtime_error("server.auth: jwt_public_key_file is neither an RSA (RS256) nor a NIST P-256 EC (ES256) public key");
+    }
+    if (id == EVP_PKEY_RSA) {
+      const int bits = EVP_PKEY_bits(key);
+      if (bits < kMinRsaKeyBits) {
+        EVP_PKEY_free(key);
+        throw std::runtime_error("server.auth: jwt_public_key_file is a " + std::to_string(bits) + "-bit RSA key; RS256 needs at least " +
+                                 std::to_string(kMinRsaKeyBits) + " bits");
+      }
     }
     // ES256 is P-256 by definition (RFC 7518 3.4). A P-384 key would produce
     // 96-byte signatures that the ES256 name does not describe.
@@ -394,6 +415,10 @@ std::unique_ptr<TokenVerifier> MakeJwtVerifier(const cfg::AuthConfig& config) {
                                          "(set jwt_hs256_key_file or jwt_public_key_file)");
   }
 
+  if (config.clock_skew_seconds() > kMaxClockSkewSeconds) {
+    throw std::runtime_error("server.auth: clock_skew_seconds is " + std::to_string(config.clock_skew_seconds()) + ", above the limit of " +
+                             std::to_string(kMaxClockSkewSeconds) + " (it is the time an expired token keeps working, in seconds)");
+  }
   const uint64_t skew = config.clock_skew_seconds() > 0 ? config.clock_skew_seconds() : kDefaultClockSkewSeconds;
 
   if (has_hs256) {

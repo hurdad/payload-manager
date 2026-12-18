@@ -15,11 +15,15 @@
 #include <grpcpp/security/credentials.h>
 #include <grpcpp/security/server_credentials.h>
 #include <gtest/gtest.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -108,6 +112,51 @@ TEST(AuthProcessor, AnInvalidTokenIsRefusedWithoutSayingWhy) {
   const auto status = Authorize(Bearer("forged", kList));
   EXPECT_EQ(status.error_code(), grpc::StatusCode::UNAUTHENTICATED);
   EXPECT_EQ(status.error_message(), "invalid bearer token") << "the verifier's reason must not reach the caller";
+}
+
+TEST(AuthProcessor, AFloodOfInvalidTokensWritesOneWarning) {
+  // Every rejection is counted by the metric; the log line is limited, since
+  // any client that can reach the port can cause it and WARN lines flush.
+  std::ostringstream captured;
+  auto               logger = std::make_shared<spdlog::logger>("auth-capture", std::make_shared<spdlog::sinks::ostream_sink_mt>(captured));
+  logger->set_pattern("%v");
+  auto previous = spdlog::default_logger();
+  spdlog::set_default_logger(logger);
+
+  AuthProcessor                               processor(std::make_unique<FakeVerifier>());
+  grpc::AuthMetadataProcessor::InputMetadata  in;
+  grpc::AuthMetadataProcessor::OutputMetadata consumed, response;
+  const std::string                           header = "Bearer forged";
+  in.emplace(grpc::string_ref("authorization"), grpc::string_ref(header));
+  in.emplace(grpc::string_ref(":path"), grpc::string_ref(kList));
+  for (int i = 0; i < 500; ++i) {
+    EXPECT_EQ(processor.Process(in, nullptr, &consumed, &response).error_code(), grpc::StatusCode::UNAUTHENTICATED);
+  }
+  spdlog::set_default_logger(previous);
+
+  const std::string out   = captured.str();
+  size_t            lines = 0;
+  for (size_t at = out.find("rejected an RPC with an invalid token"); at != std::string::npos;
+       at        = out.find("rejected an RPC with an invalid token", at + 1)) {
+    ++lines;
+  }
+  // One, unless the loop straddled a ten-second boundary on a stalled host.
+  EXPECT_GE(lines, 1u) << out;
+  EXPECT_LE(lines, 2u) << out;
+  EXPECT_NE(out.find("reason=bad_signature"), std::string::npos) << out;
+}
+
+TEST(LogRateLimit, LetsOneThroughPerIntervalAndCountsTheRest) {
+  using namespace std::chrono_literals;
+  payload::auth::LogRateLimit limit(10s);
+  const auto                  t0 = std::chrono::steady_clock::now();
+
+  EXPECT_EQ(limit.Acquire(t0), std::optional<std::uint64_t>(0)) << "the first is logged";
+  EXPECT_EQ(limit.Acquire(t0 + 1s), std::nullopt);
+  EXPECT_EQ(limit.Acquire(t0 + 9s), std::nullopt);
+  EXPECT_EQ(limit.Acquire(t0 + 10s), std::optional<std::uint64_t>(2)) << "the next interval's line says how many were held back";
+  EXPECT_EQ(limit.Acquire(t0 + 11s), std::nullopt);
+  EXPECT_EQ(limit.Acquire(t0 + 60s), std::optional<std::uint64_t>(1));
 }
 
 TEST(AuthProcessor, TheAuthorizationHeaderIsConsumed) {

@@ -31,7 +31,18 @@ UUID                            FromProto(const payload::manager::v1::LeaseID& i
 // Returns a human-readable hex UUID string for a PayloadID.
 // If value() is exactly 16 bytes it is decoded as binary UUID; otherwise
 // the raw value() is returned as-is (for synthetic test IDs).
+//
+// The result is a lookup key (lineage and metadata rows are keyed by it), so
+// it must stay distinct for distinct ids. Do not put it in a log line or a
+// span attribute: for anything but 16 bytes it is whatever the client sent,
+// of any length. Use PayloadIdForLog there.
 std::string PayloadIdToHex(const payload::manager::v1::PayloadID& id);
+
+// The id as it should appear in logs and span attributes: the same hex UUID
+// for a 16-byte id, and "<invalid id, N bytes>" for anything else, so a
+// client cannot write its own bytes -- megabytes of them, or a newline and a
+// forged line -- into the log by sending them as an id.
+std::string PayloadIdForLog(const payload::manager::v1::PayloadID& id);
 
 } // namespace payload::util
 

@@ -214,7 +214,9 @@ SpanScope& SpanScope::operator=(SpanScope&&) noexcept = default;
 
 void SpanScope::SetAttribute(std::string_view key, std::string_view value) {
   if (impl_ && impl_->span) {
-    impl_->span->SetAttribute(std::string(key), std::string(value));
+    // Capped: an attribute can carry a client's bytes (an id, a stream name),
+    // and every span is exported.
+    impl_->span->SetAttribute(std::string(key), TruncateForTelemetry(value));
   }
 }
 
@@ -238,8 +240,9 @@ void SpanScope::AddEvent(std::string_view name) {
 
 void SpanScope::RecordException(std::string_view description) {
   if (impl_ && impl_->span) {
-    impl_->span->AddEvent("exception", {{"exception.message", std::string(description)}});
-    impl_->span->SetStatus(trace_api::StatusCode::kError, std::string(description));
+    const std::string capped = TruncateForTelemetry(description);
+    impl_->span->AddEvent("exception", {{"exception.message", capped}});
+    impl_->span->SetStatus(trace_api::StatusCode::kError, capped);
   }
 }
 

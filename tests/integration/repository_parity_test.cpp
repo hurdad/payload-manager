@@ -25,6 +25,7 @@
 #include "internal/db/model/metadata_event_record.hpp"
 #include "internal/db/model/metadata_record.hpp"
 #include "internal/db/model/payload_record.hpp"
+#include "internal/util/errors.hpp"
 #include "internal/util/uuid.hpp"
 
 #if PAYLOAD_DB_POSTGRES
@@ -872,6 +873,130 @@ void VerifyLabels(Repository& repo) {
   cleanup->Commit();
 }
 
+// Input the service does not produce itself, where the two backends used to
+// part ways: Postgres failed the statement (INTERNAL to the caller) and the
+// in-memory backend stored or ignored it. Both now give the caller's answer.
+template <typename F>
+bool ThrowsInvalidArgument(F&& f) {
+  try {
+    f();
+  } catch (const payload::util::InvalidArgument&) {
+    return true;
+  } catch (const std::exception& e) {
+    std::cout << "expected InvalidArgument, got: " << e.what() << "\n";
+  }
+  return false;
+}
+
+void VerifyInputTheBackendsMustAgreeOn(Repository& repo) {
+  const auto        id  = payload::util::GenerateUUID();
+  const std::string sid = payload::util::ToString(id);
+  {
+    auto tx = repo.Begin();
+    assert(repo.InsertPayload(*tx, PayloadRecord{.id = id, .tier = TIER_RAM, .state = PAYLOAD_STATE_ACTIVE, .size_bytes = 1, .version = 1}));
+    tx->Commit();
+  }
+
+  // --- metadata is a JSON document, or empty ---
+  for (const char* bad :
+       {"not json", "{'single':1}", "{unquoted:1}", "{\"a\":1,}", "[1,2", "\"\\u0000\"", "\"\\ud800\"", "{} trailing", "\xff\xfe"}) {
+    auto tx = repo.Begin();
+    assert(ThrowsInvalidArgument([&] { (void)repo.UpsertMetadata(*tx, MetadataRecord{.id = sid, .json = bad, .schema = "s", .updated_at_ms = 1}); }));
+    tx->Rollback();
+  }
+  // Not JSON wins over "no such payload", on both.
+  {
+    auto tx = repo.Begin();
+    assert(ThrowsInvalidArgument([&] {
+      (void)repo.UpsertMetadata(*tx,
+                                MetadataRecord{.id = payload::util::ToString(payload::util::GenerateUUID()), .json = "nope", .updated_at_ms = 1});
+    }));
+    tx->Rollback();
+  }
+  for (const char* good : {"{}", "[]", "\"text\"", "42", "-1.5", "true", " {\"a\":[1,{\"b\":null}],\"c\":\"caf\xc3\xa9\"} "}) {
+    auto tx = repo.Begin();
+    assert(repo.UpsertMetadata(*tx, MetadataRecord{.id = sid, .json = good, .schema = "s", .updated_at_ms = 1}));
+    const auto read = repo.GetMetadata(*tx, sid);
+    assert(read && CanonicalJson(read->json) == CanonicalJson(good));
+    tx->Rollback();
+  }
+  // Empty is "no document", and so is a JSON null: both read back empty.
+  for (const char* none : {"", "null", "  null "}) {
+    auto tx = repo.Begin();
+    assert(repo.UpsertMetadata(*tx, MetadataRecord{.id = sid, .json = none, .schema = "only-a-schema", .updated_at_ms = 1}));
+    const auto read = repo.GetMetadata(*tx, sid);
+    assert(read && read->json.empty() && read->schema == "only-a-schema");
+    tx->Rollback();
+  }
+
+  // --- ids that are not UUIDs name nothing ---
+  for (const std::string& bad : {std::string("not-a-uuid"), std::string(), std::string(64, 'a'), std::string("'; DROP TABLE payload; --"),
+                                 sid.substr(0, 35), sid + "0", std::string("{") + sid + "}"}) {
+    auto tx = repo.Begin();
+    assert(!repo.GetMetadata(*tx, bad).has_value());
+    assert(repo.GetParents(*tx, bad).empty());
+    assert(repo.GetChildren(*tx, bad).empty());
+    assert(repo.LockPayload(*tx, bad).code == ErrorCode::NotFound);
+    assert(repo.UpsertMetadata(*tx, MetadataRecord{.id = bad, .json = "{}", .updated_at_ms = 1}).code == ErrorCode::NotFound);
+    assert(repo.InsertMetadataEvent(*tx, MetadataEventRecord{.id = bad, .data = "x", .ts_ms = 1}).code == ErrorCode::NotFound);
+    assert(repo.InsertLineage(*tx, LineageRecord{.parent_id = bad, .child_id = sid, .created_at_ms = 1}).code == ErrorCode::NotFound);
+    assert(repo.InsertLineage(*tx, LineageRecord{.parent_id = sid, .child_id = bad, .created_at_ms = 1}).code == ErrorCode::NotFound);
+    // Still usable: none of that reached the database as a failed statement.
+    assert(repo.GetPayload(*tx, id).has_value());
+    tx->Rollback();
+  }
+
+  // --- updating a payload that is not there ---
+  {
+    auto tx = repo.Begin();
+    assert(repo.UpdatePayload(
+                   *tx,
+                   PayloadRecord{.id = payload::util::GenerateUUID(), .tier = TIER_RAM, .state = PAYLOAD_STATE_ACTIVE, .size_bytes = 1, .version = 2})
+               .code == ErrorCode::NotFound);
+    tx->Rollback();
+  }
+
+  // --- offsets and counts past what a BIGINT holds ---
+  const uint64_t huge = std::numeric_limits<uint64_t>::max();
+  StreamRecord   stream{.stream_namespace = "integration", .name = "agree-" + sid};
+  {
+    auto tx = repo.Begin();
+    assert(repo.CreateStream(*tx, stream));
+    std::vector<StreamEntryRecord> entries{StreamEntryRecord{.payload_uuid = sid}, StreamEntryRecord{.payload_uuid = sid}};
+    assert(repo.AppendStreamEntries(*tx, stream.stream_id, entries));
+    tx->Commit();
+  }
+  {
+    auto tx = repo.Begin();
+    assert(repo.ReadStreamEntries(*tx, stream.stream_id, huge, std::nullopt, std::nullopt).empty());
+    assert(repo.ReadStreamEntries(*tx, stream.stream_id, huge - 1, 10, std::nullopt).empty());
+    assert(repo.ReadStreamEntries(*tx, stream.stream_id, 0, huge, std::nullopt).size() == 2);
+    assert(repo.ReadStreamEntries(*tx, stream.stream_id, 0, std::nullopt, huge).empty());
+    assert(repo.ReadStreamEntries(*tx, stream.stream_id, 0, huge, huge).empty());
+    assert(repo.ReadStreamEntriesRange(*tx, stream.stream_id, huge, huge).empty());
+    assert(repo.ReadStreamEntriesRange(*tx, stream.stream_id, 0, huge).size() == 2);
+    assert(repo.TrimStreamEntriesToMaxCount(*tx, stream.stream_id, huge));
+    assert(repo.ReadStreamEntries(*tx, stream.stream_id, 0, std::nullopt, std::nullopt).size() == 2);
+    assert(ThrowsInvalidArgument([&] {
+      (void)repo.CommitConsumerOffset(*tx, StreamConsumerOffsetRecord{.stream_id = stream.stream_id, .consumer_group = "g", .offset = huge});
+    }));
+    std::vector<StreamEntryRecord> not_a_uuid{StreamEntryRecord{.payload_uuid = "short"}};
+    assert(ThrowsInvalidArgument([&] { (void)repo.AppendStreamEntries(*tx, stream.stream_id, not_a_uuid); }));
+    StreamRecord unbounded{.stream_namespace = "integration", .name = "agree-huge-" + sid, .retention_max_entries = huge};
+    assert(ThrowsInvalidArgument([&] { (void)repo.CreateStream(*tx, unbounded); }));
+    // Deleting "everything older than the end of time" empties the stream.
+    assert(repo.DeleteStreamEntriesOlderThan(*tx, stream.stream_id, huge));
+    assert(repo.ReadStreamEntries(*tx, stream.stream_id, 0, std::nullopt, std::nullopt).empty());
+    tx->Rollback();
+  }
+  {
+    auto tx = repo.Begin();
+    assert(repo.DeleteStreamById(*tx, stream.stream_id));
+    assert(repo.DeletePayload(*tx, id));
+    tx->Commit();
+  }
+}
+
 void RunBackendSuite(BackendFactory& backend) {
   std::cout << "running backend suite: " << backend.name << "\n";
   auto repo = backend.make_repository();
@@ -885,6 +1010,7 @@ void RunBackendSuite(BackendFactory& backend) {
   VerifyReferentialIntegrity(*repo);
   VerifyPayloadLock(*repo);
   VerifyLabels(*repo);
+  VerifyInputTheBackendsMustAgreeOn(*repo);
   VerifyConcurrentUpdates(*repo, payload::util::GenerateUUID(), backend.supports_parallel_transactions);
   // Unique per run: (namespace, name) is UNIQUE, and a Postgres database
   // outlives the process, so a fixed name makes the second run of the suite

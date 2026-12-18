@@ -4,11 +4,11 @@
 #include <spdlog/spdlog.h>
 
 #include <cstdlib>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 
 #include "config/config.pb.h"
+#include "internal/util/utf8.hpp"
 
 #ifdef ENABLE_OTEL
 #include <opentelemetry/trace/provider.h>
@@ -62,17 +62,92 @@ bool ResolveTraceContextEnabled(const payload::runtime::config::RuntimeConfig& c
 
 bool g_include_trace_context{false};
 
+// The longest prefix of `value` that is at most `max_bytes` and does not end
+// inside a UTF-8 sequence.
+std::string_view Utf8Prefix(std::string_view value, std::size_t max_bytes) {
+  if (value.size() <= max_bytes) return value;
+  std::size_t cut = max_bytes;
+  // Step back over continuation bytes (at most three in valid UTF-8).
+  for (int i = 0; i < 3 && cut > 0 && (static_cast<unsigned char>(value[cut]) & 0xC0) == 0x80; ++i) --cut;
+  return value.substr(0, cut);
+}
+
+// Whether `value` can be written bare after "key=" and still be read back as
+// one token: no space, no quote, no '=', no backslash, nothing a terminal or a
+// line-based log shipper would act on.
+bool IsBareValue(std::string_view value) {
+  for (const unsigned char c : value) {
+    if (c <= 0x20 || c == 0x7f || c == '"' || c == '\\' || c == '=') return false;
+  }
+  return true;
+}
+
+void AppendEscaped(std::string& out, std::string_view value, bool escape_high_bytes) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  for (const unsigned char c : value) {
+    switch (c) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default:
+        if (c < 0x20 || c == 0x7f || (escape_high_bytes && c >= 0x80)) {
+          out += "\\x";
+          out.push_back(kHex[c >> 4]);
+          out.push_back(kHex[c & 0x0f]);
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+    }
+  }
+}
+
+// key=value, logfmt style. A value is written bare when that is unambiguous
+// and quoted with escapes otherwise.
+//
+// Values are not all ours: an error text can quote a client's stream name, a
+// path, a database message. Written verbatim, a newline in one started a new
+// line that read as a log record of its own, and a multi-megabyte one was
+// logged whole. So control characters are escaped (a field never spans
+// lines), bytes that are not UTF-8 are written as \xHH, and a value longer
+// than kMaxLogFieldBytes is cut there with a note of its real size.
 std::string SerializeFields(std::span<const LogField> fields) {
-  std::ostringstream out;
-  bool               first = true;
+  std::string out;
+  bool        first = true;
   for (const auto& field : fields) {
     if (!first) {
-      out << ' ';
+      out.push_back(' ');
     }
     first = false;
-    out << field.key << '=' << field.value;
+    out += field.key;
+    out.push_back('=');
+
+    const std::string_view shown     = Utf8Prefix(field.value, kMaxLogFieldBytes);
+    const bool             truncated = shown.size() < field.value.size();
+    const bool             utf8      = payload::util::IsValidUtf8(shown);
+    if (!truncated && utf8 && IsBareValue(shown)) {
+      out += shown;
+      continue;
+    }
+    out.push_back('"');
+    AppendEscaped(out, shown, /*escape_high_bytes=*/!utf8);
+    if (truncated) {
+      out += "...[truncated, " + std::to_string(field.value.size()) + " bytes]";
+    }
+    out.push_back('"');
   }
-  return out.str();
+  return out;
 }
 
 #ifdef ENABLE_OTEL
@@ -120,6 +195,12 @@ std::string TraceContextFields() {
 #endif
 
 } // namespace
+
+std::string TruncateForTelemetry(std::string_view value, std::size_t max_bytes) {
+  const auto shown = Utf8Prefix(value, max_bytes);
+  if (shown.size() == value.size()) return std::string(value);
+  return std::string(shown) + "...[truncated, " + std::to_string(value.size()) + " bytes]";
+}
 
 LogField StringField(std::string_view key, std::string_view value) {
   return {std::string(key), std::string(value)};
