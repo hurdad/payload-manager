@@ -216,11 +216,12 @@ jobs:
           # calls, impossible conditions. Generated stubs are excluded.
           go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 . ./middleware/...
           # Short fuzz runs on what the gateway parses from requests: the UUID
-          # path rewrite, the download filename, uint64 fields of the lease
-          # response, -cors-origins. The seeds already ran in go test above;
+          # path rewrite, the download filename and id, uint64 fields of the
+          # lease response, -cors-origins. The seeds already ran in go test above;
           # these look for new inputs. go test -fuzz takes one target at a time.
           for spec in middleware:FuzzUUIDPathRewrite middleware:FuzzParseOrigins \
-                      .:FuzzSafePayloadIDForFilename .:FuzzDecodeJSONUint64; do
+                      .:FuzzSafePayloadIDForFilename .:FuzzDecodeJSONUint64 \
+                      .:FuzzNormalizePayloadID; do
             go test "./${spec%%:*}" -run='^$' -fuzz="^${spec#*:}\$" -fuzztime=20s
           done
           # Known-vulnerability check on what the gateway actually calls. The
@@ -1102,6 +1103,17 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
 
+      # The runtime stages run `apt-get upgrade`, but a cached layer never runs
+      # again: the scan below failed on a shadow-utils CVE whose fix had been
+      # published after that layer was cached. APT_REFRESH is an ARG of the
+      # runtime stage only, so a new date re-runs the upgrade and nothing
+      # before it. Computed once and passed to every build of this job: a step
+      # that left it out, or took its own date across midnight, would build a
+      # different image from the one pushed.
+      - name: Date for the apt upgrade layer
+        id: apt
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
       # On a pull request nothing is pushed, so there is no digest to join and
       # the build is validation only.
       - name: Build (pull request)
@@ -1112,7 +1124,9 @@ jobs:
           file: ${{ matrix.file }}
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: GIT_SHA=${{ github.sha }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            APT_REFRESH=${{ steps.apt.outputs.date }}
           outputs: type=cacheonly
           cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ matrix.arch }}
@@ -1126,7 +1140,9 @@ jobs:
           file: ${{ matrix.file }}
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: GIT_SHA=${{ github.sha }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            APT_REFRESH=${{ steps.apt.outputs.date }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ matrix.arch }}
@@ -1150,6 +1166,16 @@ jobs:
           platforms: ${{ matrix.platform }}
           load: true
           tags: scan/${{ matrix.name }}:ci
+          # The same labels and build-args as the build above, or this is
+          # another build: GIT_SHA is an ARG of the compile stage, so without
+          # it that layer and every one after it missed the cache, the server
+          # and cuda images were compiled and their ctest run a second time,
+          # and the scan and the SBOM described that rebuild and not the
+          # image that was pushed. APT_REFRESH likewise, for the runtime stage.
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            APT_REFRESH=${{ steps.apt.outputs.date }}
           cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
 
       - name: Scan for vulnerabilities (Trivy)
