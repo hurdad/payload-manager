@@ -57,7 +57,7 @@ void SpillWorker::Run() {
       // the log line. It used to be guessed from substrings of the message.
       const auto reason = payload::util::Classify(e).reason;
       PAYLOAD_LOG_ERROR("spill failed",
-                        {payload::observability::StringField("payload_id", payload::util::PayloadIdToHex(task->id)),
+                        {payload::observability::StringField("payload_id", payload::util::PayloadIdForLog(task->id)),
                          payload::observability::StringField("reason", reason), payload::observability::StringField("error", e.what())});
       payload::observability::Metrics::Instance().RecordSpillFailure("background", reason);
       // Keep the tiering loop off this payload for a while. It re-chooses its
@@ -69,7 +69,7 @@ void SpillWorker::Run() {
       }
     } catch (...) {
       // Anything else would end the worker thread, and with it the process.
-      PAYLOAD_LOG_ERROR("spill failed", {payload::observability::StringField("payload_id", payload::util::PayloadIdToHex(task->id)),
+      PAYLOAD_LOG_ERROR("spill failed", {payload::observability::StringField("payload_id", payload::util::PayloadIdForLog(task->id)),
                                          payload::observability::StringField("error", "unknown exception")});
       payload::observability::Metrics::Instance().RecordSpillFailure("background", "internal");
       manager_->RecordEvictionFailure(task->id);

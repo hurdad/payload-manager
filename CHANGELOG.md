@@ -12,14 +12,103 @@
 - **Clients no longer create a disk payload's file.** One that is missing is an
   error from `AllocateWritableBuffer`. Upgrade the service before the clients:
   with an older service, new clients fail on the disk tier.
+- **The server's memory limit must cover the RAM tier and the rings.** RAM
+  payload segments and ring slots reserve their memory when they are made, not
+  when a client first writes them, so it counts as the server's. A container
+  limit below `storage.ram.capacity_bytes` plus the rings gets the server
+  killed when the tier fills.
+- **Payload ids must be 16 bytes everywhere.** The metadata and lineage calls
+  took the 36-character text form by accident; they now answer
+  `INVALID_ARGUMENT`. `GetLineage` returns its edges' parents as 16 bytes too.
+- **Payload metadata must be a JSON document or empty**, on both catalog
+  backends; anything else is `INVALID_ARGUMENT`.
+- **`AllocatePayload` rejects an `eviction_policy.spill_target` that is not
+  below `preferred_tier`.**
+- **Stricter auth settings.** `clock_skew_seconds` above 300 and RSA keys under
+  2048 bits stop the server at start-up. A bare `tls:` or `auth:` block is a
+  present, empty block, not an absent one.
+- **Log lines quote values** that hold a space, a quote, `=`, a backslash or a
+  control character (`error="payload not found"`), and cap a value at 1024
+  bytes.
+- **Python ring client:** `RingProducer.acquire()` returns `None` only for a
+  full ring and `RingConsumer.lease()` only for a stale generation. Every
+  other failed call raises its `grpc.RpcError`, `ensure_mapped()` included.
+- **Spill with no `target_tier`** moves a disk payload to the next tier down,
+  or reports an error if there is none; it used to report ok and move nothing.
 
 ### Added
 
 - A Helm chart, `charts/payload-manager`, published to
   `oci://ghcr.io/hurdad/charts/payload-manager` for tags `chart-v<version>`.
-  It has its own version, apart from the server's.
+  It has its own version, apart from the server's. It has `containerPort`
+  for a server on another port, and `gateway.extraVolumeMounts` and
+  `gateway.scheme` for a gateway with TLS.
+- `docker/Dockerfile.jp6.l4t-cuda`, an image on JetPack 6 for a Jetson.
+- `-DPAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA=ON` registers ring slots for the
+  GPU with the CUDA toolkit alone, without Arrow CUDA: the flag for a Jetson.
+  `PAYLOAD_MANAGER_CLIENT_ENABLE_CUDA` implies it.
+- `ReadablePayload.lease_expires_at` in the C++ and Python clients.
+- `payloadctl stats` shows the cold disk tier and bytes per tier.
+- The gateway serves the ring routes (`/v1/rings/...`, `/v1/ring-leases/...`),
+  which were in its OpenAPI document and answered 404.
+- Lifecycle event `lost`, and eviction skip reasons `backoff` and `policy`.
 
 ### Fixed
+
+Server:
+
+- A metadata or lineage request with a payload id that was not 16 bytes could
+  later end the tiering thread and with it the server. Such ids are refused,
+  and a step of the tiering loop that fails is logged and the loop goes on.
+- After a restart with a PostgreSQL catalog, RAM and GPU payloads whose bytes
+  did not survive stayed `ACTIVE`: they counted against capacity, were handed
+  to readers, and blocked eviction for good. They are removed from the catalog
+  at start-up (event `lost`). A spill that fails after marking a payload
+  `SPILLING` no longer leaves it so, and start-up removes the copy a crash
+  left behind in the middle of a move between local tiers.
+- The tiering loop waited for a payload that was being copied, so a slow
+  upload stopped all eviction, expiry and lease sweeps. It is skipped as
+  `busy`. A payload whose eviction keeps failing is retried after 1 s,
+  doubling to 60 s (`backoff`), and no longer holds up the others.
+- `eviction_high_water_pct: 100` never evicted; a tier at its cap now does.
+- Eviction order was commit order. It is least recently used: a read lease, a
+  promotion and a prefetch count as a use.
+- Payload and lease ids came from a generator seeded with 32 bits, so two
+  threads could mint the same ids, and a duplicate truncated and then removed
+  a live RAM payload. Ids come from the operating system's random source, and
+  a new segment never opens an existing one.
+- A full `/dev/shm` killed the server with SIGBUS on the first write to a RAM
+  payload or ring slot. The memory is reserved at creation: a full tmpfs is
+  `RESOURCE_EXHAUSTED`, or a start-up error for a ring.
+- The start-up sweep of `/dev/shm` removed every name beginning with the
+  prefix, another instance's segments and ring slots among them. It removes
+  only `<prefix>-<uuid>`.
+- PostgreSQL: metadata event data with a backslash or a NUL was refused or
+  altered; it is stored byte for byte. Malformed ids and out-of-range offsets
+  answered `INTERNAL`. A second instance started against a live database
+  stalled the live one behind its schema check before it was refused; the
+  refusal now comes first, the check takes no table locks on a current schema
+  and gives up after 5 s. A database that still had the `persist` column
+  could not be upgraded.
+- The in-memory catalog kept metadata, events and lineage of a payload
+  deleted while they were being written.
+- A force delete or an expiry that failed left the payload's read leases
+  invalid although it survived.
+- `AllocatePayload` leaked the tier's allocation when its location could not
+  be described. A ring with `n_slots` left out was not counted in the
+  `/dev/shm` budget.
+- Client bytes went into logs and spans as they came, of any length: a huge id
+  filled the log and a newline in a stream name forged lines. Values are
+  escaped and capped.
+- `INTERNAL` and `UNAVAILABLE` carried the exception's text to the caller
+  (database host and user, SQL, paths). They carry a fixed sentence; the
+  detail is in the server's log.
+- An invalid token wrote a flushed warning per call; it is one line per ten
+  seconds. A non-numeric `nbf` claim was ignored. Timestamps before 1970 or
+  after 2262 overflowed; they are `INVALID_ARGUMENT`.
+- The disk tier's sidecar file was not checked or synced when written.
+
+Clients:
 
 - Disk payloads written by a client could be lost, and spilled ones could not
   be read. The client resolved `<uuid>.bin` against its own working directory:
@@ -29,8 +118,43 @@
   because the client deleted the object it had uploaded. `CommitPayload` (C++
   and Python) now asks the service, succeeds if the import happened, and
   deletes the object only when it certainly did not.
-- C++ client: `AcquireReadableBuffer` releases its lease when the bytes cannot
-  be opened, as the Python client does.
+- `AllocateWritableBuffer` (C++ and Python) left the payload behind, with no id
+  returned, when its buffer could not be opened: a producer that retried
+  filled the tier. It deletes the payload again.
+- `AcquireReadableBuffer` (C++ and Python) releases its lease when the bytes
+  cannot be opened or the descriptor has no location.
+- Python: object-tier reads ignored the `object_fs` given to the client, so
+  with an S3-compatible store a commit succeeded and the read failed. Ring
+  `close()` raised `BufferError` while a view of a slot was held, and leaked
+  the rest. `Delete` kept the staged upload of an uncommitted object payload.
+- C++: `Subscribe` took the unary `rpc_timeout` as the stream's deadline. A
+  zero-length or failed mapping leaked a file descriptor. A ring slot stayed
+  registered with CUDA when its device pointer could not be had.
+- `payloadctl list` showed the first 50 payloads as if they were all; `pin`
+  took `-1` and `5s` as durations.
+
+Gateway and UI:
+
+- The UI's download sent no token, so with auth on it answered 401.
+- CORS preflights did not allow `Authorization`, `traceparent` or
+  `tracestate`, so an allowed origin could not authenticate.
+- `GET /v1/payloads/{id}/download` crashed the handler for an id with an
+  encoded space, before authentication, and reached another route for
+  `spill%3F`. An id that is not a payload id is 400.
+- A download held one 30 s lease however long it ran; it holds a lease until
+  it ends. A lease id containing `/` was never released.
+- A stream or ring named like a UUID could not be read or deleted.
+- `/assets` listed the embedded UI's files.
+
+### Build, CI and supply chain
+
+- Go 1.27.5 and `golang.org/x/net` 0.64.0 in the gateway, for six
+  vulnerabilities reported by govulncheck.
+- The images' `apt-get upgrade` came from the build cache and missed fixes
+  published since; `APT_REFRESH`, which CI sets to the date, re-runs it. The
+  image that is scanned is the one that was pushed.
+- Removed `gateway/api_config.yaml`, which nothing read: the routes come from
+  the protos.
 
 ## 0.3.0
 

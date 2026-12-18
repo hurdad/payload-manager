@@ -85,7 +85,7 @@ auto ObserveRpc(std::string_view route, const payload::manager::v1::PayloadID* p
       route,
       [&](payload::observability::SpanScope& span, std::vector<payload::observability::LogField>& fields) {
         if (payload_id) {
-          const auto hex = payload::util::PayloadIdToHex(*payload_id);
+          const auto hex = payload::util::PayloadIdForLog(*payload_id);
           span.SetAttribute("payload.id", hex);
           fields.push_back(payload::observability::StringField("payload_id", hex));
         }
@@ -104,7 +104,7 @@ auto ObserveRpc(std::string_view route, const payload::manager::v1::StreamID* st
           fields.push_back(payload::observability::StringField("stream", stream_id->namespace_() + "/" + stream_id->name()));
         }
         if (payload_id) {
-          const auto hex = payload::util::PayloadIdToHex(*payload_id);
+          const auto hex = payload::util::PayloadIdForLog(*payload_id);
           span.SetAttribute("payload.id", hex);
           fields.push_back(payload::observability::StringField("payload_id", hex));
         }

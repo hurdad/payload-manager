@@ -87,7 +87,7 @@ server:
     # jwt_public_key_file: ...   # instead, for tokens from an external issuer
     issuer: ""                   # empty means the claim is not checked
     audience: ""
-    clock_skew_seconds: 60       # 0 selects 60
+    clock_skew_seconds: 60       # 0 selects 60; above 300 the server does not start
     scope_claim: ""              # empty selects "scope"; "scp" for issuers that use that
     require_scopes: true         # tokens without payload:read/write/admin get nothing
 ```

@@ -89,7 +89,7 @@ Tier labels use the short names `ram`, `gpu`, `disk_hot`, `disk_cold`, `object`,
 - Only spills and promotes that moved data are counted. A spill to `void` discards the payload instead, and is counted as a `voided` lifecycle event.
 - Spill failure `reason` is the class of the error, from the same table that picks the gRPC status: `not_found`, `invalid_state`, `lease_conflict`, `resource_exhausted` (the target tier is full), `unavailable` (the database), `invalid_argument` or `internal`. The full message is in the `spill failed` log line.
 - Promote `trigger` is `rpc` (`Promote`), `lease` (a read lease with a `min_tier`, which includes gateway downloads of cold payloads) or `prefetch`.
-- `payload.eviction.skipped` counts each least-recently-used candidate the tiering loop passed over because it could not move now. `reason` is `exempt` (no-evict), `gone`, `busy` (not committed, or being moved), `pinned`, `leased`, `policy` (its eviction policy keeps it on this tier), `target_unavailable` or `target_full`. A tier that stays over its threshold while this climbs is one eviction cannot relieve, and the reason says why.
+- `payload.eviction.skipped` counts each least-recently-used candidate the tiering loop passed over because it could not move now. `reason` is `exempt` (no-evict), `gone`, `busy` (not committed, or being moved or read under lock right now), `backoff` (its last spill failed; it is retried after 1 s, doubling to 60 s), `policy` (its stored spill target is not below its tier), `pinned`, `leased`, `policy` (its eviction policy keeps it on this tier), `target_unavailable` or `target_full`. A tier that stays over its threshold while this climbs is one eviction cannot relieve, and the reason says why.
 
 ### Payload lifecycle
 
@@ -99,7 +99,7 @@ Tier labels use the short names `ram`, `gpu`, `disk_hot`, `disk_cold`, `object`,
 | `payload.allocation.failures` | Counter | `{allocation}` | `payload_allocation_failures_total` | `tier` | `request_metrics_enabled` |
 | `payload.storage.orphaned` | Counter | `{payload}` | `payload_storage_orphaned_total` | `tier` | none |
 
-- `event` is `allocated`, `committed`, `imported`, `deleted`, `expired` (removed by its TTL) or `voided` (spilled to `void`). `allocated - committed - imported` over a window is payloads that were allocated and never finished.
+- `event` is `allocated`, `committed`, `imported`, `deleted`, `expired` (removed by its TTL), `voided` (spilled to `void`) or `lost` (a RAM or GPU payload whose bytes did not survive a restart, removed from the catalog at start-up). `allocated - committed - imported` over a window is payloads that were allocated and never finished.
 - `payload.allocation.failures` counts allocations refused because the tier was full.
 - `payload.storage.orphaned` counts payloads whose bytes could not be removed from a tier after the catalog had moved on: after a delete, a promote or spill, or a failed spill's target copy. The bytes stay on the medium until removed by hand. Any increase is worth a look.
 

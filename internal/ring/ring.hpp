@@ -44,6 +44,9 @@
 
 namespace payload::ring {
 
+// The slots of a ring whose config leaves n_slots out.
+inline constexpr uint32_t kDefaultRingSlots = 4;
+
 enum class SlotStatus : uint8_t {
   kAvailable = 0, // Never written, or its prior generation was released by all consumers.
   kWriting   = 1, // Producer holds it; no consumer can lease this generation yet.

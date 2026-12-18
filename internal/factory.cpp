@@ -22,6 +22,7 @@
 #include "internal/metadata/metadata_cache.hpp"
 #include "internal/observability/logging.hpp"
 #include "internal/observability/spans.hpp"
+#include "internal/ring/ring.hpp"
 #include "internal/ring/ring_metrics_publisher.hpp"
 #include "internal/service/admin_service.hpp"
 #include "internal/service/catalog_service.hpp"
@@ -97,16 +98,18 @@ std::shared_ptr<db::Repository> BuildRepository(const payload::runtime::config::
   const auto& database = config.database();
   if (database.has_postgres()) {
 #if PAYLOAD_DB_POSTGRES
-    ConnectWithBackoff([&] { payload::db::postgres::BootstrapSchema(database.postgres().connection_uri()); });
-
     // Single-instance guard: acquire a PostgreSQL session-level advisory lock.
     // pg_try_advisory_lock returns true only if this session obtained the lock.
     // The lock is held until the connection is closed (process exit), so a
     // second instance connecting to the same database will fail here rather
     // than silently diverging the snapshot cache.
+    //
+    // Before the schema bootstrap, not after: a second instance used to run
+    // its DDL first, and that queued behind the live server's transactions
+    // and stalled its queries, only for the newcomer to be refused here.
     static constexpr int64_t                 kSingleInstanceLockId = 0x5041594C4F414400LL; // "PAYLOAD\0"
     static std::unique_ptr<pqxx::connection> s_pg_guard;                                   // held for process lifetime
-    s_pg_guard  = std::make_unique<pqxx::connection>(database.postgres().connection_uri());
+    ConnectWithBackoff([&] { s_pg_guard = std::make_unique<pqxx::connection>(database.postgres().connection_uri()); });
     bool locked = false;
     {
       pqxx::nontransaction ntx(*s_pg_guard);
@@ -122,6 +125,8 @@ std::shared_ptr<db::Repository> BuildRepository(const payload::runtime::config::
           "payload-manager: another instance is already connected to this PostgreSQL database. "
           "Only one payload-manager instance may run per database.");
     }
+
+    ConnectWithBackoff([&] { payload::db::postgres::BootstrapSchema(database.postgres().connection_uri()); });
 
     auto pool = std::make_shared<db::postgres::PgPool>(database.postgres().connection_uri(), database.postgres().max_connections(),
                                                        std::chrono::milliseconds(database.postgres().acquire_timeout_ms()));
@@ -307,8 +312,8 @@ Application Build(const payload::runtime::config::RuntimeConfig& config) {
   // it. Multiplying the raw 0 budgeted such a ring at nothing, so its slots
   // were neither checked against the tmpfs nor taken out of the RAM tier's
   // share of it.
-  constexpr uint32_t kDefaultRingSlots = 4; // keep in step with RingTierManager::Build
-  uint64_t           ring_total_bytes  = 0;
+  using payload::ring::kDefaultRingSlots;
+  uint64_t ring_total_bytes = 0;
   for (const auto& ring : config.storage().ring().rings()) {
     const uint32_t n_slots = ring.n_slots() > 0 ? ring.n_slots() : kDefaultRingSlots;
     ring_total_bytes += static_cast<uint64_t>(n_slots) * ring.slot_size_bytes();

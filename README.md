@@ -355,7 +355,7 @@ auto lease = consumer.LeaseAndOpen(ref.ring_id(), ref.slot_idx(),
 LaunchKernel(lease->dev_va, lease->size_bytes);   // same pages as lease->host_va
 ```
 
-Requires `-DPAYLOAD_MANAGER_CLIENT_ENABLE_CUDA=ON`; without it the flag is ignored and `dev_va`
+Requires `-DPAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA=ON`, which needs only the CUDA toolkit and is the flag for a Jetson (`-DPAYLOAD_MANAGER_CLIENT_ENABLE_CUDA=ON`, which also needs Arrow CUDA, implies it); without it the flag is ignored and `dev_va`
 stays null. Full details, including the L4T `cudaHostRegister` mapping-permission quirk, are in
 [GPU access on integrated-GPU hardware](docs/ARCHITECTURE.md#gpu-access-on-integrated-gpu-hardware-jetson).
 

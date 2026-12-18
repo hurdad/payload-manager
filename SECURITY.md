@@ -46,7 +46,10 @@ server:
 Both blocks take an explicit `enabled` for templated configuration: an absent
 block is off, a present block without `enabled` is on, and an explicit value
 wins. A present-but-disabled block warns at startup, because that is the state
-you reach by switching it off to debug something and forgetting.
+you reach by switching it off to debug something and forgetting. A bare `tls:`
+or `auth:` with nothing under it (keys commented out, or a template that
+rendered none) is a present, empty block: the server refuses to start for the
+missing paths instead of starting without TLS or auth.
 
 `scripts/gen-dev-certs.sh` generates a CA, a server certificate, a signing key
 and a token for trying this locally. They are development credentials — the CA
@@ -94,7 +97,8 @@ payload has no other way to reach its bytes. If that capacity must be
 reserved for writers, give readers tokens for a gateway that is not exposed,
 or keep cold payloads out of their reach with labels and a filtering proxy.
 
-The HS256 key must be at least 32 bytes (RFC 7518 §3.2); a shorter one stops
+An RSA public key must be at least 2048 bits, and `clock_skew_seconds` at most
+300; either stops the server at startup otherwise. The HS256 key must be at least 32 bytes (RFC 7518 §3.2); a shorter one stops
 the service at startup. `scripts/gen-dev-certs.sh` writes a 64-character one.
 
 `server.auth.require_scopes` decides what a token carrying none of the three

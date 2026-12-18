@@ -62,7 +62,13 @@ void ThrowIfDbError(const payload::db::Result& result, const std::string& contex
 
 LineageEdge ToLineageEdge(const payload::db::model::LineageRecord& record) {
   LineageEdge edge;
-  edge.mutable_parent()->set_value(record.parent_id);
+  // The record keeps ids as text; the API's ids are 16 bytes. Sending the
+  // text back made the id useless as an argument to any other call.
+  try {
+    *edge.mutable_parent() = payload::util::ToProto(payload::util::FromString(record.parent_id));
+  } catch (const std::exception&) {
+    edge.mutable_parent()->set_value(record.parent_id); // a row from before ids were checked
+  }
   edge.set_operation(record.operation);
   edge.set_role(record.role);
   edge.set_parameters(record.parameters);
@@ -181,7 +187,7 @@ SpillResponse CatalogService::Spill(const SpillRequest& req) {
         } else {
           // Blocking: execute synchronously and return the final descriptor.
           payload::observability::SpanScope spill_span("CatalogService.SpillItem");
-          spill_span.SetAttribute("payload.id", payload::util::PayloadIdToHex(id));
+          spill_span.SetAttribute("payload.id", payload::util::PayloadIdForLog(id));
           ctx_.manager->ExecuteSpill(id, effective_target, req.fsync(), "rpc");
           result->set_ok(true);
           *result->mutable_payload_descriptor() = ctx_.manager->ResolveSnapshot(id);
@@ -192,7 +198,7 @@ SpillResponse CatalogService::Spill(const SpillRequest& req) {
         // seeing payloads stuck in their source tier has nowhere to look.
         const auto reason = payload::util::Classify(e).reason;
         PAYLOAD_LOG_ERROR("spill failed",
-                          {payload::observability::StringField("payload_id", payload::util::PayloadIdToHex(id)),
+                          {payload::observability::StringField("payload_id", payload::util::PayloadIdForLog(id)),
                            payload::observability::StringField("reason", reason), payload::observability::StringField("error", e.what())});
         payload::observability::Metrics::Instance().RecordSpillFailure("rpc", reason);
         result->set_ok(false);

@@ -251,7 +251,7 @@ LaunchKernel(lease->dev_va, lease->size_bytes);   // device pointer, zero copy
 
 Details that matter:
 
-- `register_for_gpu` requires the client to be built with `-DPAYLOAD_MANAGER_CLIENT_ENABLE_CUDA=ON`.
+- `register_for_gpu` requires the client to be built with `-DPAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA=ON` (the CUDA toolkit alone; `-DPAYLOAD_MANAGER_CLIENT_ENABLE_CUDA=ON` implies it and also needs Arrow CUDA).
   Without it the flag is ignored entirely, no CUDA symbol is referenced, and `dev_va` stays null.
 - Registration happens **once per slot**, when the ring is first mapped — not per lease. The
   per-capture cost is the lease RPC, not a CUDA call.

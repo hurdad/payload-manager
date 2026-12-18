@@ -35,6 +35,8 @@ persistence: {enabled: true, size: 60Gi}
 
 **The volume.** `persistence.enabled` puts the disk tier on a PersistentVolumeClaim. Keep `storage.disk_hot.capacity_bytes` under its size, and `storage.ram.capacity_bytes` under `shm.sizeLimit`.
 
+**The memory limit.** From server 0.4.0, RAM payloads and ring slots take their memory when they are made, and it counts as the server's. `resources.limits.memory` must cover `storage.ram.capacity_bytes`, the rings, and what the server needs itself, or the pod is killed when the tier fills.
+
 ## One server
 
 There is no replica count. The server owns its RAM and disk tiers, so the Deployment has one pod and replaces it by stopping the old one first. The server makes and updates the catalog's tables itself when it starts.

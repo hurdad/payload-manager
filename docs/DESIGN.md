@@ -64,7 +64,7 @@ When pressure rises:
 - Spill scheduler and workers coordinate movement to lower-cost tiers.
 - Metadata must remain authoritative during and after relocation.
 
-Pressure is monitored independently for GPU, RAM, hot disk and cold disk. Each tier has a configurable capacity limit; when occupancy exceeds the limit, the tiering manager picks the least-recently-used evictable payload from that tier and enqueues a spill task. It moves at most one victim per tier per tick (100 ms), and skips candidates that are pinned, leased, not yet committed, or whose target tier is full; `payload.eviction.skipped` counts each skip by reason. When a tier stays full, allocations on it fail with `RESOURCE_EXHAUSTED` rather than overcommitting.
+Pressure is monitored independently for GPU, RAM, hot disk and cold disk. Each tier has a configurable capacity limit; when occupancy reaches its eviction threshold, the tiering manager picks the least-recently-used evictable payload (a commit, a read lease, a promotion and a prefetch each count as a use) from that tier and enqueues a spill task. A payload whose spill fails is passed over for a while (1 s, doubling to 60 s), so one that cannot move does not hold up the rest. It moves at most one victim per tier per tick (100 ms), and skips candidates that are pinned, leased, not yet committed, or whose target tier is full; `payload.eviction.skipped` counts each skip by reason. When a tier stays full, allocations on it fail with `RESOURCE_EXHAUSTED` rather than overcommitting.
 
 `TIER_RAM_RING` is absent from that chain on purpose. Ring slots are pre-allocated
 at startup and recycled in place, so there is nothing to spill and nothing to evict:
@@ -123,7 +123,7 @@ It never holds payload bytes; consumers resolve each entry's `payload_id`.
 - **Offsets** are assigned by the server, start at 0, are contiguous per stream
   and are never reused, including after retention has removed every entry.
   Postgres keeps the next offset on the stream row (`streams.next_offset`), and
-  the `UPDATE` that reserves it also serializes appends across server instances.
+  the `UPDATE` that reserves it also serializes appends across connections. (One server instance runs per database: a second one is refused at start-up.)
 - **Retention** (`retention_max_entries`, `retention_max_age_sec`) is applied
   inside each Append. A stream that receives no appends keeps its entries.
 - **Read / GetRange** return at most 10,000 entries per call. Replays should be

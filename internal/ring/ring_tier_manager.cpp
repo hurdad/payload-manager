@@ -20,7 +20,7 @@ std::unique_ptr<RingTierManager> RingTierManager::Build(const payload::runtime::
     }
     Ring::Config rc{
         .ring_id         = def.ring_id(),
-        .n_slots         = def.n_slots() > 0 ? def.n_slots() : 4,
+        .n_slots         = def.n_slots() > 0 ? def.n_slots() : kDefaultRingSlots,
         .slot_size_bytes = def.slot_size_bytes(),
         .shm_prefix      = !def.shm_prefix().empty() ? def.shm_prefix() : default_shm_prefix,
     };

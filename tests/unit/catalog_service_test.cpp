@@ -166,6 +166,10 @@ TEST(CatalogService, GetLineageTraversesRepositoryGraph) {
   upstream_all.set_upstream(true);
   upstream_all.set_max_depth(0);
   const auto all_edges = service.GetLineage(upstream_all);
+  // Ids come back as the 16 bytes every other call takes, not as text.
+  for (const auto& edge : all_edges.edges()) {
+    EXPECT_EQ(edge.parent().value().size(), 16u);
+  }
   EXPECT_EQ(all_edges.edges_size(), 3);
 
   GetLineageRequest upstream_depth_1;
