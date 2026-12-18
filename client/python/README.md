@@ -72,6 +72,21 @@ Examples are in `examples/python/`:
 The ring helpers follow a server restart the same way the C++ ones do: the next
 acquire or lease notices the old segment was unlinked and maps the ring again.
 
+`RingProducer.acquire()` returns `None` when the ring is full
+(`RESOURCE_EXHAUSTED`) and `RingConsumer.lease()` returns `None` for a stale
+generation (`FAILED_PRECONDITION`): both are expected at capture rate. Every
+other failed call raises its `grpc.RpcError` (an unreachable service, a refused
+credential, a ring that is not configured), so a broken channel does not look
+like a full ring.
+
+### Object-tier payloads
+
+Pass `object_fs` (a `pyarrow.fs.FileSystem`) to `PayloadClient` for an
+S3-compatible store behind its own endpoint (MinIO, SeaweedFS) or for
+credentials outside the default chain. Uploads, reads and cleanup all go
+through it. Without one, the filesystem is resolved from each object's URI
+with pyarrow's defaults.
+
 ## Connecting to a TLS or authenticated deployment
 
 `make_channel()` reads the same environment variables as the C++ client, so a

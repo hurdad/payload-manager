@@ -18,8 +18,10 @@
 #include <grpcpp/server_builder.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 
 #include "client/cpp/client.h"
 #include "internal/core/payload_manager.hpp"
@@ -330,6 +332,46 @@ TEST_F(ClientRpcTest, SubscribeReturnsAUsableHandle) {
   handle.context->TryCancel();
   const auto status = handle.reader->Finish();
   EXPECT_FALSE(status.ok());
+}
+
+// rpc_timeout bounds a unary call. On a subscription it used to be the
+// stream's deadline, so a client built with a short one lost every stream
+// with DEADLINE_EXCEEDED that long after subscribing.
+TEST_F(ClientRpcTest, ASubscriptionOutlivesTheUnaryTimeout) {
+  const auto    timeout = std::chrono::milliseconds(150);
+  PayloadClient client(server_->InProcessChannel(::grpc::ChannelArguments()), timeout);
+
+  v1::StreamID stream;
+  stream.set_namespace_("unit");
+  stream.set_name("client-rpc-subscribe-no-deadline");
+  v1::CreateStreamRequest create;
+  *create.mutable_stream() = stream;
+  ASSERT_TRUE(client.CreateStream(create).ok());
+
+  v1::SubscribeRequest sub;
+  *sub.mutable_stream() = stream;
+  auto handle           = client.Subscribe(sub);
+  ASSERT_NE(handle.context, nullptr);
+  EXPECT_EQ(handle.context->deadline(), std::chrono::system_clock::time_point::max()) << "the stream was given a deadline";
+
+  // Nothing is appended, so the read blocks until the stream ends: by this
+  // cancel, well past the unary timeout, and not by a deadline before it.
+  const auto            started = std::chrono::steady_clock::now();
+  std::thread           canceller([&] {
+    std::this_thread::sleep_for(timeout * 5);
+    handle.context->TryCancel();
+  });
+  v1::SubscribeResponse event;
+  EXPECT_FALSE(handle.reader->Read(&event));
+  const auto status = handle.reader->Finish();
+  canceller.join();
+  EXPECT_EQ(status.error_code(), ::grpc::StatusCode::CANCELLED) << status.error_message();
+  EXPECT_GE(std::chrono::steady_clock::now() - started, timeout * 4);
+
+  // Unary calls on the same client still carry the deadline.
+  v1::DeleteStreamRequest del;
+  *del.mutable_stream() = stream;
+  EXPECT_TRUE(client.DeleteStream(del).ok());
 }
 
 } // namespace payload

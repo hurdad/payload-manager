@@ -45,7 +45,12 @@ int main(int argc, char** argv) {
     OtelShutdown();
     return 1;
   }
-  if (spill_resp->results_size() < 1 || !spill_resp->results(0).ok()) {
+  if (spill_resp->results_size() < 1) {
+    std::cerr << "Spill returned no result for the payload\n";
+    OtelShutdown();
+    return 1;
+  }
+  if (!spill_resp->results(0).ok()) {
     std::cerr << "Spill rejected: " << spill_resp->results(0).error_message() << '\n';
     OtelShutdown();
     return 1;

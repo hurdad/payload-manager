@@ -291,6 +291,51 @@ class TestAllocateWritableBuffer(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.AllocateWritableBuffer(64)
 
+    def test_a_payload_whose_buffer_cannot_be_opened_is_deleted_again(self):
+        # The caller never gets the id, so nobody else could delete it: it
+        # stayed ALLOCATED and a retrying producer filled the tier.
+        client, _ = _make_client()
+        pid = _make_payload_id()
+        desc = _make_ram_descriptor(shm_name="/no_such_segment", payload_id=pid)
+        client._catalog_stub.AllocatePayload.return_value = lifecycle_pb2.AllocatePayloadResponse(payload_descriptor=desc)
+
+        with patch("os.open", side_effect=PermissionError("shm not shared")):
+            with self.assertRaises(PermissionError):
+                client.AllocateWritableBuffer(64)
+
+        client._catalog_stub.Delete.assert_called_once()
+        request = client._catalog_stub.Delete.call_args[0][0]
+        self.assertEqual(request.id.value, pid.value)
+        self.assertTrue(request.force)
+
+    def test_a_payload_with_no_location_is_deleted_again(self):
+        client, _ = _make_client()
+        pid = _make_payload_id()
+        desc = placement_pb2.PayloadDescriptor(tier=types_pb2.TIER_RAM, payload_id=pid)
+        client._catalog_stub.AllocatePayload.return_value = lifecycle_pb2.AllocatePayloadResponse(payload_descriptor=desc)
+
+        with self.assertRaises(ValueError):
+            client.AllocateWritableBuffer(64)
+
+        self.assertEqual(client._catalog_stub.Delete.call_args[0][0].id.value, pid.value)
+
+    def test_a_failed_cleanup_delete_does_not_replace_the_error(self):
+        client, _ = _make_client()
+        desc = _make_ram_descriptor(shm_name="/no_such_segment")
+        client._catalog_stub.AllocatePayload.return_value = lifecycle_pb2.AllocatePayloadResponse(payload_descriptor=desc)
+        client._catalog_stub.Delete.side_effect = _RpcError(grpc.StatusCode.UNAVAILABLE)
+
+        with patch("os.open", side_effect=PermissionError("shm not shared")):
+            with self.assertRaises(PermissionError):
+                client.AllocateWritableBuffer(64)
+
+    def test_a_failed_allocate_rpc_deletes_nothing(self):
+        client, _ = _make_client()
+        client._catalog_stub.AllocatePayload.side_effect = _RpcError(grpc.StatusCode.RESOURCE_EXHAUSTED)
+        with self.assertRaises(grpc.RpcError):
+            client.AllocateWritableBuffer(64)
+        client._catalog_stub.Delete.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # CommitPayload
@@ -337,19 +382,47 @@ class TestAcquireReadableBuffer(unittest.TestCase):
 
         self.assertIsInstance(result, ReadablePayload)
         self.assertEqual(result.lease_id, lease_id_bytes)
+        # The service gave no expiry here, and none is invented.
+        self.assertIsNone(result.lease_expires_at)
+
+    def test_exposes_the_lease_expiry(self):
+        client, _ = _make_client()
+        pid = _make_payload_id()
+        resp = lease_pb2.AcquireReadLeaseResponse(
+            payload_descriptor=_make_ram_descriptor(payload_id=pid),
+            lease_id=id_pb2.LeaseID(value=uuid.uuid4().bytes),
+        )
+        resp.lease_expires_at.FromSeconds(1_800_000_000)
+        client._data_stub.AcquireReadLease.return_value = resp
+
+        with (
+            patch("os.open", return_value=5),
+            patch("os.close"),
+            patch("payload_manager_client.mmap.mmap", return_value=MagicMock()),
+            patch("payload_manager_client.pa.py_buffer", return_value=MagicMock()),
+        ):
+            result = client.AcquireReadableBuffer(pid)
+
+        self.assertEqual(result.lease_expires_at.ToSeconds(), 1_800_000_000)
 
     def test_raises_when_no_location(self):
         client, _ = _make_client()
 
         pid = _make_payload_id()
         desc = placement_pb2.PayloadDescriptor(tier=types_pb2.TIER_RAM)  # no location
+        lease_id_bytes = uuid.uuid4().bytes
         client._data_stub.AcquireReadLease.return_value = lease_pb2.AcquireReadLeaseResponse(
             payload_descriptor=desc,
-            lease_id=id_pb2.LeaseID(value=uuid.uuid4().bytes),
+            lease_id=id_pb2.LeaseID(value=lease_id_bytes),
         )
 
         with self.assertRaises(ValueError):
             client.AcquireReadableBuffer(pid)
+
+        # The lease was granted before the descriptor was looked at, and the
+        # caller never sees its id: it has to be released here.
+        client._data_stub.ReleaseLease.assert_called_once()
+        self.assertEqual(client._data_stub.ReleaseLease.call_args[0][0].lease_id.value, lease_id_bytes)
 
 
 # ---------------------------------------------------------------------------
@@ -504,6 +577,51 @@ class TestObjectBuffer(unittest.TestCase):
         self.assertIsInstance(result, ReadablePayload)
         self.assertIsNone(result.mmap_obj)
         self.assertEqual(result.lease_id, lease_id_bytes)
+
+
+class TestObjectReadUsesTheInjectedFilesystem(unittest.TestCase):
+    """Reads go through object_fs, as uploads and deletes do."""
+
+    def test_a_read_uses_the_injected_filesystem_not_one_built_from_the_uri(self):
+        mock_fs, mock_file = TestObjectBuffer()._make_mock_fs()
+        client = PayloadClient(MagicMock(), object_fs=mock_fs)
+        desc = _make_object_descriptor(path="s3://bucket/payloads/test.bin", length_bytes=64)
+
+        with patch("payload_manager_client._fs_from_uri") as from_uri:
+            mmap_obj, _buf = client._OpenReadableBuffer(desc)
+
+        from_uri.assert_not_called()
+        self.assertIsNone(mmap_obj)
+        # The scheme is dropped and the rest is the path, as for uploads.
+        mock_fs.open_input_file.assert_called_once_with("bucket/payloads/test.bin")
+        mock_file.read_buffer.assert_called_once_with(64)
+
+    def test_a_compressed_read_uses_it_too(self):
+        mock_fs = MagicMock()
+        stream = mock_fs.open_input_stream.return_value.__enter__.return_value
+        stream.read.return_value = b"payload"
+        client = PayloadClient(MagicMock(), object_fs=mock_fs)
+        desc = _make_object_descriptor(path="s3://bucket/payloads/test.bin.zst", length_bytes=7)
+
+        with patch("payload_manager_client._fs_from_uri") as from_uri:
+            _, buf = client._OpenReadableBuffer(desc)
+
+        from_uri.assert_not_called()
+        mock_fs.open_input_stream.assert_called_once_with("bucket/payloads/test.bin.zst", compression="zstd")
+        self.assertEqual(buf.to_pybytes(), b"payload")
+
+    def test_what_was_committed_through_it_reads_back_through_it(self):
+        # A SubTreeFileSystem stands in for an S3-compatible store behind its
+        # own endpoint: the URI alone does not lead to the bytes.
+        import pyarrow.fs as pafs
+
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "bucket"))
+            client = PayloadClient(MagicMock(), object_fs=pafs.SubTreeFileSystem(d, pafs.LocalFileSystem()))
+            client._upload_to_object_path("s3://bucket/p.bin", b"through the injected store")
+            desc = _make_object_descriptor(path="s3://bucket/p.bin", length_bytes=26)
+            _, buf = client._OpenReadableBuffer(desc)
+            self.assertEqual(buf.to_pybytes(), b"through the injected store")
 
 
 class TestCompressedObjectBuffer(unittest.TestCase):
@@ -720,6 +838,29 @@ class TestObjectTierAllocate(unittest.TestCase):
             self.assertIn(uuid_hex, client._pending_object_uploads)
             entry = client._pending_object_uploads[uuid_hex]
         self.assertEqual(entry.upload_path, resp.object_upload_path)
+
+    def test_delete_drops_the_staged_upload(self):
+        # Deleted before CommitPayload: the buffer is never sent, and was
+        # held for the life of the client.
+        client, _ = _make_client()
+        resp = self._make_object_alloc_response(128)
+        client._catalog_stub.AllocatePayload.return_value = resp
+        client.AllocateWritableBuffer(128, preferred_tier=types_pb2.TIER_OBJECT)
+        self.assertEqual(len(client._pending_object_uploads), 1)
+
+        client.Delete(lifecycle_pb2.DeleteRequest(id=resp.payload_descriptor.payload_id, force=True))
+        self.assertEqual(client._pending_object_uploads, {})
+
+    def test_a_failed_delete_keeps_the_staged_upload(self):
+        client, _ = _make_client()
+        resp = self._make_object_alloc_response(128)
+        client._catalog_stub.AllocatePayload.return_value = resp
+        client.AllocateWritableBuffer(128, preferred_tier=types_pb2.TIER_OBJECT)
+        client._catalog_stub.Delete.side_effect = _RpcError(grpc.StatusCode.UNAVAILABLE)
+
+        with self.assertRaises(grpc.RpcError):
+            client.Delete(lifecycle_pb2.DeleteRequest(id=resp.payload_descriptor.payload_id))
+        self.assertEqual(len(client._pending_object_uploads), 1)
 
     def test_no_validate_has_location_called(self):
         """_ValidateHasLocation must NOT be called for object-tier responses."""

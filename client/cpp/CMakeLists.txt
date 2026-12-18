@@ -12,7 +12,16 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 option(PAYLOAD_MANAGER_CLIENT_ENABLE_CUDA
-        "Enable Arrow CUDA support in the C++ client"
+        "Enable GPU-tier payloads in the C++ client (requires Arrow CUDA and the CUDA toolkit); implies PAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA"
+        OFF)
+
+# The ring tier's GPU registration (RingConsumer::Options::register_for_gpu)
+# calls the CUDA runtime only. It was tied to the option above, which also
+# requires Arrow CUDA -- and a Jetson, the hardware that registration is for,
+# has no Arrow CUDA package (and no use for one: the GPU tier's CUDA IPC does
+# not work on Tegra).
+option(PAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA
+        "Enable GPU registration of ring slots in the C++ client (requires only the CUDA toolkit, not Arrow CUDA)"
         OFF)
 
 option(PAYLOAD_MANAGER_CLIENT_ENABLE_OTEL
@@ -72,8 +81,15 @@ if(PAYLOAD_MANAGER_CLIENT_ENABLE_CUDA)
     if(NOT _payload_manager_client_arrow_cuda_targets)
         message(FATAL_ERROR
                 "PAYLOAD_MANAGER_CLIENT_ENABLE_CUDA=ON but no Arrow CUDA target was found.\n"
-                "Rebuild Arrow with -DARROW_CUDA=ON.")
+                "GPU-tier payloads need Arrow built with -DARROW_CUDA=ON (libarrow-cuda-dev).\n"
+                "For GPU registration of ring slots alone (register_for_gpu, e.g. on a Jetson) "
+                "set PAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA=ON instead: it needs only the CUDA toolkit.")
     endif()
+endif()
+
+set(_payload_manager_client_ring_cuda OFF)
+if(PAYLOAD_MANAGER_CLIENT_ENABLE_CUDA OR PAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA)
+    set(_payload_manager_client_ring_cuda ON)
 
     # ring.cc calls the CUDA *runtime* API -- cudaHostRegister and friends --
     # which the Arrow CUDA targets do not carry. Anything linking only the
@@ -111,6 +127,7 @@ target_include_directories(payload_manager_client
 target_compile_definitions(payload_manager_client
         PUBLIC
         PAYLOAD_CLIENT_ARROW_CUDA=$<IF:$<BOOL:${PAYLOAD_MANAGER_CLIENT_ENABLE_CUDA}>,1,0>
+        PAYLOAD_CLIENT_RING_CUDA=$<IF:$<BOOL:${_payload_manager_client_ring_cuda}>,1,0>
 )
 
 if(PAYLOAD_MANAGER_CLIENT_ENABLE_OTEL)
@@ -132,6 +149,7 @@ target_link_libraries(payload_manager_client
 )
 
 unset(_payload_manager_client_arrow_cuda_targets)
+unset(_payload_manager_client_ring_cuda)
 unset(_arrow_link_target)
 
 # ---------------------------------------------------------------------------

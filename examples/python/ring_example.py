@@ -33,6 +33,8 @@ Run:
 import sys
 from pathlib import Path
 
+import grpc
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "client/python"))
 
@@ -97,7 +99,14 @@ def main() -> int:
         rc = 0
 
         print("1. produce and consume one slot")
-        first = produce(producer, ring_id, 0x10)
+        # A full ring is None; anything else that goes wrong raises. An
+        # unknown ring is NOT_FOUND from the first MapRing.
+        try:
+            first = produce(producer, ring_id, 0x10)
+        except grpc.RpcError as error:
+            if error.code() != grpc.StatusCode.NOT_FOUND:
+                raise
+            first = None
         if first is None:
             print(
                 f"\nCould not acquire a slot in ring '{ring_id}'.\n"

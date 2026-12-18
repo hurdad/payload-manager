@@ -256,16 +256,35 @@ arrow::Result<std::shared_ptr<arrow::Buffer>> ReadObjectUri(const std::string& u
   return out->Finish();
 }
 
+// Both take ownership of `fd`: the returned buffer closes it, and so does
+// every path that returns without one. An empty payload maps nothing, and a
+// failed mmap returned the error, each with the descriptor still open.
 arrow::Result<std::shared_ptr<arrow::Buffer>> MMapReadOnly(int fd, uint64_t offset, uint64_t length) {
-  if (length == 0) return std::make_shared<arrow::Buffer>(nullptr, 0);
-  ARROW_ASSIGN_OR_RAISE(auto r, AlignAndMap(fd, offset, length, PROT_READ));
+  if (length == 0) {
+    close(fd);
+    return std::make_shared<arrow::Buffer>(nullptr, 0);
+  }
+  auto mapped = AlignAndMap(fd, offset, length, PROT_READ);
+  if (!mapped.ok()) {
+    close(fd);
+    return mapped.status();
+  }
+  const MMapRegion& r = *mapped;
   return std::make_shared<ReadOnlyMMapBuffer>(reinterpret_cast<const uint8_t*>(r.base) + r.delta, static_cast<int64_t>(length), r.base, r.map_size,
                                               fd);
 }
 
 arrow::Result<std::shared_ptr<arrow::MutableBuffer>> MMapMutable(int fd, uint64_t offset, uint64_t length) {
-  if (length == 0) return std::make_shared<arrow::MutableBuffer>(nullptr, 0);
-  ARROW_ASSIGN_OR_RAISE(auto r, AlignAndMap(fd, offset, length, PROT_READ | PROT_WRITE));
+  if (length == 0) {
+    close(fd);
+    return std::make_shared<arrow::MutableBuffer>(nullptr, 0);
+  }
+  auto mapped = AlignAndMap(fd, offset, length, PROT_READ | PROT_WRITE);
+  if (!mapped.ok()) {
+    close(fd);
+    return mapped.status();
+  }
+  const MMapRegion& r = *mapped;
   return std::make_shared<MutableMMapBuffer>(reinterpret_cast<uint8_t*>(r.base) + r.delta, static_cast<int64_t>(length), r.base, r.map_size, fd);
 }
 
@@ -509,10 +528,15 @@ PayloadClient& PayloadClient::operator=(PayloadClient&& other) noexcept {
 }
 
 std::unique_ptr<grpc::ClientContext> PayloadClient::MakeContext() const {
-  auto ctx = std::make_unique<grpc::ClientContext>();
+  auto ctx = MakeStreamContext();
   if (rpc_timeout_.count() > 0) {
     ctx->set_deadline(std::chrono::system_clock::now() + rpc_timeout_);
   }
+  return ctx;
+}
+
+std::unique_ptr<grpc::ClientContext> PayloadClient::MakeStreamContext() const {
+  auto ctx = std::make_unique<grpc::ClientContext>();
   InjectTraceContext(*ctx);
   return ctx;
 }
@@ -541,9 +565,22 @@ arrow::Result<PayloadClient::WritablePayload> PayloadClient::AllocateWritableBuf
     return WritablePayload{resp.payload_descriptor(), std::move(owned_buf)};
   }
 
-  ARROW_RETURN_NOT_OK(ValidateHasLocation(resp.payload_descriptor()));
-  ARROW_ASSIGN_OR_RAISE(auto buffer, OpenMutableBuffer(resp.payload_descriptor()));
-  return WritablePayload{resp.payload_descriptor(), std::move(buffer)};
+  auto buffer = [&]() -> arrow::Result<std::shared_ptr<arrow::MutableBuffer>> {
+    ARROW_RETURN_NOT_OK(ValidateHasLocation(resp.payload_descriptor()));
+    return OpenMutableBuffer(resp.payload_descriptor());
+  }();
+  if (!buffer.ok()) {
+    // The caller never learns the id, so nobody else can delete the payload:
+    // it would stay ALLOCATED and hold its space in the tier, and a producer
+    // that retries fills the tier that way. Best effort; the error returned
+    // is the one that stopped the allocation.
+    payload::manager::v1::DeleteRequest del;
+    *del.mutable_id() = resp.payload_descriptor().payload_id();
+    del.set_force(true);
+    (void)Delete(del);
+    return buffer.status();
+  }
+  return WritablePayload{resp.payload_descriptor(), *std::move(buffer)};
 }
 
 arrow::Result<payload::manager::v1::PayloadID> PayloadClient::PayloadIdFromUuid(std::string_view uuid) {
@@ -635,15 +672,18 @@ arrow::Result<PayloadClient::ReadablePayload> PayloadClient::AcquireReadableBuff
   payload::manager::v1::AcquireReadLeaseResponse resp;
   auto                                           ctx = MakeContext();
   ARROW_RETURN_NOT_OK(GrpcToArrow(data_stub_->AcquireReadLease(ctx.get(), req, &resp), "AcquireReadLease"));
-  ARROW_RETURN_NOT_OK(ValidateHasLocation(resp.payload_descriptor()));
 
-  auto buffer = OpenReadableBuffer(resp.payload_descriptor());
+  // From here the lease exists on the service: every failure releases it.
+  auto buffer = [&]() -> arrow::Result<std::shared_ptr<arrow::Buffer>> {
+    ARROW_RETURN_NOT_OK(ValidateHasLocation(resp.payload_descriptor()));
+    return OpenReadableBuffer(resp.payload_descriptor());
+  }();
   if (!buffer.ok()) {
     // The caller never learns the lease id, so nobody else can release it.
     (void)Release(resp.lease_id());
     return buffer.status();
   }
-  return ReadablePayload{resp.payload_descriptor(), resp.lease_id(), *std::move(buffer)};
+  return ReadablePayload{resp.payload_descriptor(), resp.lease_id(), *std::move(buffer), resp.lease_expires_at()};
 }
 
 arrow::Status PayloadClient::Release(const payload::manager::v1::LeaseID& lease_id) const {
@@ -778,7 +818,10 @@ arrow::Result<payload::manager::v1::ReadResponse> PayloadClient::Read(const payl
 }
 
 PayloadClient::SubscribeHandle PayloadClient::Subscribe(const payload::manager::v1::SubscribeRequest& request) const {
-  auto ctx    = MakeContext();
+  // Not MakeContext: rpc_timeout is the deadline of a unary call, and on a
+  // subscription it would end the stream with DEADLINE_EXCEEDED that long
+  // after it began. Set one on the handle's context to bound a stream.
+  auto ctx    = MakeStreamContext();
   auto reader = stream_stub_->Subscribe(ctx.get(), request);
   return SubscribeHandle{std::move(ctx), std::move(reader)};
 }

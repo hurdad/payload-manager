@@ -14,6 +14,7 @@ import os
 import sys
 import unittest
 import uuid
+import warnings
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -30,7 +31,14 @@ from payload_manager_client import RingConsumer, RingProducer, _shm_path
 
 
 class _FakeRpcError(grpc.RpcError):
-    """Stands in for a refused RPC; the client only cares that it raised."""
+    """Stands in for a failed RPC, with the status code the client reads."""
+
+    def __init__(self, code: grpc.StatusCode = grpc.StatusCode.UNKNOWN):
+        super().__init__(code)
+        self._code = code
+
+    def code(self) -> grpc.StatusCode:
+        return self._code
 
 
 class _Ring:
@@ -230,16 +238,46 @@ class TestRingProducer(RingTestBase):
 
     def test_exhausted_ring_returns_none(self):
         producer = self.make_producer()
-        producer._stub.AcquireRingSlot.side_effect = _FakeRpcError()
+        producer._stub.AcquireRingSlot.side_effect = _FakeRpcError(grpc.StatusCode.RESOURCE_EXHAUSTED)
         self.assertIsNone(producer.acquire(self.RING_ID))
 
-    def test_unknown_ring_fails_to_map(self):
+    def test_only_an_exhausted_ring_is_none_other_failures_raise(self):
+        # A dead channel or a refused credential used to look like a full ring.
+        for code in (
+            grpc.StatusCode.UNAVAILABLE,
+            grpc.StatusCode.UNAUTHENTICATED,
+            grpc.StatusCode.NOT_FOUND,
+            grpc.StatusCode.DEADLINE_EXCEEDED,
+            grpc.StatusCode.FAILED_PRECONDITION,
+        ):
+            producer = self.make_producer()
+            producer._stub.AcquireRingSlot.side_effect = _FakeRpcError(code)
+            with self.assertRaises(grpc.RpcError) as raised:
+                producer.acquire(self.RING_ID)
+            self.assertEqual(raised.exception.code(), code)
+
+    def test_unknown_ring_raises_not_found(self):
         producer = self.make_producer()
-        producer._stub.MapRing.side_effect = _FakeRpcError()
-        self.assertFalse(producer.ensure_mapped("no_such_ring"))
+        producer._stub.MapRing.side_effect = _FakeRpcError(grpc.StatusCode.NOT_FOUND)
+        with self.assertRaises(grpc.RpcError):
+            producer.ensure_mapped("no_such_ring")
         # acquire maps first, so an unmappable ring yields no reservation.
-        self.assertIsNone(producer.acquire("no_such_ring"))
+        with self.assertRaises(grpc.RpcError) as raised:
+            producer.acquire("no_such_ring")
+        self.assertEqual(raised.exception.code(), grpc.StatusCode.NOT_FOUND)
         producer._stub.AcquireRingSlot.assert_not_called()
+
+    def test_a_failed_remap_hands_the_reservation_back_and_raises(self):
+        producer = self.make_producer()
+        with producer.acquire(self.RING_ID) as slot:
+            slot.commit()
+        self.ring.restart()
+        producer._stub.MapRing.side_effect = _FakeRpcError(grpc.StatusCode.UNAVAILABLE)
+        producer._stub.CommitRingSlot.reset_mock()
+        with self.assertRaises(grpc.RpcError):
+            producer.acquire(self.RING_ID)
+        request = producer._stub.CommitRingSlot.call_args[0][0]
+        self.assertEqual(request.size_bytes, 0)
 
     def test_ensure_mapped_is_idempotent(self):
         producer = self.make_producer()
@@ -301,10 +339,35 @@ class TestRingConsumer(RingTestBase):
 
     def test_stale_generation_is_refused_not_fatal(self):
         consumer = self.make_consumer()
-        consumer._stub.LeaseRingSlot.side_effect = _FakeRpcError()
+        consumer._stub.LeaseRingSlot.side_effect = _FakeRpcError(grpc.StatusCode.FAILED_PRECONDITION)
         # A recycled slot is the expected outcome for a slow consumer, so it
         # comes back as None rather than raising.
         self.assertIsNone(consumer.lease(self.ref(generation=99)))
+
+    def test_only_a_stale_generation_is_none_other_failures_raise(self):
+        for code in (
+            grpc.StatusCode.UNAVAILABLE,
+            grpc.StatusCode.UNAUTHENTICATED,
+            grpc.StatusCode.NOT_FOUND,
+            grpc.StatusCode.DEADLINE_EXCEEDED,
+            grpc.StatusCode.RESOURCE_EXHAUSTED,
+        ):
+            consumer = self.make_consumer()
+            consumer._stub.LeaseRingSlot.side_effect = _FakeRpcError(code)
+            with self.assertRaises(grpc.RpcError) as raised:
+                consumer.lease(self.ref())
+            self.assertEqual(raised.exception.code(), code)
+
+    def test_a_failed_remap_releases_the_lease_and_raises(self):
+        consumer = self.make_consumer()
+        with consumer.lease(self.ref()):
+            pass
+        self.ring.restart()
+        consumer._stub.MapRing.side_effect = _FakeRpcError(grpc.StatusCode.UNAVAILABLE)
+        consumer._stub.ReleaseRingSlot.reset_mock()
+        with self.assertRaises(grpc.RpcError):
+            consumer.lease(self.ref())
+        consumer._stub.ReleaseRingSlot.assert_called_once()
 
     def test_out_of_range_slot_index_is_dropped(self):
         consumer = self.make_consumer()
@@ -325,11 +388,72 @@ class TestRingConsumer(RingTestBase):
                 self.assertIsNotNone(lease.buffer)
         consumer._stub.MapRing.assert_called_once()
 
-    def test_unknown_ring_fails_to_map(self):
+    def test_unknown_ring_raises_not_found(self):
         consumer = self.make_consumer()
-        consumer._stub.MapRing.side_effect = _FakeRpcError()
-        self.assertFalse(consumer.ensure_mapped("no_such_ring"))
-        self.assertIsNone(consumer.lease(self.ref()))
+        consumer._stub.MapRing.side_effect = _FakeRpcError(grpc.StatusCode.NOT_FOUND)
+        with self.assertRaises(grpc.RpcError):
+            consumer.ensure_mapped("no_such_ring")
+        with self.assertRaises(grpc.RpcError):
+            consumer.lease(self.ref())
+        consumer._stub.LeaseRingSlot.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# close() while a view of a slot is still held
+# ---------------------------------------------------------------------------
+
+
+class TestRingClose(RingTestBase):
+    @staticmethod
+    def _open_fds() -> int:
+        return len(os.listdir("/proc/self/fd"))
+
+    def test_close_with_a_kept_view_warns_closes_the_rest_and_can_be_retried(self):
+        before = self._open_fds()
+        consumer = self.make_consumer()
+        lease = consumer.lease(self.ref(slot_idx=1))
+        kept = lease.buffer  # e.g. what a numpy array made from it holds
+        lease.release()
+        # One descriptor per slot is the client's, one is mmap's own duplicate.
+        self.assertEqual(self._open_fds(), before + 2 * self.N_SLOTS)
+
+        # Python refuses to unmap slot 1 (BufferError). That must not escape,
+        # and must not leave the other slots mapped or the client's
+        # descriptors open: all that stays is the one mapping still viewed.
+        with self.assertWarns(RuntimeWarning):
+            consumer.close()
+        self.assertEqual(self._open_fds(), before + 1)
+        self.assertEqual(len(consumer._unclosed), 1)
+        self.assertEqual(bytes(kept[:4]), self.ring.read(1, 4))  # still valid memory
+
+        # Not forgotten: once the view is gone, close() unmaps it.
+        kept.release()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            consumer.close()
+        self.assertEqual(consumer._unclosed, [])
+        self.assertEqual(self._open_fds(), before)
+
+    def test_exit_does_not_replace_the_exception_being_raised(self):
+        consumer = self.make_consumer()
+        kept = None
+        with self.assertRaises(KeyError), warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with consumer:
+                kept = consumer.lease(self.ref()).buffer
+                raise KeyError("the caller's own error")
+        self.assertIsNotNone(kept)
+        kept.release()
+        consumer.close()
+
+    def test_close_with_nothing_held_is_silent(self):
+        producer = self.make_producer()
+        with producer.acquire(self.RING_ID) as slot:
+            slot.commit()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            producer.close()
+            producer.close()
 
 
 # ---------------------------------------------------------------------------
