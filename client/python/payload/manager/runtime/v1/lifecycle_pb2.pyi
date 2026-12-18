@@ -74,7 +74,7 @@ class DeleteRequest(_message.Message):
     def __init__(self, id: _Optional[_Union[_id_pb2.PayloadID, _Mapping]] = ..., force: _Optional[bool] = ...) -> None: ...
 
 class PayloadSummary(_message.Message):
-    __slots__ = ("id", "tier", "state", "size_bytes", "created_at_ms", "expires_at_ms", "active_leases", "labels")
+    __slots__ = ("id", "tier", "state", "size_bytes", "created_at_ms", "expires_at_ms", "active_leases", "labels", "pinned")
     class LabelsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -90,6 +90,7 @@ class PayloadSummary(_message.Message):
     EXPIRES_AT_MS_FIELD_NUMBER: _ClassVar[int]
     ACTIVE_LEASES_FIELD_NUMBER: _ClassVar[int]
     LABELS_FIELD_NUMBER: _ClassVar[int]
+    PINNED_FIELD_NUMBER: _ClassVar[int]
     id: _id_pb2.PayloadID
     tier: _types_pb2.Tier
     state: _types_pb2.PayloadState
@@ -98,7 +99,8 @@ class PayloadSummary(_message.Message):
     expires_at_ms: int
     active_leases: int
     labels: _containers.ScalarMap[str, str]
-    def __init__(self, id: _Optional[_Union[_id_pb2.PayloadID, _Mapping]] = ..., tier: _Optional[_Union[_types_pb2.Tier, str]] = ..., state: _Optional[_Union[_types_pb2.PayloadState, str]] = ..., size_bytes: _Optional[int] = ..., created_at_ms: _Optional[int] = ..., expires_at_ms: _Optional[int] = ..., active_leases: _Optional[int] = ..., labels: _Optional[_Mapping[str, str]] = ...) -> None: ...
+    pinned: bool
+    def __init__(self, id: _Optional[_Union[_id_pb2.PayloadID, _Mapping]] = ..., tier: _Optional[_Union[_types_pb2.Tier, str]] = ..., state: _Optional[_Union[_types_pb2.PayloadState, str]] = ..., size_bytes: _Optional[int] = ..., created_at_ms: _Optional[int] = ..., expires_at_ms: _Optional[int] = ..., active_leases: _Optional[int] = ..., labels: _Optional[_Mapping[str, str]] = ..., pinned: _Optional[bool] = ...) -> None: ...
 
 class ListPayloadsRequest(_message.Message):
     __slots__ = ("tier_filter", "page_size", "page_token", "label_selector")
