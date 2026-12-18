@@ -206,6 +206,10 @@ case "$OUT" in *"$ID"*) fail "list tier=disk-hot shows a RAM payload" ;; esac
 
 expect 0 "stats with one payload" -- "$CTL_BIN" "$ADDR" stats
 [ "$(field ram)" = "1" ] || fail "stats: ram=$(field ram), want 1"
+# Bytes and the cold tier are reported too, not only four payload counts.
+[ "$(field bytes_ram)" = "4096" ] || fail "stats: bytes_ram=$(field bytes_ram), want 4096"
+[ "$(field disk_cold)" = "0" ] || fail "stats: disk_cold=$(field disk_cold), want 0"
+[ "$(field bytes_disk_cold)" = "0" ] || fail "stats: bytes_disk_cold=$(field bytes_disk_cold), want 0"
 
 # A lease blocks a non-forced delete, and releasing it unblocks it.
 expect 0 "lease" -- "$CTL_BIN" "$ADDR" lease "$ID"
@@ -226,6 +230,12 @@ expect 0 "unpin" -- "$CTL_BIN" "$ADDR" unpin "$ID"
 expect 0 "unpin is idempotent" -- "$CTL_BIN" "$ADDR" unpin "$ID"
 expect 0 "pin with a duration" -- "$CTL_BIN" "$ADDR" pin "$ID" 60000
 expect 0 "unpin the timed pin" -- "$CTL_BIN" "$ADDR" unpin "$ID"
+# The duration is milliseconds in digits: "-1" was a pin of 2^64-1 ms, "5s" one of 5 ms.
+for bad in -1 5s 1.5 "" abc 99999999999999999999999; do
+  expect 1 "pin with duration '$bad'" -- "$CTL_BIN" "$ADDR" pin "$ID" "$bad"
+  contains "pin with duration '$bad'" "invalid duration_ms"
+done
+expect 0 "resolve after refused pins" -- "$CTL_BIN" "$ADDR" resolve "$ID"
 
 expect 0 "spill to disk" -- "$CTL_BIN" "$ADDR" spill "$ID"
 contains "spill" "results=1"
@@ -281,6 +291,19 @@ expect 2 "allocate with an invalid label key" -- "$CTL_BIN" "$ADDR" allocate 64 
 expect 2 "label an unknown payload" -- "$CTL_BIN" "$ADDR" label 00000000-0000-0000-0000-000000000001 a=b
 expect 0 "delete labelled" -- "$CTL_BIN" "$ADDR" delete "$L_ID"
 expect 0 "delete other labelled" -- "$CTL_BIN" "$ADDR" delete "$L_OTHER"
+
+# list shows every payload, not the server's first page of 50, and counts them.
+MANY=""
+for i in $(seq 1 60); do
+  "$CTL_BIN" "$ADDR" allocate 16 tier=disk-hot -l run=many >"$WORK/many.out" 2>&1 || fail "allocate $i of 60 failed: $(cat "$WORK/many.out")"
+  MANY="$MANY $(sed -n 's/^id=//p' "$WORK/many.out")"
+done
+expect 0 "list more than one page" -- "$CTL_BIN" "$ADDR" list -l run=many
+contains "list more than one page" "60 payload(s)"
+for id in $MANY; do
+  case "$OUT" in *"$id"*) ;; *) fail "list more than one page: $id is missing" ;; esac
+done
+for id in $MANY; do "$CTL_BIN" "$ADDR" delete "$id" >/dev/null 2>&1 || fail "delete $id failed"; done
 
 # RPC errors against ids the service has never seen (exit 2).
 UNKNOWN=00000000-0000-0000-0000-000000000001
