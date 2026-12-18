@@ -15,7 +15,6 @@ For the UI and deployment, see the [Gateway and UI section](../README.md#gateway
 |------|------------|
 | `main.go` | Flags, the backend connection, routing, the download handler, the HTTP server |
 | `middleware/` | Request middleware: UUID path rewrite, CORS, body limit, SPA fallback |
-| `api_config.yaml` | HTTP rules mapping each gRPC method to a REST route |
 | `gen/` | Generated Go stubs and gateway handlers. **Do not edit**; regenerate them |
 | `openapi/` | Generated OpenAPI spec, per service plus merged (`apidocs.swagger.json`) |
 | `static/` | The built UI, embedded into the binary. Created by `make build` and not committed |
@@ -45,7 +44,7 @@ Every flag also reads from an environment variable. An explicit flag wins.
 |------|----------|---------|---------|
 | `-grpc-addr` | `GRPC_ADDR` | `localhost:50051` | payload-manager's gRPC address |
 | `-http-addr` | `HTTP_ADDR` | `:8080` | Address to listen on |
-| `-disk-root` | `DISK_ROOT_PATH` | `/var/lib/payload-manager/payloads` | Disk tier root, for downloads. Must match the server's config and be mounted |
+| `-disk-root` | `DISK_ROOT_PATH` | `/var/lib/payload-manager/payloads` | Where a relative disk path is resolved, for downloads. Only servers up to 0.3.0 send one; see [the download endpoint](#the-download-endpoint) |
 | `-shm-root` | `SHM_ROOT_PATH` | `/dev/shm` | Where the server's RAM segments are visible, for downloads. Needs the server's IPC namespace (`ipc: host`) |
 | `-max-body-bytes` | `MAX_BODY_BYTES` | `8388608` (8 MiB) | Largest request body accepted. `0` disables the limit |
 | `-cors-origins` | `CORS_ORIGINS` | empty (CORS off) | Comma-separated allowed origins. `*` allows any |
@@ -82,31 +81,35 @@ With export on, the gateway reports:
 
 From the outside in:
 
-1. **UUID path rewrite** (`middleware/uuid.go`). Clients address payloads by canonical UUID (`/v1/payloads/0193f1c2-…`). The gRPC-Gateway routes expect the 16 raw bytes as URL-safe base64, so any path segment that is a UUID is rewritten.
-2. **CORS** (`middleware/cors.go`). Off unless `-cors-origins` is set. The embedded UI and the vite dev proxy are both same-origin and need none.
+1. **UUID path rewrite** (`middleware/uuid.go`). Clients address payloads by canonical UUID (`/v1/payloads/0193f1c2-…`). The gRPC-Gateway routes expect the 16 raw bytes as URL-safe base64, so the id segment of `/v1/payloads/{id}/…`, `/v1/leases/{id}` and `/v1/ring-leases/{id}` is rewritten when it is a UUID. No other segment is: a stream or ring named like a UUID keeps its name.
+2. **CORS** (`middleware/cors.go`). Off unless `-cors-origins` is set. The embedded UI and the vite dev proxy are both same-origin and need none. A listed origin may send `Authorization`, `Content-Type`, `X-Request-Id`, `traceparent` and `tracestate`.
 3. **Body limit** (`middleware/bodylimit.go`). A request that declares a body over the limit gets 413. One that streams past it is cut off.
 4. **Routing.**
    - `/healthz` reports liveness only. It says the HTTP server is up, not that the backend is reachable.
    - `/v1/payloads/{id}/download` (GET) goes to the download handler.
    - Every other `/v1/` path goes to the generated gRPC-Gateway handlers.
-   - Anything else is the UI. Unknown paths fall back to `index.html` so client-side routes work.
+   - Anything else is the UI. Unknown paths, and directories of the embedded files, fall back to `index.html` so client-side routes work.
 
-The server sets `ReadHeaderTimeout` to 5s, `ReadTimeout` to 30s and `IdleTimeout` to 120s. It deliberately has no `WriteTimeout`, because downloads stream for as long as they take.
+The server sets `ReadHeaderTimeout` to 5s, `ReadTimeout` to 30s and `IdleTimeout` to 120s. `ReadTimeout` covers the request, body included, and not the response: a stream subscription or a download may run longer. It deliberately has no `WriteTimeout`, because downloads stream for as long as they take.
 
 ### The download endpoint
 
-`GET /v1/payloads/{id}/download` takes a read lease, as the caller, so the payload cannot be evicted mid-stream. It then serves the bytes from where the payload already lives:
+`GET /v1/payloads/{id}/download` takes a read lease, as the caller, so the payload cannot be evicted mid-stream. `{id}` is a UUID or the base64 of its 16 bytes; anything else is refused with 400. The handler then serves the bytes from where the payload already lives:
 
 - **RAM**: from the shared-memory segment under `-shm-root`.
-- **Hot disk**: from the file under `-disk-root`.
-- **Cold disk and object storage**: the lease asks for `TIER_DISK_HOT` with a blocking promotion, so the payload is first copied up onto hot disk and served from there. `-disk-root` is the hot root; the gateway never reads the cold one.
+- **Hot disk**: from the file the lease names. The server gives its absolute path, so the gateway must mount the server's data volume at the same path the server does (read-only is enough). `-disk-root` plays no part in that; it is only where a relative path, as servers up to 0.3.0 sent, is resolved.
+- **Cold disk and object storage**: the lease asks for `TIER_DISK_HOT` with a blocking promotion, so the payload is first copied up onto hot disk and served from there. The gateway never reads the cold root.
 - **GPU**: refused with 409. Spill the payload first with `POST /v1/payloads/spill`.
 
-The download never moves a payload down a tier. The lease is released afterwards on a detached context, so a client that disconnects mid-download does not leave the payload pinned until the lease expires. If the segment or file is not visible to the gateway, it returns 503; usually that means `ipc: host` or the data volume mount is missing.
+The download never moves a payload down a tier.
+
+The handler asks for the longest lease the server grants (`leases.max_lease`, two minutes unless configured). The API has no call to extend a lease, so for a download that runs longer the handler takes a second lease when half of the first is left and then releases the first, and so on: the payload is leased without a gap for as long as the bytes are being sent. If a renewal fails, because the caller's token expired meanwhile, say, the download goes on under the lease it holds and is unprotected once that expires.
+
+The last lease is released afterwards on a context of its own with a five-second limit, so a client that disconnects mid-download does not leave the payload pinned until the lease expires, and a server that does not answer does not hold the release open. If the RAM segment is not visible to the gateway, it returns 503, which usually means `ipc: host` is missing; a disk file it cannot open is a 500, which usually means the data volume is not mounted, or not at the server's path.
 
 ## REST routes
 
-The routes are declared in `api_config.yaml` and described in full in `openapi/apidocs.swagger.json`. A few to get started:
+The routes are declared in the protos, as `google.api.http` options on each method in `../proto/payload/manager/services/v1/`, and described in full in `openapi/apidocs.swagger.json`. All five services are served, the ring service included. A few to get started:
 
 ```bash
 curl localhost:8080/v1/admin/stats
@@ -117,13 +120,13 @@ curl -OJ localhost:8080/v1/payloads/0193f1c2-7a3b-7c4d-8e5f-60718293a4b5/downloa
 
 ## Regenerating code
 
-`gen/` and `openapi/` come from the protos in `../proto` plus `api_config.yaml`:
+`gen/` and `openapi/` come from the protos in `../proto`, routes included:
 
 ```bash
 make generate   # runs ../scripts/codegen.sh go
 ```
 
-The script pins the plugin versions and takes the Go toolchain from `go.mod`, because a different Go changes the generated output. CI fails if the committed output disagrees with a fresh generation. After changing a proto or `api_config.yaml`, regenerate and commit `gen/` and `openapi/` together with the change.
+The script pins the plugin versions and takes the Go toolchain from `go.mod`, because a different Go changes the generated output. CI fails if the committed output disagrees with a fresh generation. After changing a proto, regenerate and commit `gen/` and `openapi/` together with the change. A new service also has to be added to the `register` list in `main.go`; a test fails until it is.
 
 ## Testing
 
@@ -143,9 +146,10 @@ go test .            -run='^$' -fuzz='^FuzzSafePayloadIDForFilename$' -fuzztime=
 
 | Target | Property it checks |
 |--------|--------------------|
-| `FuzzUUIDPathRewrite` | Only UUID segments change, and each becomes that UUID's bytes |
+| `FuzzUUIDPathRewrite` | Only the id segment of a payload, lease or ring-lease route changes, only if it is a UUID, and it becomes that UUID's bytes |
 | `FuzzParseOrigins` | Origins come back trimmed, non-empty and comma-free |
 | `FuzzSafePayloadIDForFilename` | The download filename is always header-safe (`[A-Za-z0-9_-]`) |
+| `FuzzNormalizePayloadID` | An id accepted from a download URL is 16 bytes of URL-safe base64 |
 | `FuzzDecodeJSONUint64` | Whatever it accepts reads back as the same uint64 |
 
 CI runs all of the above, plus 20 seconds of fuzzing per target. The end-to-end tests that drive the gateway and UI together live in `../ui/tests` (Playwright) and run via `docker/docker-compose.e2e.yml`.

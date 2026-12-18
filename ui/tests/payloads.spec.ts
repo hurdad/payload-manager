@@ -1,7 +1,14 @@
+import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 import { createPayload, deletePayload, listPayloads } from './helpers/api.js';
 
 let testPayloadId: string;
+
+/** The canonical UUID of an id as the API returns it (base64 of 16 bytes). */
+function base64ToUuid(b64: string): string {
+  const hex = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 test.describe('Payloads page', () => {
   test.beforeAll(async () => {
@@ -160,9 +167,59 @@ test.describe('Payloads page', () => {
 
   // ── Actions ───────────────────────────────────────────────────────────
 
-  test('download link is present for each row', async ({ page }) => {
-    const downloadLinks = page.locator('a.action-btn[href*="/download"]');
-    await expect(downloadLinks.first()).toBeVisible();
+  test('download button is present for each row', async ({ page }) => {
+    const rows = page.locator('table tbody tr.payload-row');
+    const buttons = page.locator('button.action-btn[data-action="download"]');
+    await expect(buttons.first()).toBeVisible();
+    expect(await buttons.count()).toBe(await rows.count());
+    // Downloads have not spilled since 0.3.0; the tooltip said they would.
+    for (const title of await buttons.evaluateAll(els => els.map(e => e.getAttribute('title') ?? ''))) {
+      expect(title).not.toMatch(/will spill/i);
+    }
+    // A link cannot carry the bearer token, so there must be none.
+    await expect(page.locator('a[href*="/download"]')).toHaveCount(0);
+  });
+
+  test('download sends the bearer token and saves the file', async ({ page }) => {
+    // The control used to be <a href target="_blank">, which the browser
+    // requests with no Authorization header: with auth on, every other action
+    // worked and this one answered 401. This stack has auth off, so what is
+    // checked is the request the button makes.
+    const p = await createPayload(8);
+    try {
+      await page.evaluate(() => sessionStorage.setItem('pm-ui-token', 'e2e-download-token'));
+      await page.reload();
+      await expect(page.locator('h2')).toHaveText('Payloads');
+
+      const row = page.locator('table tbody tr.payload-row', { hasText: base64ToUuid(p.raw) });
+      await expect(row).toBeVisible();
+
+      const [request, download] = await Promise.all([
+        page.waitForRequest(r => r.url().includes('/download')),
+        page.waitForEvent('download'),
+        row.locator('button.action-btn[data-action="download"]').click(),
+      ]);
+      expect(new URL(request.url()).pathname).toBe(`/v1/payloads/${p.urlSafe}/download`);
+      expect(request.headers()['authorization']).toBe('Bearer e2e-download-token');
+      expect(download.suggestedFilename()).toBe(`payload-${base64ToUuid(p.raw)}.bin`);
+      const path = await download.path();
+      expect(path).toBeTruthy();
+      expect(readFileSync(path!).length).toBe(8);
+    } finally {
+      await page.evaluate(() => sessionStorage.removeItem('pm-ui-token'));
+      await deletePayload(p.raw);
+    }
+  });
+
+  test('a refused download shows the reason in the row', async ({ page }) => {
+    // The link opened the error as a bare page in a new tab. Now it is
+    // reported where every other action reports.
+    const row = page.locator('table tbody tr.payload-row', { hasText: base64ToUuid(testPayloadId) });
+    await page.route('**/v1/payloads/*/download', route =>
+      route.fulfill({ status: 401, contentType: 'text/plain', body: 'unauthenticated' }));
+    await row.locator('button.action-btn[data-action="download"]').click();
+    await expect(row.locator('.action-status.err')).toContainText('Not authorized');
+    await page.unroute('**/v1/payloads/*/download');
   });
 
   test('pin action marks payload as pinned', async ({ page }) => {
@@ -396,5 +453,16 @@ test.describe('Payloads page', () => {
     expect(contentDisposition).toMatch(/payload-.+\.bin/);
 
     await deletePayload(p.raw);
+  });
+
+  test('download refuses an id that is not a payload id', async ({ page }) => {
+    // The id used to go unchecked into the gateway's own sub-requests: an
+    // encoded space crashed the handler, and "spill%3F" called another route.
+    for (const id of ['x%20y', 'spill%3F', 'not-a-uuid']) {
+      const response = await page.request.get(`/v1/payloads/${id}/download`);
+      expect(response.status(), id).toBe(400);
+    }
+    // The gateway is still there.
+    expect((await page.request.get('/healthz')).status()).toBe(200);
   });
 });

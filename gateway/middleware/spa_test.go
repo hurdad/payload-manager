@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -56,6 +57,23 @@ func TestSPADoesNotEscapeTheEmbeddedFS(t *testing.T) {
 			// Rejected before reaching the filesystem.
 		default:
 			t.Errorf("%s: unexpected status %d (%q)", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// http.ServeFileFS lists a directory that has no index.html. The embedded UI
+// has one such directory, assets/, and the listing named every file in it.
+func TestSPAServesTheIndexForADirectoryNotAListing(t *testing.T) {
+	h := SPAHandler(testFS(), "index.html")
+	for _, path := range []string{"/assets", "/assets/"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		body := rec.Body.String()
+		if strings.Contains(body, "app.js") {
+			t.Errorf("%s: listed the directory: %d %q", path, rec.Code, body)
+		}
+		if rec.Code != http.StatusOK || body != "<!doctype html>index" {
+			t.Errorf("%s: got %d %q, want the index", path, rec.Code, body)
 		}
 	}
 }

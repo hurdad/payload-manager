@@ -8,14 +8,18 @@ This directory contains all Docker build and Docker Compose assets for Payload M
 - `Dockerfile.cuda` — payload-manager image with GPU + OpenTelemetry support.
 - `Dockerfile.jp6.l4t-cuda` — payload-manager image on JetPack 6, for a Jetson. Optional: `Dockerfile` runs there too.
 - `Dockerfile.payloadctl` — `payloadctl` CLI image.
+
+  The runtime stage of `Dockerfile`, `Dockerfile.cuda` and `Dockerfile.payloadctl` runs `apt-get upgrade`, which a cached layer never repeats; pass `--build-arg APT_REFRESH=$(date -u +%F)` to run it again without recompiling, as CI does once a day. `Dockerfile.gateway` is distroless and has no apt layer, and `Dockerfile.jp6.l4t-cuda` takes its packages as its base image has them.
 - `Dockerfile.gateway` — multi-stage image: Node UI build → Go gateway build → distroless runtime. Embeds the compiled Svelte UI into the gateway binary. Runs as the distroless `nonroot` user; the healthcheck is the binary probing its own `/healthz`, because distroless carries neither a shell nor curl.
 
   Configuration is by environment variable (or the equivalent flag); the full
   table, including `SHM_ROOT_PATH` and `MAX_BODY_BYTES`, is in
-  [gateway/README.md](../gateway/README.md#configuration). The two that most
-  often need setting in a container are `GRPC_ADDR` (the payload-manager to
-  proxy to) and `DISK_ROOT_PATH` (the hot disk root, which must be the same
-  volume the server writes).
+  [gateway/README.md](../gateway/README.md#configuration). The one that most
+  often needs setting in a container is `GRPC_ADDR` (the payload-manager to
+  proxy to). For downloads the gateway also needs the server's data volume
+  mounted at the same path the server has it, read-only: the server names each
+  disk payload's file by its absolute path. `DISK_ROOT_PATH` is only where a
+  relative path, as servers up to 0.3.0 sent, is resolved.
 
   Leave `CORS_ORIGINS` unset unless something genuinely needs it. The embedded UI
   is served from the gateway itself and `npm run dev` proxies `/v1` through vite,

@@ -393,7 +393,7 @@ The UI is then available at `http://localhost:8080/`.
 |----------|---------|-------------|
 | `GRPC_ADDR` | `localhost:50051` | gRPC backend address |
 | `HTTP_ADDR` | `:8080` | HTTP listen address |
-| `DISK_ROOT_PATH` | `/var/lib/payload-manager/payloads` | Disk storage root (must match payload-manager config) |
+| `DISK_ROOT_PATH` | `/var/lib/payload-manager/payloads` | Where a relative disk path is resolved, for downloads. Seldom needed: the server gives absolute paths, so what downloads need is the server's data volume mounted at the same path in the gateway |
 | `SHM_ROOT_PATH` | `/dev/shm` | Where RAM payload segments are visible, for downloads (run the gateway with the server's IPC namespace, `ipc: host`) |
 | `MAX_BODY_BYTES` | `8388608` (8 MiB) | Largest request body accepted; `0` disables the limit |
 | `CORS_ORIGINS` | *(empty — CORS off)* | Comma-separated origins allowed to make cross-origin requests |

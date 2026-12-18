@@ -103,7 +103,14 @@ RUN sed -i 's/^Components: main$/Components: main universe/' /etc/apt/sources.li
 # image scan (Trivy, in CI) fails on a HIGH that a published update fixes.
 # pebble is a Go service manager the ubuntu:26.04 base ships outside any
 # package. Nothing here runs it, and it carried a dozen HIGH CVEs.
-RUN apt-get update \
+# APT_REFRESH re-runs the upgrade. A cached layer never upgrades again: CI kept
+# reusing one built before a fixed shadow-utils was published, and the image
+# scan failed on a package this line exists to update. CI passes the UTC date,
+# so the layer is rebuilt once a day; the stages above do not see the argument
+# and stay cached. Without it (a local build) the layer caches as before.
+ARG APT_REFRESH=""
+RUN : "apt refresh: ${APT_REFRESH}" \
+    && apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -f /usr/bin/pebble \
     && apt-get install -y --no-install-recommends \

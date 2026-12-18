@@ -19,7 +19,7 @@ fullnameOverride: ""
 # It may also be one text, to give a config file as it is.
 config:
   server:
-    bind_address: "0.0.0.0:50051"
+    bind_address: "0.0.0.0:50051"    # its port must be containerPort, below
   database:
     memory: {}
   storage:
@@ -32,6 +32,12 @@ config:
       fsync: true
   logging:
     level: "info"
+
+# The port the server listens on in its container. It must be the port of config.server.bind_address:
+# the probes, the Service and the gateway reach the server here. The chart refuses a config, given as
+# a map, whose bind_address has another port; one given as a text it cannot check. The port clients
+# use is service.port.
+containerPort: 50051
 
 # Environment of the server, for what must not be in the config. From Secrets:
 #   PGPASSWORD                                  the database password, when the URI has none
@@ -73,8 +79,26 @@ gateway:
     tag: ""                 # empty: the chart's appVersion
     pullPolicy: IfNotPresent
   port: 8080
-  diskRoot: /var/lib/payload-manager/payloads   # the server's storage.disk_hot.root_path
+  # http, or https when the gateway serves TLS: TLS_CERT and TLS_KEY in `env`, the certificate mounted
+  # by `extraVolumeMounts`. It sets the scheme of the gateway's probes; a plain probe of a TLS port
+  # fails and the gateway is restarted for ever.
+  scheme: http
+  # Seldom needed. The server names each disk payload's file by its absolute path, and the gateway
+  # opens that path: what downloads need is the data volume at the same path in both containers, which
+  # this chart mounts. This (DISK_ROOT_PATH) is only where the gateway resolves a relative path, as
+  # servers up to v0.3.0 answered with.
+  diskRoot: /var/lib/payload-manager/payloads
+  # The gateway's environment, beyond GRPC_ADDR, HTTP_ADDR and DISK_ROOT_PATH which the chart sets.
+  # When the server has TLS on (config.server.tls), the gateway must verify it:
+  #   env:
+  #     - {name: GRPC_CA, value: /etc/pm-tls/ca.crt}
+  #     - {name: GRPC_SERVER_NAME, value: payload-manager.example}   # a name in the server's certificate
+  #     - {name: TLS_CERT, value: /etc/pm-tls/tls.crt}               # to serve HTTPS itself; then scheme: https
+  #     - {name: TLS_KEY, value: /etc/pm-tls/tls.key}
+  #   extraVolumeMounts:
+  #     - {name: tls, mountPath: /etc/pm-tls, readOnly: true}        # a volume of extraVolumes, below
   env: []
+  extraVolumeMounts: []     # volumes of extraVolumes, mounted in the gateway
   resources:
     requests: {cpu: 10m, memory: 32Mi}
     limits: {memory: 256Mi}
@@ -102,4 +126,4 @@ terminationGracePeriodSeconds: 30
 podSecurityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999, seccompProfile: {type: RuntimeDefault}}
 securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 extraVolumes: []            # for TLS certificates and the like
-extraVolumeMounts: []
+extraVolumeMounts: []       # mounted in the server; the gateway has gateway.extraVolumeMounts

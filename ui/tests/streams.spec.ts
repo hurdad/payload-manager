@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { createPayload, createStream, deleteStream, deletePayload } from './helpers/api.js';
 
@@ -159,5 +160,25 @@ test.describe('Streams page', () => {
     page.once('dialog', dialog => dialog.accept());
     await page.locator('.stream-item', { hasText: delStream }).locator('button.icon-action').click();
     await expect(page.locator('.stream-item', { hasText: delStream })).toHaveCount(0);
+  });
+
+  test('a stream named like a UUID can be read and deleted', async ({ page }) => {
+    // The gateway rewrites a UUID in a payload or lease route to base64. It
+    // used to do that to every path segment, so a stream named after a device
+    // or job UUID could be created (the name travels in the body) and then
+    // never read or deleted: the path asked the server for another name.
+    const ns = randomUUID();
+    const name = randomUUID();
+    await createStream(ns, name);
+    try {
+      const read = await page.request.get(`/v1/streams/${ns}/${name}/entries?startOffset=0&maxEntries=10`);
+      expect(read.status()).toBe(200);
+      const del = await page.request.delete(`/v1/streams/${ns}/${name}`);
+      expect(del.status()).toBe(200);
+      const gone = await page.request.get(`/v1/streams/${ns}/${name}/entries?startOffset=0&maxEntries=10`);
+      expect(gone.status()).toBe(404);
+    } finally {
+      await deleteStream(ns, name);
+    }
   });
 });

@@ -10,6 +10,11 @@
 # register_for_gpu instead. See "GPU access on integrated-GPU hardware" in docs/ARCHITECTURE.md.
 # The plain image (docker/Dockerfile) has the same features and also runs on a Jetson.
 
+# Not pinned, unlike the base of every other image here: docker-jetpack publishes no version tags
+# yet, only `latest` and `main`, which move with each of its builds. For a build that can be repeated,
+# give the digests of the pair you tested:
+#   --build-arg DEV_IMAGE=ghcr.io/hurdad/jetpack6-l4t-cuda-dev@sha256:...
+#   --build-arg RUNTIME_IMAGE=ghcr.io/hurdad/jetpack6-l4t-cuda-runtime@sha256:...
 ARG DEV_IMAGE=ghcr.io/hurdad/jetpack6-l4t-cuda-dev:latest
 ARG RUNTIME_IMAGE=ghcr.io/hurdad/jetpack6-l4t-cuda-runtime:latest
 

@@ -126,7 +126,11 @@ RUN rm -f /etc/apt/sources.list.d/cuda*.list \
 # Dockerfile.examples.python.cuda. Nothing here installs from that repository,
 # so dropping the list is inert. Remove once their index is fixed.
 # upgrade and pebble: see docker/Dockerfile.
-RUN rm -f /etc/apt/sources.list.d/cuda*.list \
+# APT_REFRESH: see docker/Dockerfile. Declared here, in the runtime stage, so
+# that it never invalidates the compile stage.
+ARG APT_REFRESH=""
+RUN : "apt refresh: ${APT_REFRESH}" \
+    && rm -f /etc/apt/sources.list.d/cuda*.list \
     && apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -f /usr/bin/pebble \

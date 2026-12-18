@@ -43,9 +43,41 @@ There is no replica count. The server owns its RAM and disk tiers, so the Deploy
 
 The RAM tier is POSIX shared memory, which clients on the same machine map instead of copying. By default the server has a `/dev/shm` of its own (`shm.sizeLimit`), shared only with the gateway; other pods then get RAM payloads over gRPC. With `shm.hostIPC: true` it uses the host's, and so does every client pod that sets `hostIPC` and runs on the same node.
 
+## The server's port
+
+`containerPort` (50051) is the port the server listens on in its container, and it must be the port of `config.server.bind_address`: the probes, the Service's target and the gateway's connection all use it. Change the two together. The chart refuses to render a config, given as a map, whose `bind_address` has another port; a config given as one text it cannot check. `service.port` is the port clients use, and may differ.
+
 ## Gateway and UI
 
 `gateway.enabled: true` adds the gateway as a second container, at port 8080 of the same Service, and `gateway.ingress.host` an Ingress for it. The gateway has no login of its own and passes the caller's `Authorization` header on: with `server.auth` off, whoever reaches it can read and delete every payload. See [SECURITY.md](../../SECURITY.md).
+
+Downloads read a payload's bytes where the server keeps them, so the gateway mounts the same data volume at the same path, and the same `/dev/shm`. The chart does both. `gateway.diskRoot` is seldom of use: the server names each disk payload's file by its absolute path, and the value is only where a relative one, as servers up to v0.3.0 gave, is looked for.
+
+### TLS
+
+When the server has TLS on (`config.server.tls`), the gateway has to verify its certificate, and may serve HTTPS itself. Both need files in the gateway's container: name the volume once in `extraVolumes` and mount it in the server with `extraVolumeMounts` and in the gateway with `gateway.extraVolumeMounts`. Set `gateway.scheme: https` when the gateway serves TLS, so that its probes use HTTPS; with plain HTTP probes it never becomes ready.
+
+```yaml
+config:
+  server:
+    tls: {cert_file: /etc/pm-tls/tls.crt, key_file: /etc/pm-tls/tls.key}
+extraVolumes:
+  - {name: tls, secret: {secretName: payload-manager-tls}}   # tls.crt, tls.key, ca.crt
+extraVolumeMounts:
+  - {name: tls, mountPath: /etc/pm-tls, readOnly: true}
+gateway:
+  enabled: true
+  scheme: https
+  env:
+    - {name: GRPC_CA, value: /etc/pm-tls/ca.crt}
+    - {name: GRPC_SERVER_NAME, value: payload-manager.example}   # a name in the server's certificate
+    - {name: TLS_CERT, value: /etc/pm-tls/tls.crt}
+    - {name: TLS_KEY, value: /etc/pm-tls/tls.key}
+  extraVolumeMounts:
+    - {name: tls, mountPath: /etc/pm-tls, readOnly: true}
+```
+
+The gateway reaches the server at `localhost`, which a certificate seldom names: `GRPC_SERVER_NAME` is the name to verify instead. An Ingress in front of a gateway that serves HTTPS needs its controller told that the backend is HTTPS, by an annotation in `gateway.ingress.annotations`.
 
 ## GPU
 
@@ -57,20 +89,24 @@ Set `image.repository` to `ghcr.io/hurdad/payload-manager-cuda`, `runtimeClassNa
 |---|---|---|
 | `image.repository`, `image.tag` | `ghcr.io/hurdad/payload-manager`, the chart's appVersion | amd64 and arm64 |
 | `config` | memory catalog, 256 MiB RAM, 8 GiB disk | The runtime config, as a map or one text |
+| `containerPort` | `50051` | The server's port in its container; the port of the config's `server.bind_address` |
 | `env`, `envFrom` | none | The server's environment: secrets, `OTEL_*` |
 | `persistence.enabled`, `.size`, `.storageClass`, `.existingClaim` | off, `10Gi` | The disk tier's volume |
 | `shm.hostIPC`, `shm.sizeLimit` | `false`, `512Mi` | Whose `/dev/shm` |
 | `service.type`, `service.port` | `ClusterIP`, `50051` | gRPC |
 | `gateway.enabled`, `gateway.port` | off, `8080` | HTTP and the UI |
-| `gateway.diskRoot` | `/var/lib/payload-manager/payloads` | The config's `storage.disk_hot.root_path` |
+| `gateway.scheme` | `http` | `https` when the gateway serves TLS; the scheme of its probes |
+| `gateway.env` | none | The gateway's environment: `GRPC_CA`, `TLS_CERT`, `CORS_ORIGINS`, `OTEL_*` |
+| `gateway.extraVolumeMounts` | none | Volumes of `extraVolumes`, mounted in the gateway |
+| `gateway.diskRoot` | `/var/lib/payload-manager/payloads` | Where a relative disk path is looked for; servers after v0.3.0 give absolute ones |
 | `gateway.ingress.host`, `.className`, `.annotations`, `.tlsSecretName` | none | |
 | `resources`, `gateway.resources` | small | |
 | `runtimeClassName`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName` | none | |
 | `podSecurityContext`, `securityContext` | user 999, read-only root, no capabilities | |
-| `extraVolumes`, `extraVolumeMounts` | none | TLS certificates and the like |
+| `extraVolumes`, `extraVolumeMounts` | none | TLS certificates and the like; the mounts are the server's |
 
 ## Test and release
 
-`tests/with-k3s.sh` installs the chart on a throwaway k3s in Docker, with the memory catalog and then with PostgreSQL, a volume and the gateway, and runs payloadctl against each. CI runs it for every change under `charts/`.
+`tests/with-k3s.sh` installs the chart on a throwaway k3s in Docker, with the memory catalog and then with PostgreSQL, a volume, the server on another port and the gateway serving HTTPS from a mounted Secret, and runs payloadctl against each. CI runs it for every change under `charts/`.
 
 The chart has its own version. To release one: set `version` in `Chart.yaml`, and push the tag `chart-v<version>`. The workflow `chart.yml` tests it and pushes it to `oci://ghcr.io/hurdad/charts/payload-manager`. `appVersion` is the image tag the chart uses unless told otherwise.

@@ -34,6 +34,15 @@ func ParseOrigins(csv string) []string {
 //
 // The literal "*" is still accepted for the case where an operator really wants
 // it, but it is then a deliberate, logged choice rather than the default.
+//
+// allowedRequestHeaders is what a preflight is told the real request may
+// carry. Authorization has to be on it: a bearer token is a non-safelisted
+// header, so without it the browser refuses to send any authenticated request
+// from an allowed origin, and naming the origin achieved nothing on a server
+// with auth on. traceparent and tracestate are the W3C trace headers the
+// gateway forwards to the backend (see incomingHeaderMatcher in main.go).
+const allowedRequestHeaders = "Authorization,Content-Type,X-Request-Id,traceparent,tracestate"
+
 func WithCORS(next http.Handler, allowedOrigins []string) http.Handler {
 	if len(allowedOrigins) == 0 {
 		return next
@@ -59,7 +68,7 @@ func WithCORS(next http.Handler, allowedOrigins []string) http.Handler {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				// Caches must not serve one origin's response to another.
 				w.Header().Add("Vary", "Origin")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type,X-Request-Id")
+				w.Header().Set("Access-Control-Allow-Headers", allowedRequestHeaders)
 				w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 			}
 		}
@@ -74,6 +83,10 @@ func WithCORS(next http.Handler, allowedOrigins []string) http.Handler {
 
 // SPAHandler serves a Single-Page Application from fsys, falling back to
 // indexPath for any path that doesn't match an existing file.
+//
+// A directory is not a file. http.ServeFileFS renders a listing for one that
+// has no index.html of its own, so /assets used to answer with the names of
+// every embedded file; it gets the application like any other unknown path.
 func SPAHandler(fsys fs.FS, indexPath string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Strip leading slash for fs.FS path lookups.
@@ -83,7 +96,7 @@ func SPAHandler(fsys fs.FS, indexPath string) http.Handler {
 		}
 
 		// Fall back to index for unknown paths (SPA client-side routing).
-		if _, err := fs.Stat(fsys, name); err != nil {
+		if info, err := fs.Stat(fsys, strings.TrimSuffix(name, "/")); err != nil || info.IsDir() {
 			name = indexPath
 		}
 

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -137,5 +138,46 @@ func TestCORSRequestWithoutOriginIsUntouched(t *testing.T) {
 	}
 	if rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200", rec.Code)
+	}
+}
+
+// A bearer token is not a CORS-safelisted header, so the browser asks first.
+// Authorization was missing from the answer: an origin could be allowed and
+// still be unable to send a single authenticated request.
+func TestCORSPreflightAllowsTheHeadersTheUISends(t *testing.T) {
+	h := WithCORS(okHandler(), []string{"https://ui.example"})
+
+	req := httptest.NewRequest(http.MethodOptions, "/v1/payloads", nil)
+	req.Header.Set("Origin", "https://ui.example")
+	req.Header.Set("Access-Control-Request-Method", "GET")
+	req.Header.Set("Access-Control-Request-Headers", "authorization,content-type")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	allowed := map[string]bool{}
+	for _, name := range strings.Split(rec.Header().Get("Access-Control-Allow-Headers"), ",") {
+		allowed[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	for _, want := range []string{"authorization", "content-type", "x-request-id", "traceparent", "tracestate"} {
+		if !allowed[want] {
+			t.Errorf("preflight does not allow %q: Access-Control-Allow-Headers = %q",
+				want, rec.Header().Get("Access-Control-Allow-Headers"))
+		}
+	}
+}
+
+func TestCORSPreflightFromAnotherOriginAllowsNothing(t *testing.T) {
+	h := WithCORS(okHandler(), []string{"https://ui.example"})
+
+	req := httptest.NewRequest(http.MethodOptions, "/v1/payloads", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	req.Header.Set("Access-Control-Request-Headers", "authorization")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	for _, name := range []string{"Access-Control-Allow-Origin", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods"} {
+		if got := rec.Header().Get(name); got != "" {
+			t.Errorf("%s = %q for an origin that is not listed", name, got)
+		}
 	}
 }

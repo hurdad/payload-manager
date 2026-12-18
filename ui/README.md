@@ -10,7 +10,7 @@ A Svelte 5 single-page app for browsing and operating a payload-manager. It talk
 | **Streams** | Create and delete streams, append and read entries, manage consumer-group offsets |
 | **Admin** | Per-tier capacity and usage (GPU, RAM, disk, cold, object) with totals |
 
-On an authenticated deployment, paste a bearer token into the token field. The UI sends it as `Authorization: Bearer …`, and the gateway forwards it to the server. The token is kept in `sessionStorage`, scoped to the tab and gone when the tab closes, never in `localStorage`. The theme, sidebar state, tier and label filters, and the streams you have opened are remembered in `localStorage` (`pm-ui-*`, `pm-tier-filter`, `pm-label-filter`, `pm-streams`).
+On an authenticated deployment, paste a bearer token into the token field. The UI sends it as `Authorization: Bearer …`, and the gateway forwards it to the server. That includes downloads: the download button fetches the payload with the token and then saves it, since a plain link cannot carry one. The payload is held in the tab's memory on the way, so for one of several gigabytes use `curl` or a client library instead. The token is kept in `sessionStorage`, scoped to the tab and gone when the tab closes, never in `localStorage`. The theme, sidebar state, tier and label filters, and the streams you have opened are remembered in `localStorage` (`pm-ui-*`, `pm-tier-filter`, `pm-label-filter`, `pm-streams`).
 
 ## Layout
 
@@ -73,4 +73,4 @@ Layer `docker/docker-compose.e2e.cuda.yml` on top to include the GPU-tier tests 
 
 ## API changes
 
-The UI calls the API by hand in `src/lib/api.js`. When a route or field changes in the protos or `../gateway/api_config.yaml`, regenerate the gateway (`make generate` in `../gateway`) and update `api.js` to match. `../gateway/openapi/apidocs.swagger.json` is the reference for every route and field.
+The UI calls the API by hand in `src/lib/api.js`. When a route or field changes in the protos (the routes are the `google.api.http` options there), regenerate the gateway (`make generate` in `../gateway`) and update `api.js` to match. `../gateway/openapi/apidocs.swagger.json` is the reference for every route and field.

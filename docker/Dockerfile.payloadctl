@@ -67,7 +67,11 @@ RUN sed -i 's/^Components: main$/Components: main universe/' /etc/apt/sources.li
     && rm -rf /var/lib/apt/lists/*
 
 # upgrade and pebble: see docker/Dockerfile.
-RUN apt-get update \
+# APT_REFRESH: see docker/Dockerfile. Declared here, in the runtime stage, so
+# that it never invalidates the compile stage.
+ARG APT_REFRESH=""
+RUN : "apt refresh: ${APT_REFRESH}" \
+    && apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -f /usr/bin/pebble \
     && apt-get install -y --no-install-recommends \

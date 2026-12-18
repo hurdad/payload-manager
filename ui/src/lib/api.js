@@ -72,6 +72,28 @@ function authHeaders() {
   return authToken ? { Authorization: `Bearer ${authToken}` } : {};
 }
 
+/** The message a failed response is reported with. */
+async function errorMessage(res) {
+  let msg = `HTTP ${res.status}`;
+  // The download endpoint answers errors in plain text, the API in JSON.
+  try {
+    const text = (await res.text()).trim();
+    try { msg = JSON.parse(text).message || msg; } catch { if (text) msg = text; }
+  } catch {}
+  if (res.status === 401) {
+    msg = authToken
+      ? 'Not authorized — the token was rejected. It may have expired.'
+      : 'Not authorized — this deployment requires a token. Set one above.';
+  }
+  return msg;
+}
+
+/** The filename in a Content-Disposition header, or ''. */
+export function filenameFromDisposition(header) {
+  const m = /filename="?([^";]+)"?/i.exec(header || '');
+  return m ? m[1] : '';
+}
+
 /// Single request path. Returns the parsed body and the Response, because a
 /// couple of callers need a header off it — previously one of them duplicated
 /// this whole function to get at Date, and the two copies could drift.
@@ -80,16 +102,7 @@ async function request(path, options = {}) {
     ...options,
     headers: { 'Content-Type': 'application/json', ...authHeaders(), ...options.headers },
   });
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try { const e = await res.json(); msg = e.message || msg; } catch {}
-    if (res.status === 401) {
-      msg = authToken
-        ? 'Not authorized — the token was rejected. It may have expired.'
-        : 'Not authorized — this deployment requires a token. Set one above.';
-    }
-    throw new Error(msg);
-  }
+  if (!res.ok) throw new Error(await errorMessage(res));
   const data = res.status === 204 ? null : await res.json();
   return { data, res };
 }
@@ -201,6 +214,22 @@ export const api = {
 
   releaseLease: (leaseId) =>
     apiFetch(`/v1/leases/${toURLSafe(leaseId)}`, { method: 'DELETE' }),
+
+  // Fetches a payload's bytes; resolves to { blob, filename }.
+  //
+  // This goes through fetch, with the same Authorization header as every other
+  // call, because a link cannot carry one: the download used to be a plain
+  // <a href>, which the browser requests without the token, so on a server
+  // with auth on it was the one action that answered 401. The price is that
+  // the payload is held in memory on its way to the file.
+  download: async (id) => {
+    const res = await fetch(`/v1/payloads/${toURLSafe(id)}/download`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(await errorMessage(res));
+    return {
+      blob: await res.blob(),
+      filename: filenameFromDisposition(res.headers.get('Content-Disposition')),
+    };
+  },
 
   // Admin
   stats: () => apiFetch('/v1/admin/stats'),

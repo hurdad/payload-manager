@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { fmtBytes } from '../lib/fmt.js';
   import { base64ToUuid } from '../lib/uuid.js';
-  import { api, toURLSafe } from '../lib/api.js';
+  import { api } from '../lib/api.js';
 
   let payloads = [];
   let loading = true;
@@ -310,7 +310,34 @@
     runAction(p.id.value, () => api.prefetch(p.id.value, 'TIER_RAM'), 'Prefetch');
   }
 
-  function downloadUrl(id) { return `/v1/payloads/${toURLSafe(id)}/download`; }
+  // Hands a fetched payload to the browser as a file download.
+  function saveBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    // Revoked a little later: the click only queues the download.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+
+  // Not runAction: a download changes nothing, so there is no list to reload
+  // and no "done" to report; the browser shows the file.
+  async function handleDownload(p) {
+    const id = p.id.value;
+    actionBusy = { ...actionBusy, [id]: true };
+    actionMsg = { ...actionMsg, [id]: null };
+    try {
+      const { blob, filename } = await api.download(id);
+      saveBlob(blob, filename || `payload-${base64ToUuid(id)}.bin`);
+    } catch (e) {
+      actionMsg = { ...actionMsg, [id]: { err: e.message } };
+    } finally {
+      actionBusy = { ...actionBusy, [id]: false };
+    }
+  }
 
   function fmtPlacement(snap) {
     if (!snap?.payloadDescriptor) return null;
@@ -403,10 +430,9 @@
               </td>
               <td class="actions-cell" on:click|stopPropagation>
                 <!-- Download -->
-                <a class="action-btn" href={downloadUrl(p.id?.value)} target="_blank"
-                   title={p.tier !== 'TIER_DISK_HOT' && p.tier !== 'TIER_DISK_COLD' && p.tier !== 'TIER_OBJECT' ? 'Download (will spill to disk)' : 'Download'}>
-                  ↓
-                </a>
+                <button class="action-btn" data-action="download"
+                  title={p.tier === 'TIER_GPU' ? 'Download (GPU memory cannot be read: spill it to RAM or disk first)' : 'Download'}
+                  disabled={busy(p.id?.value)} on:click={() => handleDownload(p)}>↓</button>
                 <!-- Spill to any tier below -->
                 {#each tiersBelow(p.tier) as t}
                   <button class="action-btn" title="Spill to {tierLabel(t)}"
