@@ -81,7 +81,7 @@ test.describe('Streams page', () => {
     await ensureStream(page);
 
     await page.locator('.stream-item', { hasText: STREAM }).click();
-    await page.locator('input[placeholder="Payload ID (base64 or UUID)"]').fill(p.raw);
+    await page.locator('input[placeholder="Payload ID (UUID or base64)"]').fill(p.raw);
     await page.locator('button', { hasText: 'Append' }).click();
     await expect(page.locator('.success-msg', { hasText: 'Appended' })).toBeVisible({ timeout: 8000 });
 
@@ -126,7 +126,7 @@ test.describe('Streams page', () => {
     // ensure at least one entry
     const entries = await page.locator('table tbody tr').count();
     if (entries === 0) {
-      await page.locator('input[placeholder="Payload ID (base64 or UUID)"]').fill(p.raw);
+      await page.locator('input[placeholder="Payload ID (UUID or base64)"]').fill(p.raw);
       await page.locator('button', { hasText: 'Append' }).click();
       await expect(page.locator('.success-msg', { hasText: 'Appended' })).toBeVisible({ timeout: 8000 });
     }
@@ -180,5 +180,50 @@ test.describe('Streams page', () => {
     } finally {
       await deleteStream(ns, name);
     }
+  });
+
+  // A UUID is how every log line and the Payloads page spell an id. In a
+  // request body the gateway does not convert it, so the UI has to.
+  test('appending by UUID adds the entry', async ({ page }) => {
+    const p = await createPayload(8);
+    const hex = Buffer.from(p.raw, 'base64').toString('hex');
+    const uuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    try {
+      await ensureStream(page);
+      await page.locator('.stream-item', { hasText: STREAM }).click();
+      await page.locator('input[placeholder="Payload ID (UUID or base64)"]').fill(uuid);
+      await page.locator('button', { hasText: 'Append' }).click();
+      await expect(page.locator('.success-msg', { hasText: 'Appended' })).toBeVisible({ timeout: 8000 });
+      await expect(page.locator('table tbody td.mono', { hasText: uuid }).first()).toBeVisible();
+    } finally {
+      await deletePayload(p.raw);
+    }
+  });
+
+  test('text that is not a payload id is refused before it is sent', async ({ page }) => {
+    await ensureStream(page);
+    await page.locator('.stream-item', { hasText: STREAM }).click();
+    await page.locator('input[placeholder="Payload ID (UUID or base64)"]').fill('not-an-id');
+    await page.locator('button', { hasText: 'Append' }).click();
+    await expect(page.locator('.append-section .error-msg')).toContainText('Not a payload id');
+  });
+
+  test('an emptied offset field loads from the start', async ({ page }) => {
+    await ensureStream(page);
+    await page.locator('.stream-item', { hasText: STREAM }).click();
+    await page.locator('input[aria-label="Start offset"]').fill('');
+    const asked = page.waitForRequest((r) => r.url().includes('/entries?'));
+    await page.locator('button', { hasText: '↺ Load' }).click();
+    expect((await asked).url()).toContain('startOffset=0');
+    await expect(page.locator('.stream-content .error-msg')).toHaveCount(0);
+  });
+
+  test('a stored stream list that does not parse does not stop the page', async ({ page }) => {
+    await page.evaluate(() => localStorage.setItem('pm-streams', '{broken'));
+    await page.reload();
+    await page.locator('.nav-item', { hasText: 'Streams' }).click();
+    await expect(page.locator('h2')).toHaveText('Streams');
+    await expect(page.locator('.empty-hint')).toBeVisible();
+    await page.evaluate(() => localStorage.removeItem('pm-streams'));
   });
 });

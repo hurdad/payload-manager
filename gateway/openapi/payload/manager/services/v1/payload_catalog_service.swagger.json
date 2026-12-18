@@ -1111,6 +1111,10 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "True while a Pin holds the payload (PayloadCatalogService.Pin), until\nUnpin or the pin's duration runs out."
         }
       },
       "description": "Summary row returned by ListPayloads."

@@ -1,9 +1,13 @@
 <script>
   import { api } from '../lib/api.js';
-  import { base64ToUuid } from '../lib/uuid.js';
+  import { base64ToUuid, payloadIdFromInput } from '../lib/uuid.js';
+  import { loadJSON, save } from '../lib/storage.js';
 
-  // Persisted stream list
-  let streams = JSON.parse(localStorage.getItem('pm-streams') || '[]');
+  // Persisted stream list. The server has no call that lists streams, so the
+  // list is this browser's own. Entries that are not a namespace and a name
+  // are dropped: one bad value used to stop the page from loading.
+  let streams = loadJSON('pm-streams', [], Array.isArray)
+    .filter((s) => s && typeof s.namespace === 'string' && typeof s.name === 'string');
   // e.g. [{ namespace: 'default', name: 'my-stream' }]
 
   let newNs = 'default';
@@ -27,7 +31,7 @@
   let appendError = '';
   let appendOk = '';
 
-  function saveStreams() { localStorage.setItem('pm-streams', JSON.stringify(streams)); }
+  function saveStreams() { save('pm-streams', JSON.stringify(streams)); }
 
   async function createStream() {
     createError = ''; createOk = '';
@@ -67,7 +71,9 @@
     entriesError = '';
     consumerError = '';
     try {
-      const res = await api.readStream(selected.namespace, selected.name, startOffset, maxEntries);
+      // An emptied number field binds null, which went out as startOffset=null.
+      const from = Number.isFinite(startOffset) && startOffset >= 0 ? Math.floor(startOffset) : 0;
+      const res = await api.readStream(selected.namespace, selected.name, from, maxEntries);
       entries = res?.entries || [];
     } catch (e) {
       entriesError = e.message;
@@ -87,8 +93,10 @@
   async function appendEntry() {
     appendError = ''; appendOk = '';
     if (!appendPayloadId.trim()) { appendError = 'Payload ID required'; return; }
+    const id = payloadIdFromInput(appendPayloadId);
+    if (!id) { appendError = 'Not a payload id: use a UUID, or base64 of 16 bytes'; return; }
     try {
-      await api.appendStream(selected.namespace, selected.name, [appendPayloadId.trim()]);
+      await api.appendStream(selected.namespace, selected.name, [id]);
       appendOk = 'Appended';
       appendPayloadId = '';
       await loadEntries();
@@ -125,8 +133,8 @@
     <div class="stream-sidebar">
       <div class="card create-card">
         <div class="form-title">New Stream</div>
-        <input bind:value={newNs} placeholder="Namespace" style="width:100%; margin-bottom:0.4rem;" />
-        <input bind:value={newName} placeholder="Name" style="width:100%; margin-bottom:0.6rem;"
+        <input bind:value={newNs} placeholder="Namespace" aria-label="Namespace" style="width:100%; margin-bottom:0.4rem;" />
+        <input bind:value={newName} placeholder="Name" aria-label="Stream name" style="width:100%; margin-bottom:0.6rem;"
           on:keydown={(e) => e.key === 'Enter' && createStream()} />
         <div class="btn-row">
           <button class="btn-primary" on:click={createStream} disabled={!newNs || !newName}>Create</button>
@@ -144,7 +152,7 @@
           <div class="stream-item" class:active={selected === s} role="button" tabindex="0"
             on:click={() => selectStream(s)} on:keydown={(e) => e.key === 'Enter' && selectStream(s)}>
             <div class="stream-name">{s.namespace}/<strong>{s.name}</strong></div>
-            <button class="btn-danger icon-action" on:click|stopPropagation={() => deleteStream(s)} title="Delete stream">×</button>
+            <button class="btn-danger icon-action" on:click|stopPropagation={() => deleteStream(s)} title="Delete stream" aria-label="Delete stream {s.namespace}/{s.name}">×</button>
           </div>
         {/each}
       </div>
@@ -158,8 +166,8 @@
         <div class="viewer-header">
           <span class="stream-path">{selected.namespace}/{selected.name}</span>
           <div class="viewer-controls">
-            <input type="number" bind:value={startOffset} min="0" style="width:80px" />
-            <select bind:value={maxEntries}>
+            <input type="number" bind:value={startOffset} min="0" style="width:80px" aria-label="Start offset" />
+            <select bind:value={maxEntries} aria-label="Entries to load">
               <option value={20}>20</option>
               <option value={50}>50</option>
               <option value={100}>100</option>
@@ -196,7 +204,7 @@
 
           <!-- Consumer group / commit -->
           <div class="consumer-row">
-            <input bind:value={consumerGroup} placeholder="Consumer group" style="width:140px" />
+            <input bind:value={consumerGroup} placeholder="Consumer group" aria-label="Consumer group" style="width:140px" />
             <button on:click={commitOffset} disabled={!entries || entries.length === 0}>Commit last offset</button>
             {#if committedOffset !== null}
               <span class="muted">Committed: {committedOffset}</span>
@@ -209,7 +217,7 @@
         <div class="append-section card">
           <div class="form-title">Append Entry</div>
           <div class="append-row">
-            <input bind:value={appendPayloadId} placeholder="Payload ID (base64 or UUID)" style="flex:1"
+            <input bind:value={appendPayloadId} placeholder="Payload ID (UUID or base64)" aria-label="Payload ID" style="flex:1"
               on:keydown={(e) => e.key === 'Enter' && appendEntry()} />
             <button class="btn-primary" on:click={appendEntry}>Append</button>
           </div>

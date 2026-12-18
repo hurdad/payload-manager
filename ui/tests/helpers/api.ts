@@ -111,3 +111,26 @@ export async function listPayloads(
   const res = await apiFetch(`/v1/payloads${qs ? `?${qs}` : ''}`);
   return { payloads: res?.payloads ?? [], totalCount: res?.totalCount ?? 0, nextPageToken: res?.nextPageToken ?? '' };
 }
+
+/** Takes a read lease on a payload; resolves to the lease id as the API returns it. */
+export async function acquireLease(id: string): Promise<string> {
+  const res = await apiFetch(`/v1/payloads/${toURLSafe(id)}/lease`, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'LEASE_MODE_READ', minLeaseDurationMs: '60000' }),
+  });
+  return res.leaseId.value;
+}
+
+export async function releaseLease(leaseId: string) {
+  try {
+    await apiFetch(`/v1/leases/${toURLSafe(leaseId)}`, { method: 'DELETE' });
+  } catch {}
+}
+
+/** Records that `child` was made from `parent`. */
+export async function addLineage(child: string, parent: string, operation: string, role: string) {
+  await apiFetch(`/v1/payloads/${toURLSafe(child)}/lineage`, {
+    method: 'POST',
+    body: JSON.stringify({ parents: [{ parent: { value: parent }, operation, role }] }),
+  });
+}

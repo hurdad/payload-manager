@@ -126,7 +126,7 @@ func main() {
 	} else {
 		log.Printf("CORS enabled for %v", origins)
 	}
-	handler := instrumentHandler(middleware.WithUUIDPathRewrite(middleware.WithCORS(middleware.WithBodyLimit(rootMux, *maxBodyBytes), origins)))
+	handler := instrumentHandler(middleware.WithSecurityHeaders(middleware.WithUUIDPathRewrite(middleware.WithCORS(middleware.WithBodyLimit(rootMux, *maxBodyBytes), origins))))
 
 	srv := newHTTPServer(*httpAddr, handler)
 

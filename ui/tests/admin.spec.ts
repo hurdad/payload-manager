@@ -47,4 +47,25 @@ test.describe('Admin page', () => {
     const countText = await firstCard.locator('.stat-value').first().textContent();
     expect(countText).toMatch(/^\d+$/);
   });
+
+  test('lists the rings the server reports', async ({ page }) => {
+    await page.route('**/v1/admin/stats', (route) => route.fulfill({ json: {
+      payloadsRam: '2', bytesRam: '2048',
+      rings: [{ ringId: 'iq', slotsTotal: 8, slotsAvailable: 5, slotsWriting: 1, slotsLeased: 2,
+        leasesActive: '3', slotsReclaimed: '4', slotCapacityBytes: '1048576' }],
+    } }));
+    await page.locator('button', { hasText: 'Refresh' }).click();
+    const cells = page.getByTestId('rings-table').locator('tbody tr').first().locator('td');
+    await expect(cells.nth(0)).toHaveText('iq');
+    await expect(cells.nth(1)).toHaveText('5 of 8');
+    await expect(cells.nth(4)).toHaveText('3');
+    await expect(cells.nth(6)).toHaveText('1.0 MB');
+  });
+
+  test('shows no ring table when there are no rings', async ({ page }) => {
+    await page.route('**/v1/admin/stats', (route) => route.fulfill({ json: { rings: [] } }));
+    await page.locator('button', { hasText: 'Refresh' }).click();
+    await expect(page.locator('.tier-card')).toHaveCount(5);
+    await expect(page.getByTestId('rings-table')).toHaveCount(0);
+  });
 });

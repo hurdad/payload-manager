@@ -3,21 +3,19 @@
   import { fmtBytes } from '../lib/fmt.js';
   import { base64ToUuid } from '../lib/uuid.js';
   import { api } from '../lib/api.js';
+  import { load, loadJSON, save } from '../lib/storage.js';
 
   let payloads = [];
   let loading = true;
   let error = '';
-  let tierFilter = localStorage.getItem('pm-tier-filter') ?? '';
+  let tierFilter = load('pm-tier-filter');
   // Label selector: { key: value }; a payload must carry all of them.
   let labelFilter = loadLabelFilter();
   let labelFilterInput = '';
   let labelFilterError = '';
 
   function loadLabelFilter() {
-    try {
-      const v = JSON.parse(localStorage.getItem('pm-label-filter') ?? '{}');
-      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-    } catch { return {}; }
+    return loadJSON('pm-label-filter', {}, (v) => v && typeof v === 'object' && !Array.isArray(v));
   }
 
   // "key=value" -> [key, value], or null. The server validates the key.
@@ -29,7 +27,7 @@
 
   function setLabelFilter(next) {
     labelFilter = next;
-    localStorage.setItem('pm-label-filter', JSON.stringify(next));
+    save('pm-label-filter', JSON.stringify(next));
     resetPagination();
     refresh();
   }
@@ -92,7 +90,7 @@
   let selectedId = null;
   let detailTab = 'snapshot';
   let snapshot = null;
-  let lineage = null;
+  let lineage = null;       // { parents: [...], children: bool }
   let detailError = '';
   let detailLoading = false;
 
@@ -148,26 +146,36 @@
     if (isNaN(ts)) return '—';
     const now = serverNow != null ? serverNow + (Date.now() - fetchedAt) : Date.now();
     const diff = now - ts;
-    if (diff < 0) return '—';
-    const s = Math.floor(diff / 1000);
+    // The server's clock comes from a Date header, which has whole seconds:
+    // a payload made in the last second looks up to a second in the future.
+    if (diff < -5000) return '—';
+    const s = Math.max(0, Math.floor(diff / 1000));
     if (s < 60) return `${s}s`;
     if (s < 3600) return `${Math.floor(s/60)}m`;
     if (s < 86400) return `${Math.floor(s/3600)}h`;
     return `${Math.floor(s/86400)}d`;
   }
 
+  // Each request is numbered, and only the answer to the newest one is used.
+  // The poll and a click on a filter or a page overlap all the time, and the
+  // older answer, arriving last, used to put the previous filter's rows back.
+  let refreshSeq = 0;
+
   async function refresh() {
+    const seq = ++refreshSeq;
     try {
-      error = '';
       const res = await api.listPayloads(tierFilter || undefined, 50, pageToken, labelFilter);
+      if (seq !== refreshSeq) return;
+      error = '';
       payloads       = res?.payloads ?? [];
       totalCount     = res?.totalCount ?? 0;
       nextPageToken  = res?.nextPageToken ?? '';
       if (res?.serverNow) { serverNow = res.serverNow; fetchedAt = Date.now(); }
     } catch (e) {
+      if (seq !== refreshSeq) return;
       error = e.message;
     } finally {
-      loading = false;
+      if (seq === refreshSeq) loading = false;
     }
   }
 
@@ -199,7 +207,14 @@
     pageOffset = 0;
   }
 
-  onMount(() => { refresh(); interval = setInterval(refresh, 5000); });
+  // Not while the tab is hidden; it catches up when it is shown again.
+  function poll() { if (!document.hidden) refresh(); }
+  onMount(() => {
+    refresh();
+    interval = setInterval(poll, 5000);
+    document.addEventListener('visibilitychange', poll);
+  });
+  onDestroy(() => document.removeEventListener('visibilitychange', poll));
   onDestroy(() => clearInterval(interval));
 
   async function selectPayload(id) {
@@ -221,7 +236,14 @@
       if (tab === 'snapshot') {
         snapshot = await api.snapshot(selectedId);
       } else if (tab === 'lineage') {
-        lineage = await api.lineage(selectedId, false, 10);
+        // Upstream: each edge names a parent, which is all an edge carries.
+        // The downstream walk returns edges too, but an edge has no child id,
+        // so it can say that there are payloads made from this one, not which.
+        const [up, down] = await Promise.all([
+          api.lineage(selectedId, true, 10),
+          api.lineage(selectedId, false, 1),
+        ]);
+        lineage = { parents: up?.edges ?? [], truncated: !!up?.truncated, children: (down?.edges ?? []).length };
       } else if (tab === 'metadata') {
         // No GET metadata endpoint — restore cached draft or start empty
         const cached = metaCache[selectedId];
@@ -241,8 +263,17 @@
     metaCache = { ...metaCache, [id]: { raw: metaRaw, schema: metaSchema, source: metaSource } };
   }
 
+  // The server takes a JSON document or nothing. Checked here so the message
+  // says where the text goes wrong, which the server's does not.
+  function metaProblem() {
+    if (metaRaw.trim() === '') return '';
+    try { JSON.parse(metaRaw); return ''; } catch (e) { return `Error: not JSON (${e.message})`; }
+  }
+
   async function saveMetadata(id) {
-    metaSaving = true; metaMsg = '';
+    metaMsg = metaProblem();
+    if (metaMsg) return;
+    metaSaving = true;
     try {
       await api.updateMetadata(id, metaRaw, metaSchema);
       metaMsg = 'Saved';
@@ -254,7 +285,9 @@
   }
 
   async function appendEvent(id) {
-    metaSaving = true; metaMsg = '';
+    metaMsg = metaProblem();
+    if (metaMsg) return;
+    metaSaving = true;
     try {
       await api.appendMetadataEvent(id, metaRaw, metaSource);
       metaMsg = 'Event appended';
@@ -286,7 +319,12 @@
 
   function handleDelete(p) {
     const uuid = base64ToUuid(p.id.value);
-    if (!confirm(`Delete payload ${uuid}?\nThis is irreversible.`)) return;
+    // The delete is forced: it goes through with readers on the payload.
+    const leases = p.activeLeases ?? 0;
+    const readers = leases > 0
+      ? `\n${leases} active lease${leases === 1 ? '' : 's'}: whoever is reading it loses it.`
+      : '';
+    if (!confirm(`Delete payload ${uuid}?${readers}\nThis is irreversible.`)) return;
     runAction(p.id.value, () => api.deletePayload(p.id.value, true), 'Delete');
   }
 
@@ -325,8 +363,13 @@
 
   // Not runAction: a download changes nothing, so there is no list to reload
   // and no "done" to report; the browser shows the file.
+  const DOWNLOAD_WARN_BYTES = 512 * 1024 * 1024;
+
   async function handleDownload(p) {
     const id = p.id.value;
+    // The browser holds the whole payload in memory on its way to the file.
+    if (Number(p.sizeBytes) > DOWNLOAD_WARN_BYTES &&
+        !confirm(`This payload is ${fmtBytes(p.sizeBytes)}. The browser holds all of it in memory while it downloads, and the tab may run out. Download anyway?`)) return;
     actionBusy = { ...actionBusy, [id]: true };
     actionMsg = { ...actionMsg, [id]: null };
     try {
@@ -342,10 +385,19 @@
   function fmtPlacement(snap) {
     if (!snap?.payloadDescriptor) return null;
     const pd = snap.payloadDescriptor;
-    if (pd.disk) return { tier: 'DISK', info: `Path: ${pd.disk.path}\nOffset: ${pd.disk.offsetBytes} B\nLength: ${fmtBytes(pd.disk.lengthBytes)}` };
-    if (pd.ram)  return { tier: 'RAM',  info: `SHM: ${pd.ram.shmName}\nLength: ${fmtBytes(pd.ram.lengthBytes)}` };
-    if (pd.gpu)  return { tier: 'GPU',  info: `Device: ${pd.gpu.deviceId ?? 0}\nLength: ${fmtBytes(pd.gpu.lengthBytes)}` };
+    // Named after the tier, so hot and cold disk are told apart.
+    const tier = tierLabel(pd.tier);
+    if (pd.disk) return { tier, info: `Path: ${pd.disk.path}\nOffset: ${pd.disk.offsetBytes} B\nLength: ${fmtBytes(pd.disk.lengthBytes)}` };
+    if (pd.ram)  return { tier, info: `SHM: ${pd.ram.shmName}\nLength: ${fmtBytes(pd.ram.lengthBytes)}` };
+    if (pd.gpu)  return { tier, info: `Device: ${pd.gpu.deviceId ?? 0}\nLength: ${fmtBytes(pd.gpu.lengthBytes)}` };
+    // A descriptor has no location for the object tier.
+    if (pd.tier === 'TIER_OBJECT') return { tier, info: 'In the object store. The descriptor carries no local placement for it.' };
     return null;
+  }
+
+  function rowKey(e, id) {
+    if (e.target !== e.currentTarget) return; // a key pressed on a button in the row
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectPayload(id); }
   }
 </script>
 
@@ -358,11 +410,12 @@
           <button
             class="tier-tab"
             class:active={tierFilter === t}
-            on:click={() => { tierFilter = t; localStorage.setItem('pm-tier-filter', t); resetPagination(); refresh(); }}
+            aria-pressed={tierFilter === t}
+            on:click={() => { tierFilter = t; save('pm-tier-filter', t); resetPagination(); refresh(); }}
           >{TIER_LABELS[t]}</button>
         {/each}
       </div>
-      <button on:click={refresh} title="Refresh">↺</button>
+      <button on:click={refresh} title="Refresh" aria-label="Refresh">↺</button>
     </div>
   </div>
 
@@ -400,8 +453,9 @@
             <th>Tier</th>
             <th>State</th>
             <th>Size</th>
-            <th class="sortable-th" on:click={toggleAgeSort}>
-              Age {sortDir === 'desc' ? '↓' : '↑'}
+            <th class="sortable-th" aria-sort={sortDir === 'desc' ? 'descending' : 'ascending'}>
+              <button class="sort-btn" on:click={toggleAgeSort}
+                title="Sort by age">Age {sortDir === 'desc' ? '↓' : '↑'}</button>
             </th>
             <th>Leases</th>
             <th>Labels</th>
@@ -411,26 +465,35 @@
         <tbody>
           {#each sortedPayloads as p (p.id?.value)}
             {@const uuid = base64ToUuid(p.id?.value ?? '')}
-            {@const pinned = p.noEvict || p.pinned}
+            {@const pinned = !!p.pinned}
             <tr
               class="payload-row"
               class:selected={selectedId === p.id?.value}
+              tabindex="0"
+              aria-expanded={selectedId === p.id?.value}
               on:click={() => selectPayload(p.id?.value)}
+              on:keydown={(e) => rowKey(e, p.id?.value)}
             >
               <td class="mono uuid-cell" title={uuid}>{uuid}</td>
               <td><span class="badge {tierClass(p.tier)}">{tierLabel(p.tier)}</span></td>
               <td><span class="badge {stateClass(p.state)}">{stateLabel(p.state)}</span></td>
-              <td>{fmtBytes(p.sizeBytes)}</td>
+              <td class="nowrap">{fmtBytes(p.sizeBytes)}</td>
               <td class="muted">{fmtAge(p.createdAtMs)}</td>
-              <td class="muted">{p.activeLeaseCount ?? 0}</td>
-              <td class="labels-cell" on:click|stopPropagation>
+              <td class="muted" data-testid="lease-count">{p.activeLeases ?? 0}</td>
+              <!-- The flex boxes are inside the cells: a cell that is itself
+                   display:flex stops being a table cell, and Labels and
+                   Actions then shared one column, one under the other. -->
+              <td on:click|stopPropagation>
+                <div class="labels-cell">
                 {#each sortedEntries(p.labels) as [k, v] (k)}
                   <button class="label-chip" title="Show only {k}={v}" on:click={() => addLabelFilter(k, v)}>{k}={v}</button>
                 {/each}
+                </div>
               </td>
-              <td class="actions-cell" on:click|stopPropagation>
+              <td on:click|stopPropagation>
+                <div class="actions-cell">
                 <!-- Download -->
-                <button class="action-btn" data-action="download"
+                <button class="action-btn" data-action="download" aria-label="Download"
                   title={p.tier === 'TIER_GPU' ? 'Download (GPU memory cannot be read: spill it to RAM or disk first)' : 'Download'}
                   disabled={busy(p.id?.value)} on:click={() => handleDownload(p)}>↓</button>
                 <!-- Spill to any tier below -->
@@ -443,19 +506,21 @@
                   <button class="action-btn" title="Promote to {tierLabel(t)}"
                     disabled={busy(p.id?.value)} on:click={() => handlePromote(p, t)}>⬆{tierLabel(t)}</button>
                 {/each}
-                <!-- Prefetch -->
-                <button class="action-btn" title="Prefetch to RAM"
-                  disabled={busy(p.id?.value)} on:click={() => handlePrefetch(p)}>⟳</button>
+                <!-- Prefetch: nothing to fetch for what is in RAM or above already -->
+                {#if p.tier !== 'TIER_RAM' && p.tier !== 'TIER_GPU'}
+                  <button class="action-btn" title="Prefetch to RAM" aria-label="Prefetch to RAM"
+                    disabled={busy(p.id?.value)} on:click={() => handlePrefetch(p)}>⟳</button>
+                {/if}
                 <!-- Pin / Unpin -->
                 {#if pinned}
-                  <button class="action-btn active" title="Unpin"
+                  <button class="action-btn active" title="Unpin" aria-label="Unpin" aria-pressed="true"
                     disabled={busy(p.id?.value)} on:click={() => handleUnpin(p)}>📌</button>
                 {:else}
-                  <button class="action-btn" title="Pin"
+                  <button class="action-btn" title="Pin" aria-label="Pin" aria-pressed="false"
                     disabled={busy(p.id?.value)} on:click={() => handlePin(p)}>📌</button>
                 {/if}
                 <!-- Delete -->
-                <button class="action-btn danger" title="Delete"
+                <button class="action-btn danger" title="Delete" aria-label="Delete"
                   disabled={busy(p.id?.value)} on:click={() => handleDelete(p)}>✕</button>
 
                 {#if actionMsg[p.id?.value]}
@@ -465,6 +530,7 @@
                     <span class="action-status err">{actionMsg[p.id?.value].err}</span>
                   {/if}
                 {/if}
+                </div>
               </td>
             </tr>
 
@@ -497,7 +563,7 @@
                             <span class="badge {stateClass(p.state)}">{stateLabel(p.state)}</span>
                           </div>
                           <div class="kv"><span class="kk">Size</span><span class="kv-val">{fmtBytes(p.sizeBytes)}</span></div>
-                          <div class="kv"><span class="kk">Active Leases</span><span class="kv-val">{p.activeLeaseCount ?? 0}</span></div>
+                          <div class="kv"><span class="kk">Active Leases</span><span class="kv-val">{p.activeLeases ?? 0}</span></div>
                           <div class="kv"><span class="kk">Pinned</span><span class="kv-val">{pinned ? 'Yes' : 'No'}</span></div>
                           <div class="kv"><span class="kk">Created</span><span class="kv-val">{p.createdAtMs && p.createdAtMs !== '0' ? new Date(parseInt(p.createdAtMs)).toLocaleString() : '—'}</span></div>
                         </div>
@@ -510,21 +576,25 @@
                       </div>
 
                     {:else if detailTab === 'lineage'}
-                      {#if !lineage?.edges || lineage.edges.length === 0}
+                      {#if !lineage?.parents || lineage.parents.length === 0}
                         <p class="muted">No lineage edges.</p>
                       {:else}
-                        <table>
-                          <thead><tr><th>Parent ID</th><th>Operation</th><th>Role</th></tr></thead>
+                        <table data-testid="lineage-table">
+                          <thead><tr><th>Made from (parent ID)</th><th>Operation</th><th>Role</th></tr></thead>
                           <tbody>
-                            {#each lineage.edges as e}
+                            {#each lineage.parents as e}
                               <tr>
-                                <td class="mono">{e.parentId?.value ? base64ToUuid(e.parentId.value) : '—'}</td>
-                                <td>{e.operation ?? '—'}</td>
-                                <td>{e.role ?? '—'}</td>
+                                <td class="mono">{e.parent?.value ? base64ToUuid(e.parent.value) : '—'}</td>
+                                <td>{e.operation || '—'}</td>
+                                <td>{e.role || '—'}</td>
                               </tr>
                             {/each}
                           </tbody>
                         </table>
+                        {#if lineage.truncated}<p class="muted">More ancestors than are shown.</p>{/if}
+                      {/if}
+                      {#if lineage?.children}
+                        <p class="muted" data-testid="lineage-children">Other payloads were made from this one. The API does not say which.</p>
                       {/if}
 
                     {:else if detailTab === 'labels'}
@@ -550,8 +620,8 @@
                       <div class="meta-editor">
                         <div class="meta-row">
                           <div class="meta-col">
-                            <label class="field-label" for="meta-raw">Data (raw text / JSON)</label>
-                            <textarea id="meta-raw" bind:value={metaRaw} rows="5" style="width:100%;resize:vertical;font-family:monospace;font-size:12px" placeholder="JSON payload data" on:input={() => updateMetaCache(p.id?.value)}></textarea>
+                            <label class="field-label" for="meta-raw">Data (JSON)</label>
+                            <textarea id="meta-raw" bind:value={metaRaw} rows="5" style="width:100%;resize:vertical;font-family:monospace;font-size:12px" placeholder={'{"key": "value"}'} on:input={() => updateMetaCache(p.id?.value)}></textarea>
                           </div>
                           <div class="meta-col meta-col-sm">
                             <label class="field-label" for="meta-schema">Schema (optional)</label>
@@ -560,6 +630,7 @@
                             <input id="meta-source" bind:value={metaSource} placeholder="source" style="width:100%" />
                           </div>
                         </div>
+                        <p class="muted meta-note">The stored metadata cannot be read back here: the API has no call for it. Update replaces whatever is stored with this text.</p>
                         <div class="meta-actions">
                           <button class="btn-primary" disabled={metaSaving} on:click={() => saveMetadata(p.id?.value)}>Update Metadata</button>
                           <button disabled={metaSaving} on:click={() => appendEvent(p.id?.value)}>Append Event</button>
@@ -633,6 +704,10 @@
     white-space: nowrap;
   }
   .sortable-th:hover { color: var(--accent); }
+  .sort-btn { all: unset; cursor: pointer; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; }
+  .sort-btn:focus-visible, .payload-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .meta-note { margin: 0.5rem 0 0; font-size: 12px; }
+  .nowrap { white-space: nowrap; }
 
   .payload-row { cursor: pointer; }
   .payload-row.selected td { background: color-mix(in srgb, var(--accent) 6%, transparent) !important; }
@@ -670,7 +745,11 @@
   .action-btn:hover { background: var(--button); border-color: var(--buttonBorder); color: var(--text); }
   .action-btn:disabled { opacity: 0.3; cursor: default; }
   .action-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
-  .action-btn.active { color: var(--accent); }
+  /* Shown by a frame: the pin is an emoji, which takes no colour. */
+  .action-btn.active {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
 
   .action-status { font-size: 11px; padding-left: 0.25rem; }
   .action-status.ok { color: var(--success); }

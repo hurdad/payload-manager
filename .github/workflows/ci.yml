@@ -712,6 +712,10 @@ jobs:
       # Svelte compiler diagnostics, accessibility included; warnings fail.
       - run: npm run check
 
+      # The library code under src/lib, with Node's own test runner: ids,
+      # request building, error text, stored settings.
+      - run: npm run test:unit
+
       # High and critical only: a moderate advisory in a dev-only tool should
       # not block a merge, and Dependabot raises those anyway.
       - run: npm audit --audit-level=high

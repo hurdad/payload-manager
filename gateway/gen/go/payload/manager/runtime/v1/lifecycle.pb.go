@@ -401,15 +401,18 @@ func (x *DeleteRequest) GetForce() bool {
 
 // Summary row returned by ListPayloads.
 type PayloadSummary struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            *v1.PayloadID          `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Tier          v1.Tier                `protobuf:"varint,2,opt,name=tier,proto3,enum=payload.manager.core.v1.Tier" json:"tier,omitempty"`
-	State         v1.PayloadState        `protobuf:"varint,3,opt,name=state,proto3,enum=payload.manager.core.v1.PayloadState" json:"state,omitempty"`
-	SizeBytes     uint64                 `protobuf:"varint,4,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
-	CreatedAtMs   uint64                 `protobuf:"varint,5,opt,name=created_at_ms,json=createdAtMs,proto3" json:"created_at_ms,omitempty"` // 0 = unknown (legacy row)
-	ExpiresAtMs   uint64                 `protobuf:"varint,6,opt,name=expires_at_ms,json=expiresAtMs,proto3" json:"expires_at_ms,omitempty"` // 0 = no expiration
-	ActiveLeases  uint32                 `protobuf:"varint,7,opt,name=active_leases,json=activeLeases,proto3" json:"active_leases,omitempty"`
-	Labels        map[string]string      `protobuf:"bytes,8,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Id           *v1.PayloadID          `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Tier         v1.Tier                `protobuf:"varint,2,opt,name=tier,proto3,enum=payload.manager.core.v1.Tier" json:"tier,omitempty"`
+	State        v1.PayloadState        `protobuf:"varint,3,opt,name=state,proto3,enum=payload.manager.core.v1.PayloadState" json:"state,omitempty"`
+	SizeBytes    uint64                 `protobuf:"varint,4,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	CreatedAtMs  uint64                 `protobuf:"varint,5,opt,name=created_at_ms,json=createdAtMs,proto3" json:"created_at_ms,omitempty"` // 0 = unknown (legacy row)
+	ExpiresAtMs  uint64                 `protobuf:"varint,6,opt,name=expires_at_ms,json=expiresAtMs,proto3" json:"expires_at_ms,omitempty"` // 0 = no expiration
+	ActiveLeases uint32                 `protobuf:"varint,7,opt,name=active_leases,json=activeLeases,proto3" json:"active_leases,omitempty"`
+	Labels       map[string]string      `protobuf:"bytes,8,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// True while a Pin holds the payload (PayloadCatalogService.Pin), until
+	// Unpin or the pin's duration runs out.
+	Pinned        bool `protobuf:"varint,9,opt,name=pinned,proto3" json:"pinned,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -498,6 +501,13 @@ func (x *PayloadSummary) GetLabels() map[string]string {
 		return x.Labels
 	}
 	return nil
+}
+
+func (x *PayloadSummary) GetPinned() bool {
+	if x != nil {
+		return x.Pinned
+	}
+	return false
 }
 
 type ListPayloadsRequest struct {
@@ -781,7 +791,7 @@ const file_payload_manager_runtime_v1_lifecycle_proto_rawDesc = "" +
 	"\x12payload_descriptor\x18\x01 \x01(\v2*.payload.manager.core.v1.PayloadDescriptorR\x11payloadDescriptor\"Y\n" +
 	"\rDeleteRequest\x122\n" +
 	"\x02id\x18\x01 \x01(\v2\".payload.manager.core.v1.PayloadIDR\x02id\x12\x14\n" +
-	"\x05force\x18\x02 \x01(\bR\x05force\"\xcb\x03\n" +
+	"\x05force\x18\x02 \x01(\bR\x05force\"\xe3\x03\n" +
 	"\x0ePayloadSummary\x122\n" +
 	"\x02id\x18\x01 \x01(\v2\".payload.manager.core.v1.PayloadIDR\x02id\x121\n" +
 	"\x04tier\x18\x02 \x01(\x0e2\x1d.payload.manager.core.v1.TierR\x04tier\x12;\n" +
@@ -791,7 +801,8 @@ const file_payload_manager_runtime_v1_lifecycle_proto_rawDesc = "" +
 	"\rcreated_at_ms\x18\x05 \x01(\x04R\vcreatedAtMs\x12\"\n" +
 	"\rexpires_at_ms\x18\x06 \x01(\x04R\vexpiresAtMs\x12#\n" +
 	"\ractive_leases\x18\a \x01(\rR\factiveLeases\x12N\n" +
-	"\x06labels\x18\b \x03(\v26.payload.manager.runtime.v1.PayloadSummary.LabelsEntryR\x06labels\x1a9\n" +
+	"\x06labels\x18\b \x03(\v26.payload.manager.runtime.v1.PayloadSummary.LabelsEntryR\x06labels\x12\x16\n" +
+	"\x06pinned\x18\t \x01(\bR\x06pinned\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbe\x02\n" +

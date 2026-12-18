@@ -425,6 +425,9 @@ ListPayloadsResponse CatalogService::ListPayloads(const ListPayloadsRequest& req
       if (ctx_.lease_mgr) {
         entry->set_active_leases(ctx_.lease_mgr->CountActiveLeases(proto_id));
       }
+      if (ctx_.manager) {
+        entry->set_pinned(ctx_.manager->IsPinned(proto_id));
+      }
     }
 
     return resp;

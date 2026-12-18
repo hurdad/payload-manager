@@ -153,6 +153,8 @@ class PayloadManager {
   void Prefetch(const payload::manager::v1::PayloadID& id, payload::manager::v1::Tier target);
   void Pin(const payload::manager::v1::PayloadID& id, uint64_t duration_ms);
   void Unpin(const payload::manager::v1::PayloadID& id);
+  // Whether a Pin holds the payload now. False for an id that is not one.
+  bool IsPinned(const payload::manager::v1::PayloadID& id);
 
  private:
   static payload::util::UUID Key(const payload::manager::v1::PayloadID& id);

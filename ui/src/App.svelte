@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { getAuthToken, setAuthToken } from './lib/api.js';
+  import { load, save } from './lib/storage.js';
   import Payloads from './pages/Payloads.svelte';
   import Streams from './pages/Streams.svelte';
   import Admin from './pages/Admin.svelte';
@@ -16,7 +17,7 @@
 
   function applyTheme(t) {
     theme = t;
-    localStorage.setItem('pm-ui-theme', t);
+    save('pm-ui-theme', t);
     const root = document.documentElement;
     Object.entries(themes[t]).forEach(([k, v]) => root.style.setProperty(`--${k}`, v));
   }
@@ -24,16 +25,16 @@
   function toggleTheme() { applyTheme(theme === 'dark' ? 'light' : 'dark'); }
 
   onMount(() => {
-    const saved = localStorage.getItem('pm-ui-theme');
+    const saved = load('pm-ui-theme');
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    applyTheme(saved || (prefersDark ? 'dark' : 'light'));
-    const savedSidebar = localStorage.getItem('pm-ui-sidebar');
-    if (savedSidebar !== null) sidebarOpen = savedSidebar === 'true';
+    applyTheme(saved === 'dark' || saved === 'light' ? saved : (prefersDark ? 'dark' : 'light'));
+    const savedSidebar = load('pm-ui-sidebar');
+    if (savedSidebar !== '') sidebarOpen = savedSidebar === 'true';
   });
 
   function toggleSidebar() {
     sidebarOpen = !sidebarOpen;
-    localStorage.setItem('pm-ui-sidebar', String(sidebarOpen));
+    save('pm-ui-sidebar', String(sidebarOpen));
   }
 
   function nav(p) { page = p; }
@@ -44,15 +45,21 @@
   // sessionStorage, so it is scoped to the tab.
   let token = getAuthToken();
   let tokenOpen = false;
+  // Counts token changes. The pages are keyed on it, so a new token reloads
+  // what is on screen now: the "Not authorized" of the old one used to stay
+  // until the next poll.
+  let tokenVersion = 0;
 
   function saveToken() {
     setAuthToken(token);
     tokenOpen = false;
+    tokenVersion += 1;
   }
 
   function clearToken() {
     token = '';
     setAuthToken('');
+    tokenVersion += 1;
   }
 
   const navItems = [
@@ -73,14 +80,16 @@
         class="icon-btn"
         class:token-set={token}
         title={token ? 'Bearer token set' : 'No bearer token — set one if this deployment requires authentication'}
+        aria-label={token ? 'Bearer token set; change it' : 'Set a bearer token'}
+        aria-expanded={tokenOpen}
         on:click={() => (tokenOpen = !tokenOpen)}
       >
         {token ? '🔒' : '🔓'}
       </button>
-      <button class="icon-btn" title="Toggle theme" on:click={toggleTheme}>
+      <button class="icon-btn" title="Toggle theme" aria-label="Toggle theme" on:click={toggleTheme}>
         {theme === 'dark' ? '○' : '●'}
       </button>
-      <button class="icon-btn" title="Toggle navigation" on:click={toggleSidebar}>
+      <button class="icon-btn" title="Toggle navigation" aria-label="Toggle navigation" aria-expanded={sidebarOpen} on:click={toggleSidebar}>
         {sidebarOpen ? '›' : '‹'}
       </button>
     </div>
@@ -92,6 +101,7 @@
       <input
         id="pm-token"
         type="password"
+        autocomplete="off"
         bind:value={token}
         placeholder="paste a token; leave empty if this deployment has no authentication"
         on:keydown={(e) => e.key === 'Enter' && saveToken()}
@@ -103,13 +113,15 @@
 
   <div class="body">
     <main>
-      {#if page === 'payloads'}
-        <Payloads />
-      {:else if page === 'streams'}
-        <Streams />
-      {:else}
-        <Admin />
-      {/if}
+      {#key tokenVersion}
+        {#if page === 'payloads'}
+          <Payloads />
+        {:else if page === 'streams'}
+          <Streams />
+        {:else}
+          <Admin />
+        {/if}
+      {/key}
     </main>
 
     <aside class:open={sidebarOpen}>
@@ -118,6 +130,7 @@
           <button
             class="nav-item"
             class:active={page === item.id}
+            aria-current={page === item.id ? 'page' : undefined}
             on:click={() => nav(item.id)}
           >
             <span class="nav-icon">{item.icon}</span>

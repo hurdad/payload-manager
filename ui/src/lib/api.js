@@ -175,7 +175,7 @@ export const api = {
   snapshot: (id) =>
     apiFetch(`/v1/payloads/${toURLSafe(id)}/snapshot`),
 
-  lineage: (id, upstream = false, maxDepth = 10) =>
+  lineage: (id, upstream = true, maxDepth = 10) =>
     apiFetch(`/v1/payloads/${toURLSafe(id)}/lineage?upstream=${upstream}&maxDepth=${maxDepth}`),
 
   updateMetadata: (id, raw, schema = '') =>

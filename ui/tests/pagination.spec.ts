@@ -30,7 +30,9 @@ function makeSummary(i: number, tier = 'TIER_RAM') {
     sizeBytes: '64',
     createdAtMs: String(Date.now() - i * 1000),
     expiresAtMs: '0',
-    activeLeaseCount: 0,
+    activeLeases: 0,
+    pinned: false,
+    labels: {},
   };
 }
 

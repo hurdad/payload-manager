@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
-import { createPayload, deletePayload, listPayloads } from './helpers/api.js';
+import { acquireLease, addLineage, createPayload, deletePayload, listPayloads, releaseLease } from './helpers/api.js';
 
 let testPayloadId: string;
 
@@ -222,39 +222,187 @@ test.describe('Payloads page', () => {
     await page.unroute('**/v1/payloads/*/download');
   });
 
-  test('pin action marks payload as pinned', async ({ page }) => {
-    // Find a RAM payload row that is not already pinned
-    const rows = page.locator('table tbody tr.payload-row');
-    const count = await rows.count();
-    let targetRow = null;
-    for (let i = 0; i < count; i++) {
-      const row = rows.nth(i);
-      const tier = await row.locator('.badge').first().textContent();
-      if (tier?.trim() === 'RAM') {
-        targetRow = row;
-        break;
-      }
+  test('prefetch is offered for a disk payload and not for one in RAM', async ({ page }) => {
+    const onDisk = await createPayload(8, 'TIER_DISK_HOT');
+    const inRam = await createPayload(8, 'TIER_RAM');
+    try {
+      await page.reload();
+      const diskRow = page.locator('tr.payload-row', { hasText: base64ToUuid(onDisk.raw) });
+      const ramRow = page.locator('tr.payload-row', { hasText: base64ToUuid(inRam.raw) });
+      await expect(ramRow).toBeVisible();
+      await expect(ramRow.locator('button[title="Prefetch to RAM"]')).toHaveCount(0);
+
+      await diskRow.locator('button[title="Prefetch to RAM"]').click();
+      await expect(diskRow.locator('.action-status.ok')).toBeVisible({ timeout: 8000 });
+    } finally {
+      await deletePayload(onDisk.raw);
+      await deletePayload(inRam.raw);
     }
-    if (!targetRow) {
-      test.skip();
-      return;
-    }
-    const pinBtn = targetRow.locator('button.action-btn[title="Pin"]');
-    if (await pinBtn.count() === 0) {
-      test.skip();
-      return;
-    }
-    await pinBtn.click();
-    await expect(targetRow.locator('.action-status.ok')).toBeVisible({ timeout: 8000 });
   });
 
-  test('prefetch action completes without error', async ({ page }) => {
+  // ── What the list says about a payload ───────────────────────────────
+  //
+  // These four read fields of the API's answers. The UI read names the API
+  // never sent (activeLeaseCount, noEvict, parentId), every one of them
+  // undefined, and showed 0, "not pinned" and "—" for everything.
+
+  test('the Leases column counts a held lease', async ({ page }) => {
+    const p = await createPayload(8, 'TIER_RAM');
+    const lease = await acquireLease(p.raw);
+    try {
+      await page.reload();
+      const row = page.locator('tr.payload-row', { hasText: base64ToUuid(p.raw) });
+      await expect(row.getByTestId('lease-count')).toHaveText('1');
+      await row.click();
+      await expect(page.locator('.kv', { hasText: 'Active Leases' }).locator('.kv-val')).toHaveText('1');
+    } finally {
+      await releaseLease(lease);
+      await deletePayload(p.raw);
+    }
+  });
+
+  test('a pinned payload shows Unpin, and unpinning brings Pin back', async ({ page }) => {
+    const p = await createPayload(8, 'TIER_RAM');
+    try {
+      await page.reload();
+      const row = page.locator('tr.payload-row', { hasText: base64ToUuid(p.raw) });
+      await row.locator('button[title="Pin"]').click();
+      await expect(row.locator('button[title="Unpin"]')).toBeVisible();
+      await expect(row.locator('button[title="Pin"]')).toHaveCount(0);
+
+      // The list says so by itself, not only this page's memory of the click.
+      await page.reload();
+      await expect(row.locator('button[title="Unpin"]')).toBeVisible();
+      await row.click();
+      await expect(page.locator('.kv', { hasText: 'Pinned' }).locator('.kv-val')).toHaveText('Yes');
+
+      await row.locator('button[title="Unpin"]').click();
+      await expect(row.locator('button[title="Pin"]')).toBeVisible();
+    } finally {
+      await deletePayload(p.raw);
+    }
+  });
+
+  test('the lineage tab names the parents of a payload', async ({ page }) => {
+    const parent = await createPayload(8, 'TIER_RAM');
+    const child = await createPayload(8, 'TIER_RAM');
+    await addLineage(child.raw, parent.raw, 'resample', 'input');
+    try {
+      await page.reload();
+      await page.locator('tr.payload-row', { hasText: base64ToUuid(child.raw) }).click();
+      await page.locator('.detail-tab', { hasText: 'lineage' }).click();
+      const table = page.getByTestId('lineage-table');
+      await expect(table.locator('tbody tr')).toHaveCount(1);
+      await expect(table.locator('tbody td').nth(0)).toHaveText(base64ToUuid(parent.raw));
+      await expect(table.locator('tbody td').nth(1)).toHaveText('resample');
+      await expect(table.locator('tbody td').nth(2)).toHaveText('input');
+      await expect(page.getByTestId('lineage-children')).toHaveCount(0);
+
+      // The parent has no parents, and is told it has children.
+      await page.locator('tr.payload-row', { hasText: base64ToUuid(parent.raw) }).click();
+      await page.locator('.detail-tab', { hasText: 'lineage' }).click();
+      await expect(page.locator('.detail-panel p.muted', { hasText: 'No lineage edges' })).toBeVisible();
+      await expect(page.getByTestId('lineage-children')).toBeVisible();
+    } finally {
+      await deletePayload(child.raw);
+      await deletePayload(parent.raw);
+    }
+  });
+
+  test('metadata that is not JSON is refused before it is sent', async ({ page }) => {
+    let sent = 0;
+    await page.route('**/metadata', (route) => { sent += 1; return route.continue(); });
+    await page.locator('table tbody tr.payload-row').first().click();
+    await page.locator('.detail-tab', { hasText: 'metadata' }).click();
+    await page.locator('#meta-raw').fill('not json');
+    await page.locator('button', { hasText: 'Update Metadata' }).click();
+    await expect(page.locator('.detail-panel .error-msg')).toContainText('not JSON');
+    expect(sent).toBe(0);
+
+    await page.locator('#meta-raw').fill('{"a": 1}');
+    await page.locator('button', { hasText: 'Update Metadata' }).click();
+    await expect(page.locator('.detail-panel .success-msg')).toHaveText('Saved');
+    expect(sent).toBe(1);
+  });
+
+  test('deleting a payload with a lease says that a reader loses it', async ({ page }) => {
+    const p = await createPayload(8, 'TIER_RAM');
+    const lease = await acquireLease(p.raw);
+    try {
+      await page.reload();
+      const row = page.locator('tr.payload-row', { hasText: base64ToUuid(p.raw) });
+      await expect(row.getByTestId('lease-count')).toHaveText('1');
+      let asked = '';
+      page.once('dialog', (d) => { asked = d.message(); return d.dismiss(); });
+      await row.locator('button[title="Delete"]').click();
+      expect(asked).toContain('1 active lease');
+      await expect(row).toBeVisible(); // dismissed: still there
+    } finally {
+      await releaseLease(lease);
+      await deletePayload(p.raw);
+    }
+  });
+
+  // Labels and Actions were one column, the buttons under the chips, and the
+  // Actions heading stood over nothing.
+  test('the action buttons are in the Actions column, beside the labels', async ({ page }) => {
+    const p = await createPayload(8, 'TIER_RAM', { app: 'layout' });
+    try {
+      await page.reload();
+      const row = page.locator('tr.payload-row', { hasText: base64ToUuid(p.raw) });
+      const chip = await row.locator('.label-chip').first().boundingBox();
+      const del = await row.locator('button[title="Delete"]').boundingBox();
+      const head = await page.locator('thead th', { hasText: 'Actions' }).boundingBox();
+      expect(del!.x).toBeGreaterThan(chip!.x + chip!.width);
+      expect(Math.abs(del!.y - chip!.y)).toBeLessThan(chip!.height); // one line
+      expect(del!.x).toBeGreaterThanOrEqual(head!.x);
+    } finally {
+      await deletePayload(p.raw);
+    }
+  });
+
+  test('a payload made just now has an age', async ({ page }) => {
+    const p = await createPayload(8, 'TIER_RAM');
+    try {
+      await page.reload();
+      const row = page.locator('tr.payload-row', { hasText: base64ToUuid(p.raw) });
+      await expect(row.locator('td').nth(4)).toHaveText(/^\d+s$/);
+    } finally {
+      await deletePayload(p.raw);
+    }
+  });
+
+  test('a row opens from the keyboard', async ({ page }) => {
     const row = page.locator('table tbody tr.payload-row').first();
-    const prefetchBtn = row.locator('button.action-btn[title="Prefetch to RAM"]');
-    await expect(prefetchBtn).toBeVisible();
-    await prefetchBtn.click();
-    // wait for status (ok or err)
-    await expect(row.locator('.action-status')).toBeVisible({ timeout: 8000 });
+    await row.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.detail-panel')).toBeVisible();
+  });
+
+  // The poll and a click overlap; the answer to the older request must not
+  // replace the newer one's rows.
+  test('a slow answer to an older request does not replace a newer one', async ({ page }) => {
+    const row = (n: number) => ({
+      id: { value: Buffer.from(n.toString(16).padStart(32, '0'), 'hex').toString('base64') },
+      tier: 'TIER_RAM', state: 'PAYLOAD_STATE_ACTIVE', sizeBytes: '8', createdAtMs: String(Date.now()),
+      expiresAtMs: '0', activeLeases: 0, pinned: false, labels: {},
+    });
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => { release = r; });
+    await page.route('**/v1/payloads?*', async (route) => {
+      const hot = route.request().url().includes('TIER_DISK_HOT');
+      if (!hot) await held; // the RAM request answers last
+      await route.fulfill({ json: { payloads: [row(hot ? 2 : 1)], totalCount: 1, nextPageToken: '' } });
+    });
+    await page.locator('.tier-tab', { hasText: 'RAM' }).click();
+    await page.locator('.tier-tab', { hasText: 'Hot' }).click();
+    await expect(page.locator('tr.payload-row')).toHaveCount(1);
+    await expect(page.locator('tr.payload-row .uuid-cell')).toContainText('000000000002');
+    release();
+    await page.waitForTimeout(500);
+    await expect(page.locator('tr.payload-row .uuid-cell')).toContainText('000000000002');
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await page.locator('.tier-tab', { hasText: 'All' }).click();
   });
 
   test('spill action moves a RAM payload to disk', async ({ page }) => {
@@ -270,15 +418,16 @@ test.describe('Payloads page', () => {
     const payloadRow = page.locator('table tbody tr.payload-row').filter({
       has: page.locator(`td.uuid-cell[title="${uuid}"]`),
     });
-    const spillBtn = payloadRow.locator('button.action-btn[title="Spill to Disk"]');
-    if (await spillBtn.count() === 0) {
+    // The button was looked up as "Spill to Disk", a title no tier has had
+    // since the disk tier became Hot and Cold, and the test skipped itself
+    // when it found none: it had not run since.
+    try {
+      await payloadRow.locator('button.action-btn[title="Spill to Hot"]').click();
+      await expect(payloadRow.locator('.action-status.ok')).toBeVisible({ timeout: 15000 });
+      await expect(payloadRow.locator('.badge').first()).toHaveText('Hot');
+    } finally {
       await deletePayload(p.raw);
-      test.skip();
-      return;
     }
-    await spillBtn.click();
-    await expect(payloadRow.locator('.action-status.ok')).toBeVisible({ timeout: 15000 });
-    await deletePayload(p.raw);
   });
 
   test('promote action moves a disk payload to RAM', async ({ page }) => {

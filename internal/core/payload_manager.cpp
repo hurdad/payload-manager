@@ -394,6 +394,14 @@ bool PayloadManager::IsPinnedLocked(const payload::util::UUID& key, uint64_t now
   return false;
 }
 
+bool PayloadManager::IsPinned(const PayloadID& id) {
+  if (id.value().size() != 16) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(pins_guard_);
+  return IsPinnedLocked(Key(id), payload::util::ToUnixMillis(payload::util::Now()));
+}
+
 void PayloadManager::SweepExpiredPins() {
   const uint64_t              now_ms = payload::util::ToUnixMillis(payload::util::Now());
   std::lock_guard<std::mutex> lock(pins_guard_);

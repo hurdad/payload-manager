@@ -67,6 +67,9 @@ message PayloadSummary {
   uint64                              expires_at_ms  = 6; // 0 = no expiration
   uint32                              active_leases  = 7;
   map<string, string>                 labels         = 8;
+  // True while a Pin holds the payload (PayloadCatalogService.Pin), until
+  // Unpin or the pin's duration runs out.
+  bool                                pinned         = 9;
 }
 
 message ListPayloadsRequest {

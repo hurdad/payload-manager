@@ -246,4 +246,37 @@ TEST(CatalogServicePayloadId, SpillWithNoTargetAndNothingBelowIsNotOk) {
   EXPECT_TRUE(s.env.disk->Has(id));
 }
 
+// ---------------------------------------------------------------------------
+// ListPayloads says whether a payload is pinned
+// ---------------------------------------------------------------------------
+
+// Nothing in the API said so, and the UI could not offer Unpin.
+TEST(CatalogServicePayloadId, ListPayloadsReportsAPinUntilItIsTakenOff) {
+  ServiceEnv s;
+  const auto pinned_id = s.env.Committed();
+  const auto other_id  = s.env.Committed();
+
+  PinRequest pin;
+  *pin.mutable_id() = pinned_id;
+  s.catalog.Pin(pin);
+
+  const auto pinned_in = [&](const PayloadID& id) {
+    const auto resp = s.catalog.ListPayloads(ListPayloadsRequest{});
+    for (const auto& p : resp.payloads()) {
+      if (p.id().value() == id.value()) {
+        return p.pinned();
+      }
+    }
+    ADD_FAILURE() << "payload not listed";
+    return false;
+  };
+  EXPECT_TRUE(pinned_in(pinned_id));
+  EXPECT_FALSE(pinned_in(other_id));
+
+  UnpinRequest unpin;
+  *unpin.mutable_id() = pinned_id;
+  s.catalog.Unpin(unpin);
+  EXPECT_FALSE(pinned_in(pinned_id));
+}
+
 } // namespace

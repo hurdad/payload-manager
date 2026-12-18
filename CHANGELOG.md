@@ -52,6 +52,12 @@
 - The gateway serves the ring routes (`/v1/rings/...`, `/v1/ring-leases/...`),
   which were in its OpenAPI document and answered 404.
 - Lifecycle event `lost`, and eviction skip reasons `backoff` and `policy`.
+- `PayloadSummary.pinned`: `ListPayloads` says whether a Pin holds a payload.
+  Nothing in the API did.
+- The gateway sends `Content-Security-Policy`, `X-Frame-Options`,
+  `X-Content-Type-Options` and `Referrer-Policy` on every response, so another
+  site cannot put the UI in a frame.
+- UI: rings on the Admin page; rows and the age sort work from the keyboard.
 
 ### Fixed
 
@@ -145,6 +151,19 @@ Gateway and UI:
   it ends. A lease id containing `/` was never released.
 - A stream or ring named like a UUID could not be read or deleted.
 - `/assets` listed the embedded UI's files.
+- UI: the Leases column was always 0, a pinned payload never offered Unpin,
+  and the lineage tab showed "—" for every id: the UI read fields the API
+  does not send. The lineage tab now lists a payload's parents.
+- UI: the action buttons sat under the labels, in the same column.
+- UI: appending to a stream by UUID was refused as "not 16 bytes".
+- UI: an answer to an older request could put the previous filter's rows
+  back; the list is no longer polled in a hidden tab.
+- UI: a payload made in the last second had no age; a stored stream list that
+  did not parse stopped the Streams page; an emptied offset field was an
+  error; saving a token did not reload the page.
+- UI: the metadata editor refuses text that is not JSON and says that it
+  cannot show what is stored; Delete says when readers hold leases; a
+  download over 512 MB asks first, because the browser holds it in memory.
 
 ### Build, CI and supply chain
 
@@ -155,6 +174,10 @@ Gateway and UI:
   image that is scanned is the one that was pushed.
 - Removed `gateway/api_config.yaml`, which nothing read: the routes come from
   the protos.
+- UI: svelte 5.61.1, vite 8.4.4, vite-plugin-svelte 7.3.3, svelte-check
+  4.8.1, Playwright 1.66.1. Unit tests for `ui/src/lib` (`npm run test:unit`),
+  run in CI. An end-to-end test of the spill button had skipped itself since
+  the disk tier was split in two.
 
 ## 0.3.0
 

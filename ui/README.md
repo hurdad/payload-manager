@@ -39,11 +39,12 @@ Because the dev server proxies `/v1`, the UI is same-origin in development just 
 
 ```bash
 npm run check      # svelte-check: compiler and accessibility diagnostics; warnings fail
+npm run test:unit  # src/lib, with node --test: ids, requests, error text, stored settings
 npm run build      # production bundle into dist/
 npm run preview    # serve dist/ locally
 ```
 
-CI runs `npm run check`, `npm audit --audit-level=high` and `npm run build`.
+CI runs `npm run check`, `npm run test:unit`, `npm audit --audit-level=high` and `npm run build`.
 
 TypeScript is held at 6 because svelte-check does not yet support TypeScript 7. Nothing else in the UI uses it; Playwright transpiles the specs itself.
 

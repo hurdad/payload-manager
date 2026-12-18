@@ -9,14 +9,17 @@
 
   async function refresh() {
     try {
+      const next = await api.stats();
+      stats = next;
       error = '';
-      stats = await api.stats();
     } catch (e) {
       error = e.message;
     }
   }
 
-  onMount(() => { refresh(); interval = setInterval(refresh, 5000); });
+  // Not while the tab is hidden: nobody is looking, and the server is asked
+  // every five seconds for as long as the tab stays open.
+  onMount(() => { refresh(); interval = setInterval(() => { if (!document.hidden) refresh(); }, 5000); });
   onDestroy(() => clearInterval(interval));
 
   const tiers = [
@@ -77,6 +80,30 @@
         <strong>{fmtBytes(total('bytes'))}</strong>
       </div>
     </div>
+
+    {#if (stats.rings ?? []).length > 0}
+      <h3 class="section-title">Rings</h3>
+      <div class="table-wrap">
+        <table data-testid="rings-table">
+          <thead>
+            <tr><th>Ring</th><th>Slots free</th><th>Writing</th><th>Leased</th><th>Leases</th><th>Reclaimed</th><th>Slot size</th></tr>
+          </thead>
+          <tbody>
+            {#each stats.rings as r (r.ringId)}
+              <tr>
+                <td class="mono">{r.ringId}</td>
+                <td>{r.slotsAvailable ?? 0} of {r.slotsTotal ?? 0}</td>
+                <td>{r.slotsWriting ?? 0}</td>
+                <td>{r.slotsLeased ?? 0}</td>
+                <td>{r.leasesActive ?? 0}</td>
+                <td>{r.slotsReclaimed ?? 0}</td>
+                <td>{fmtBytes(r.slotCapacityBytes)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
   {:else if !error}
     <p class="muted">Loading…</p>
   {/if}
@@ -84,6 +111,10 @@
 
 <style>
   .page { max-width: 640px; }
+
+  .section-title { margin: 1.25rem 0 0.5rem; font-size: 13px; font-weight: 700; }
+  .table-wrap { border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
+  .mono { font-family: ui-monospace, monospace; }
 
   .page-header {
     display: flex;
