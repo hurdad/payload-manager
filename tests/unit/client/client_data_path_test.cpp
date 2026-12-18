@@ -18,10 +18,13 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "client/cpp/client.h"
@@ -161,6 +164,8 @@ TEST_F(ClientDataPathTest, RamPayloadRoundTripsThroughSharedMemory) {
   auto r = client.AcquireReadableBuffer(w->descriptor.payload_id(), v1::TIER_RAM);
   ASSERT_TRUE(r.ok()) << r.status().ToString();
   EXPECT_TRUE(Matches(r->buffer, 7, 4096 + 17));
+  // The expiry the service reported comes through; it used to be dropped.
+  EXPECT_GT(r->lease_expires_at.seconds(), std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()) - 5);
   EXPECT_TRUE(client.Release(r->lease_id).ok());
 
   auto resolved = client.Resolve(w->descriptor.payload_id());
@@ -435,6 +440,7 @@ class FaultyCatalog final : public v1::PayloadCatalogService::Service {
   ::grpc::Status AllocatePayload(::grpc::ServerContext* ctx, const v1::AllocatePayloadRequest* req, v1::AllocatePayloadResponse* resp) override {
     auto status = real_->AllocatePayload(ctx, req, resp);
     if (!disk_path.empty()) resp->mutable_payload_descriptor()->mutable_disk()->set_path(disk_path);
+    if (strip_location) resp->mutable_payload_descriptor()->clear_location();
     return status;
   }
   ::grpc::Status ImportPayload(::grpc::ServerContext* ctx, const v1::ImportPayloadRequest* req, v1::ImportPayloadResponse* resp) override {
@@ -451,6 +457,7 @@ class FaultyCatalog final : public v1::PayloadCatalogService::Service {
   bool           run_import = true;
   ::grpc::Status import_reply;
   std::string    disk_path;
+  bool           strip_location = false;
 
  private:
   payload::grpc::CatalogServer* real_;
@@ -463,7 +470,19 @@ class FaultyData final : public v1::PayloadDataService::Service {
   ::grpc::Status ResolveSnapshot(::grpc::ServerContext* ctx, const v1::ResolveSnapshotRequest* req, v1::ResolveSnapshotResponse* resp) override {
     return down ? ::grpc::Status(::grpc::StatusCode::UNAVAILABLE, "down") : real_->ResolveSnapshot(ctx, req, resp);
   }
-  bool down = false;
+  // Grants a real lease, then hands the client a descriptor it cannot open.
+  ::grpc::Status AcquireReadLease(::grpc::ServerContext* ctx, const v1::AcquireReadLeaseRequest* req, v1::AcquireReadLeaseResponse* resp) override {
+    auto status = real_->AcquireReadLease(ctx, req, resp);
+    if (strip_location) resp->mutable_payload_descriptor()->clear_location();
+    if (ram_length && resp->payload_descriptor().has_ram()) resp->mutable_payload_descriptor()->mutable_ram()->set_length_bytes(*ram_length);
+    return status;
+  }
+  ::grpc::Status ReleaseLease(::grpc::ServerContext* ctx, const v1::ReleaseLeaseRequest* req, google::protobuf::Empty* resp) override {
+    return real_->ReleaseLease(ctx, req, resp);
+  }
+  bool                    down           = false;
+  bool                    strip_location = false;
+  std::optional<uint64_t> ram_length;
 
  private:
   payload::grpc::DataServer* real_;
@@ -499,6 +518,25 @@ class ClientFaultTest : public ClientDataPathTest {
   }
   v1::PayloadState StateOf(const v1::PayloadID& id) {
     return manager_->ResolveSnapshot(id).state();
+  }
+  // Payloads the service knows of, in any state.
+  int PayloadCount() {
+    auto listed = Client().ListPayloads(v1::ListPayloadsRequest());
+    EXPECT_TRUE(listed.ok()) << listed.status().ToString();
+    return listed.ok() ? listed->payloads_size() : -1;
+  }
+  // A committed RAM payload, made through the real services.
+  v1::PayloadID CommittedRamPayload() {
+    auto client = Client();
+    auto w      = client.AllocateWritableBuffer(256, v1::TIER_RAM);
+    EXPECT_TRUE(w.ok()) << w.status().ToString();
+    EXPECT_TRUE(client.CommitPayload(w->descriptor.payload_id()).ok());
+    return w->descriptor.payload_id();
+  }
+  static int OpenFds() {
+    int n = 0;
+    for ([[maybe_unused]] const auto& entry : fs::directory_iterator("/proc/self/fd")) ++n;
+    return n;
   }
 
   std::unique_ptr<FaultyCatalog>  faulty_catalog_;
@@ -572,6 +610,74 @@ TEST_F(ClientFaultTest, ADiskFileMissingOnTheClientIsAnErrorNotANewFile) {
   ASSERT_FALSE(w.ok());
   EXPECT_TRUE(w.status().IsIOError()) << w.status().ToString();
   EXPECT_FALSE(fs::exists(faulty_catalog_->disk_path));
+}
+
+// The caller gets an error and no id, so only the client can delete what the
+// service allocated. Left there it stays ALLOCATED and holds its space, and a
+// producer that retries fills the tier.
+TEST_F(ClientFaultTest, APayloadWhoseBufferCannotBeOpenedIsDeletedAgain) {
+  faulty_catalog_->disk_path = (root_ / "not-the-service's.bin").string();
+  auto client                = FaultyClient();
+  for (int i = 0; i < 3; ++i) {
+    auto w = client.AllocateWritableBuffer(64, v1::TIER_DISK_HOT);
+    ASSERT_FALSE(w.ok());
+    EXPECT_TRUE(w.status().IsIOError()) << "the error is the open's, not the cleanup's: " << w.status().ToString();
+  }
+  EXPECT_EQ(PayloadCount(), 0);
+}
+
+TEST_F(ClientFaultTest, AnAllocationWithNoLocationIsDeletedAgain) {
+  faulty_catalog_->strip_location = true;
+  auto client                     = FaultyClient();
+  auto w                          = client.AllocateWritableBuffer(64, v1::TIER_RAM);
+  ASSERT_FALSE(w.ok());
+  EXPECT_TRUE(w.status().IsInvalid()) << w.status().ToString();
+  EXPECT_EQ(PayloadCount(), 0);
+}
+
+// The lease is granted before the descriptor is looked at, and the caller
+// never learns its id: a descriptor without a location leaked it.
+TEST_F(ClientFaultTest, ALeaseOnADescriptorWithNoLocationIsReleased) {
+  const auto id                = CommittedRamPayload();
+  faulty_data_->strip_location = true;
+  auto client                  = FaultyClient();
+  auto r                       = client.AcquireReadableBuffer(id, v1::TIER_RAM);
+  ASSERT_FALSE(r.ok());
+  EXPECT_TRUE(r.status().IsInvalid()) << r.status().ToString();
+  EXPECT_FALSE(lease_mgr_->HasActiveLeases(id));
+}
+
+// The mmap helpers own the descriptor they are given. An empty payload maps
+// nothing and a failed mmap returns the error: both left it open.
+TEST_F(ClientFaultTest, AnEmptyOrUnmappableSegmentLeaksNoDescriptor) {
+  const auto id     = CommittedRamPayload();
+  auto       client = FaultyClient();
+  const int  rounds = 64;
+
+  faulty_data_->ram_length = 0;
+  {
+    auto warm = client.AcquireReadableBuffer(id, v1::TIER_RAM); // gRPC opens its own descriptors on first use
+    ASSERT_TRUE(warm.ok()) << warm.status().ToString();
+    EXPECT_EQ(warm->buffer->size(), 0);
+    EXPECT_TRUE(client.Release(warm->lease_id).ok());
+  }
+  int before = OpenFds();
+  for (int i = 0; i < rounds; ++i) {
+    auto r = client.AcquireReadableBuffer(id, v1::TIER_RAM);
+    ASSERT_TRUE(r.ok()) << r.status().ToString();
+    EXPECT_TRUE(client.Release(r->lease_id).ok());
+  }
+  EXPECT_LT(OpenFds() - before, rounds) << "one descriptor leaked per empty read";
+
+  faulty_data_->ram_length = uint64_t{1} << 60; // more than any address space maps
+  before                   = OpenFds();
+  for (int i = 0; i < rounds; ++i) {
+    auto r = client.AcquireReadableBuffer(id, v1::TIER_RAM);
+    ASSERT_FALSE(r.ok());
+    EXPECT_TRUE(r.status().IsIOError()) << r.status().ToString();
+  }
+  EXPECT_LT(OpenFds() - before, rounds) << "one descriptor leaked per failed mmap";
+  EXPECT_FALSE(lease_mgr_->HasActiveLeases(id));
 }
 
 } // namespace

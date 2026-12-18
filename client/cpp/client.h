@@ -3,6 +3,7 @@
 #include <arrow/buffer.h>
 #include <arrow/filesystem/filesystem.h>
 #include <arrow/result.h>
+#include <google/protobuf/timestamp.pb.h>
 #include <grpcpp/channel.h>
 #include <grpcpp/client_context.h>
 #include <grpcpp/support/sync_stream.h>
@@ -46,11 +47,17 @@ class PayloadClient {
     payload::manager::v1::LeaseID lease_id;
     /// Read-only Arrow buffer mapped/opened for reading payload bytes.
     std::shared_ptr<arrow::Buffer> buffer;
+    /// When the service will expire the lease, as it reported. Read and
+    /// Release before then: an expired lease no longer keeps the payload
+    /// where `buffer` points. Zero (the default Timestamp) if it gave none.
+    google::protobuf::Timestamp lease_expires_at;
   };
 
   /// Handle returned by Subscribe(). Owns both the gRPC context and the reader
   /// so their lifetimes are tied together. Call context->TryCancel() to cancel
   /// the stream, then reader->Finish() to retrieve the final gRPC status.
+  /// The stream has no deadline: the client's rpc_timeout applies to unary
+  /// calls only.
   struct SubscribeHandle {
     std::unique_ptr<grpc::ClientContext>                                         context;
     std::unique_ptr<grpc::ClientReader<payload::manager::v1::SubscribeResponse>> reader;
@@ -58,6 +65,7 @@ class PayloadClient {
 
   /// Construct a client from a shared gRPC channel.
   /// rpc_timeout of zero (the default) means no per-call deadline is applied.
+  /// It bounds each unary call; Subscribe() streams are not subject to it.
   explicit PayloadClient(std::shared_ptr<grpc::Channel> channel, std::chrono::milliseconds rpc_timeout = {});
 
   /// Construct a client with a pre-configured Arrow filesystem for object-tier uploads.
@@ -76,6 +84,8 @@ class PayloadClient {
 
   /// Allocate a payload and open a writable Arrow buffer for it. `labels`
   /// are stored on the payload, for ListPayloadsRequest.label_selector.
+  /// If the buffer cannot be opened, the payload is deleted again before the
+  /// error is returned.
   arrow::Result<WritablePayload> AllocateWritableBuffer(uint64_t                   size_bytes,
                                                         payload::manager::v1::Tier preferred_tier = payload::manager::v1::TIER_RAM,
                                                         uint64_t ttl_ms = 0, bool no_evict = false,
@@ -214,6 +224,8 @@ class PayloadClient {
  private:
   /// Create a ClientContext with optional deadline and injected trace context.
   std::unique_ptr<grpc::ClientContext> MakeContext() const;
+  /// The same without the deadline, for a long-lived stream.
+  std::unique_ptr<grpc::ClientContext> MakeStreamContext() const;
 
   /// Open a mutable Arrow buffer from a descriptor location.
   arrow::Result<std::shared_ptr<arrow::MutableBuffer>> OpenMutableBuffer(const payload::manager::v1::PayloadDescriptor& descriptor) const;
