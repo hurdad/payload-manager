@@ -96,7 +96,14 @@ class FailingRepository final : public payload::db::Repository {
 
   // When set and true for a record, UpdatePayload fails instead of writing it.
   std::function<bool(const payload::db::model::PayloadRecord&)> fail_update;
-  payload::db::Result                                           DeletePayload(payload::db::Transaction& t, const payload::util::UUID& id) override {
+
+  // When set, DeletePayload fails instead of deleting.
+  bool fail_delete = false;
+
+  payload::db::Result DeletePayload(payload::db::Transaction& t, const payload::util::UUID& id) override {
+    if (fail_delete) {
+      return payload::db::Result::Err(payload::db::ErrorCode::InternalError, "injected delete failure");
+    }
     return inner_->DeletePayload(Unwrap(t), id);
   }
   std::vector<payload::db::model::PayloadRecord> ListExpiredPayloads(payload::db::Transaction& t, uint64_t now_ms, std::size_t limit) override {

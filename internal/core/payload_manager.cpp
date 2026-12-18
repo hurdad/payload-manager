@@ -1,5 +1,12 @@
 #include "payload_manager.hpp"
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <filesystem>
 #include <mutex>
 #include <stdexcept>
 
@@ -160,6 +167,36 @@ payload::manager::catalog::v1::PayloadArchiveMetadata BuildSidecar(const Payload
 bool IsReadableState(PayloadState state) {
   return state == PAYLOAD_STATE_ACTIVE || state == PAYLOAD_STATE_SPILLING || state == PAYLOAD_STATE_DURABLE;
 }
+
+// Whether a store holds bytes for a payload, for the startup reconciliation.
+// kUnknown when the probe itself failed: nothing is removed on a guess.
+enum class Presence { kPresent, kAbsent, kUnknown };
+
+Presence ProbeBytes(payload::storage::StorageBackend& backend, const PayloadID& id) {
+  try {
+    // The two local stores are asked by name: neither probe maps or reads
+    // anything, and "no such segment/file" is told apart from an error.
+    if (const auto* ram = dynamic_cast<const payload::storage::RamArrowStore*>(&backend)) {
+      const int fd = shm_open(ram->ShmName(id).c_str(), O_RDONLY | O_CLOEXEC, 0);
+      if (fd >= 0) {
+        close(fd);
+        return Presence::kPresent;
+      }
+      return errno == ENOENT ? Presence::kAbsent : Presence::kUnknown;
+    }
+    if (const auto* disk = dynamic_cast<const payload::storage::DiskArrowStore*>(&backend)) {
+      std::error_code ec;
+      const bool      exists = std::filesystem::exists(disk->PayloadFile(id), ec);
+      if (ec) return Presence::kUnknown;
+      return exists ? Presence::kPresent : Presence::kAbsent;
+    }
+    return backend.StoredSize(id).has_value() ? Presence::kPresent : Presence::kAbsent;
+  } catch (const std::exception&) {
+    return Presence::kUnknown;
+  }
+}
+
+constexpr Tier kLocalTiers[] = {TIER_RAM, TIER_DISK_HOT, TIER_DISK_COLD};
 
 void ThrowIfDbError(const payload::db::Result& result, const std::string& context) {
   if (result) {
@@ -511,6 +548,15 @@ PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, 
   const Tier requested_spill = eviction_policy.spill_target();
   if (requested_spill != TIER_UNSPECIFIED && requested_spill != TIER_VOID) {
     RequireConfiguredTier(requested_spill, "allocate payload: eviction_policy.spill_target");
+    // And only one below the tier the payload starts on. Eviction can do
+    // nothing with any other: a target above it (GPU for a RAM payload) made
+    // every attempt throw, and the tier itself was a no-op that reported
+    // success, each retried on every tick with nothing behind it evicted.
+    if (!PlacementEngine::IsHigherTier(preferred, requested_spill)) {
+      throw payload::util::InvalidArgument("allocate payload: eviction_policy.spill_target " + Tier_Name(requested_spill) +
+                                           " is not below preferred_tier " + Tier_Name(preferred) +
+                                           "; name a slower tier, TIER_VOID to discard, or leave it unset");
+    }
   }
   if (eviction_policy.min_residency_tier() != TIER_UNSPECIFIED) {
     RequireConfiguredTier(eviction_policy.min_residency_tier(), "allocate payload: eviction_policy.min_residency_tier");
@@ -541,7 +587,18 @@ PayloadDescriptor PayloadManager::Allocate(uint64_t size_bytes, Tier preferred, 
       payload::observability::Metrics::Instance().RecordAllocationFailure(TierName(preferred));
       throw;
     }
-    PopulateLocation(&desc);
+    try {
+      PopulateLocation(&desc);
+    } catch (...) {
+      // The store has the bytes and nothing will ever refer to them: give
+      // them back, as the insert-failure path below does.
+      try {
+        storage_it->second->Remove(desc.payload_id());
+      } catch (...) {
+        // best-effort: the rethrow below reports the failure that matters
+      }
+      throw;
+    }
   }
 
   // Determine effective eviction policy.
@@ -616,6 +673,7 @@ void PayloadManager::ExpireStale() {
   // IsPinnedLocked prunes lazily on access, but payloads that are never re-checked
   // would otherwise hold stale map entries until process restart.
   SweepExpiredPins();
+  SweepEvictionBackoff();
 
   const uint64_t now_ms = payload::util::ToUnixMillis(payload::util::Now());
 
@@ -630,15 +688,24 @@ void PayloadManager::ExpireStale() {
   // up front so their holders all start releasing at once. Deleting them one
   // by one, each with its own wait, cost up to 5 s per payload with a stuck
   // reader, and this runs on the tiering loop, so eviction waited too.
+  std::vector<std::vector<std::string>> invalidated;
+  invalidated.reserve(expired.size());
   for (const auto& record : expired) {
-    lease_mgr_->InvalidateAll(payload::util::ToProto(record.id));
+    invalidated.push_back(lease_mgr_->InvalidateAll(payload::util::ToProto(record.id)));
   }
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(force_delete_lease_wait_ms_);
-  for (const auto& record : expired) {
-    const PayloadID id = payload::util::ToProto(record.id);
+  for (std::size_t i = 0; i < expired.size(); ++i) {
+    const PayloadID id = payload::util::ToProto(expired[i].id);
     try {
       DeleteUntil(id, /*force=*/true, deadline, "expired");
+    } catch (const payload::util::NotFound& e) {
+      // Deleted by somebody else in between: nothing is left to hold a lease on.
+      PAYLOAD_LOG_WARN("expire stale: failed to delete expired payload (best effort)", {payload::observability::StringField("error", e.what())});
     } catch (const std::exception& e) {
+      // The payload is still there, so its readers' leases are too: give
+      // back the ones invalidated above. They used to stay invalid, and a
+      // spill or promote could then move the bytes under a reader.
+      lease_mgr_->Restore(invalidated[i]);
       PAYLOAD_LOG_WARN("expire stale: failed to delete expired payload (best effort)", {payload::observability::StringField("error", e.what())});
     }
   }
@@ -880,12 +947,22 @@ void PayloadManager::DeleteUntil(const PayloadID& id, bool force, std::chrono::s
   // already returned. Once this thread holds the exclusive lock, every such
   // grant has finished, so if one is in the table it is the last: go back and
   // wait for it too.
+  //
+  // The leases this delete invalidated, to give back if the payload turns out
+  // to survive it. Invalidation comes before the transaction, so a delete
+  // whose transaction then failed used to leave the payload in place with its
+  // readers' leases invalid.
+  std::vector<std::string> invalidated;
+  const auto               invalidate = [&] {
+    auto more = lease_mgr_->InvalidateAll(id);
+    invalidated.insert(invalidated.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));
+  };
   for (;;) {
     if (force) {
       // Invalidate active leases: marks them as invalid so HasActiveLeases
       // returns false immediately, but keeps entries in the table until
       // holders call ReleaseLease().
-      lease_mgr_->InvalidateAll(id);
+      invalidate();
       lease_mgr_->WaitUntilNoLeases(id, deadline);
     }
 
@@ -897,21 +974,32 @@ void PayloadManager::DeleteUntil(const PayloadID& id, bool force, std::chrono::s
       if (holders_remain && std::chrono::steady_clock::now() < deadline) {
         continue; // releases the lock; wait without it
       }
-      lease_mgr_->InvalidateAll(id); // past the deadline: proceed regardless, as before
+      invalidate(); // past the deadline: proceed regardless, as before
     } else if (lease_mgr_->HasActiveLeases(id)) {
       throw payload::util::LeaseConflict("delete payload: active lease present; release leases or set force=true");
     }
 
-    auto tx     = repository_->Begin();
-    auto record = repository_->GetPayload(*tx, payload::util::FromProto(id));
-    if (!record.has_value()) {
-      throw payload::util::NotFound("delete payload: payload not found; verify payload id");
-    }
+    Tier     payload_tier = TIER_UNSPECIFIED;
+    uint64_t payload_size = 0;
+    try {
+      auto tx     = repository_->Begin();
+      auto record = repository_->GetPayload(*tx, payload::util::FromProto(id));
+      if (!record.has_value()) {
+        throw payload::util::NotFound("delete payload: payload not found; verify payload id");
+      }
 
-    const Tier     payload_tier = record->tier;
-    const uint64_t payload_size = record->size_bytes;
-    ThrowIfDbError(repository_->DeletePayload(*tx, payload::util::FromProto(id)), "delete payload");
-    tx->Commit();
+      payload_tier = record->tier;
+      payload_size = record->size_bytes;
+      ThrowIfDbError(repository_->DeletePayload(*tx, payload::util::FromProto(id)), "delete payload");
+      tx->Commit();
+    } catch (const payload::util::NotFound&) {
+      throw; // no payload, so no reader to give a lease back to
+    } catch (...) {
+      // Still under the payload's exclusive lock, so no other delete of this
+      // id can be between its own invalidation and its commit.
+      lease_mgr_->Restore(invalidated);
+      throw;
+    }
 
     // Storage removal is best-effort: the DB commit is the authoritative deletion.
     // Suppress exceptions here to avoid leaving the manager in an inconsistent state
@@ -947,6 +1035,7 @@ void PayloadManager::DeleteUntil(const PayloadID& id, bool force, std::chrono::s
       std::lock_guard<std::mutex> lock(spill_targets_guard_);
       spill_targets_.erase(Key(id));
     }
+    ClearEvictionFailure(Key(id));
 
     UpdateTierBytes(payload_tier, -static_cast<int64_t>(payload_size));
     UpdateTierCount(payload_tier, -1);
@@ -1028,6 +1117,11 @@ AcquireReadLeaseResponse PayloadManager::AcquireReadLease(const PayloadID& id, T
       throw payload::util::NotFound("acquire lease: payload was deleted concurrently");
     }
   }
+
+  // A read is a use: without this, eviction order was the order payloads
+  // were committed in, and a payload read every second went as soon as one
+  // never read at all.
+  TouchRecency(id);
 
   AcquireReadLeaseResponse resp;
   *resp.mutable_payload_descriptor() = desc;
@@ -1202,6 +1296,9 @@ PayloadDescriptor PayloadManager::PromoteUnlocked(const PayloadID& id, Tier targ
     }
   }
 
+  // Promote, Prefetch and a lease's promotion all say the payload is wanted.
+  TouchRecency(id);
+
   auto descriptor = ToPayloadDescriptor(*record, shm_prefix_);
   PopulateLocation(&descriptor);
   CacheSnapshot(descriptor);
@@ -1231,33 +1328,145 @@ void PayloadManager::HydrateCaches() {
   ThrowIfDbError(repository_->PrepareForRestart(*tx), "startup: bump payload versions");
   tx->Commit();
 
-  // A payload a crash left SPILLING has its bytes on the tier its record
-  // names; a copy on any other local tier is what the interrupted spill wrote,
-  // possibly complete. Remove those, then apply the bump in memory.
-  std::size_t recovered    = 0;
-  std::size_t stray_copies = 0;
-  for (auto& record : records) {
-    if (record.state == PAYLOAD_STATE_SPILLING) {
-      ++recovered;
-      const PayloadID id = payload::util::ToProto(record.id);
-      for (const Tier other : {TIER_RAM, TIER_DISK_HOT, TIER_DISK_COLD}) {
-        if (other == record.tier) continue;
-        const auto it = storage_.find(other);
-        if (it == storage_.end() || !it->second) continue;
-        try {
-          it->second->Remove(id);
-        } catch (const std::exception&) {
-          continue; // nothing there, which is the usual case
+  // Reconcile the listing with the bytes that are actually there, then apply
+  // the bump in memory.
+  //
+  // Lost: a RAM or GPU payload whose bytes did not survive. The catalog does
+  // (with Postgres), but a restarted container has a new /dev/shm and GPU
+  // memory dies with the process. Such a row used to stay ACTIVE: it counted
+  // against the tier's capacity, was handed to readers who then could not map
+  // it, and when eviction picked it the spill failed and it was picked again,
+  // for good. It is removed from the catalog here instead. Only where the
+  // tier's store is configured and says the bytes are absent; a probe that
+  // fails proves nothing and the row is kept.
+  //
+  // Stray: a copy on a local tier other than the one the record names. A
+  // crash mid-spill leaves the target's (the record SPILLING, or for a
+  // promote unchanged), and a crash between a move's commit and the removal
+  // of its source leaves the source's, which nothing ever removed. The
+  // record's tier holds the payload (a move commits only after its copy is
+  // written), so the other one goes, but only once the record's own copy is
+  // seen to be there: with it missing, the stray is all that is left.
+  std::size_t                           recovered         = 0;
+  std::size_t                           stray_copies      = 0;
+  std::size_t                           unverified_strays = 0;
+  std::vector<db::model::PayloadRecord> lost;
+  {
+    const auto backend_for = [&](Tier tier) -> payload::storage::StorageBackend* {
+      const auto it = storage_.find(tier);
+      return it != storage_.end() ? it->second.get() : nullptr;
+    };
+    const auto remove_copy = [&](payload::storage::StorageBackend& backend, Tier tier, const PayloadID& id) {
+      try {
+        backend.Remove(id);
+        return true;
+      } catch (const std::exception& e) {
+        PAYLOAD_LOG_WARN("startup: could not remove a stray copy of a payload (orphaned bytes)",
+                         {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
+                          payload::observability::StringField("tier", TierName(tier)), payload::observability::StringField("error", e.what())});
+        payload::observability::Metrics::Instance().RecordStorageOrphan(TierName(tier));
+        return false;
+      }
+    };
+
+    std::vector<db::model::PayloadRecord> kept;
+    kept.reserve(records.size());
+    for (auto& record : records) {
+      if (record.state == PAYLOAD_STATE_SPILLING) ++recovered;
+      if (!payload::db::Repository::RestartBump(record)) {
+        kept.push_back(std::move(record)); // DELETED or EXPIRED: not ours to judge
+        continue;
+      }
+
+      const PayloadID id   = payload::util::ToProto(record.id);
+      const Tier      tier = record.tier;
+      auto*           own  = backend_for(tier);
+
+      const bool volatile_tier = tier == TIER_RAM || tier == TIER_GPU;
+      // Asked at most once, and for a durable tier only when a stray turns
+      // up: for an object payload the answer costs a request.
+      std::optional<Presence> own_presence;
+      const auto              probe_own = [&] {
+        if (!own_presence) own_presence = own ? ProbeBytes(*own, id) : Presence::kUnknown;
+        return *own_presence;
+      };
+      const bool is_lost = volatile_tier && own != nullptr && probe_own() == Presence::kAbsent;
+
+      for (const Tier other : kLocalTiers) {
+        if (other == tier) continue;
+        auto* backend = backend_for(other);
+        if (backend == nullptr || ProbeBytes(*backend, id) != Presence::kPresent) continue;
+        // A lost payload's stray goes too: its record is about to, and a
+        // half-written spill target is not something to resurrect it from.
+        if (is_lost || probe_own() == Presence::kPresent) {
+          if (remove_copy(*backend, other, id)) ++stray_copies;
+        } else {
+          ++unverified_strays;
         }
-        ++stray_copies;
+      }
+
+      if (is_lost) {
+        lost.push_back(std::move(record));
+      } else {
+        kept.push_back(std::move(record));
       }
     }
-    (void)payload::db::Repository::RestartBump(record);
+
+    if (!lost.empty()) {
+      try {
+        auto tx_lost = repository_->Begin();
+        for (const auto& record : lost) {
+          const auto result = repository_->DeletePayload(*tx_lost, record.id);
+          if (!result && result.code != payload::db::ErrorCode::NotFound) ThrowIfDbError(result, "startup: remove lost payload");
+        }
+        tx_lost->Commit();
+      } catch (const std::exception& e) {
+        // Leave them as they were before this check existed rather than
+        // refuse to start: listed, and failing when used.
+        PAYLOAD_LOG_ERROR("startup: could not remove payloads whose bytes are gone from the catalog; they stay listed and will fail when used",
+                          {payload::observability::IntField("payloads", static_cast<int64_t>(lost.size())),
+                           payload::observability::StringField("error", e.what())});
+        kept.insert(kept.end(), std::make_move_iterator(lost.begin()), std::make_move_iterator(lost.end()));
+        lost.clear();
+      }
+    }
+    records = std::move(kept);
   }
-  if (recovered > 0) {
-    PAYLOAD_LOG_WARN("startup: recovered payloads a crash left mid-spill",
-                     {payload::observability::IntField("payloads", static_cast<int64_t>(recovered)),
+  if (recovered > 0 || stray_copies > 0) {
+    PAYLOAD_LOG_WARN("startup: recovered payloads a crash left mid-move",
+                     {payload::observability::IntField("left_spilling", static_cast<int64_t>(recovered)),
                       payload::observability::IntField("stray_copies_removed", static_cast<int64_t>(stray_copies))});
+  }
+  if (unverified_strays > 0) {
+    PAYLOAD_LOG_WARN("startup: left second copies of payloads in place because the copy their record names could not be confirmed",
+                     {payload::observability::IntField("copies", static_cast<int64_t>(unverified_strays))});
+  }
+  if (!lost.empty()) {
+    std::size_t lost_ram = 0;
+    uint64_t    bytes    = 0;
+    for (const auto& record : lost) {
+      const PayloadID id = payload::util::ToProto(record.id);
+      if (record.tier == TIER_RAM) ++lost_ram;
+      bytes += record.size_bytes;
+      payload::observability::Metrics::Instance().RecordLifecycle("lost", TierName(record.tier));
+      payload::observability::Log(spdlog::level::debug, "startup: removed a payload whose bytes did not survive the restart",
+                                  {payload::observability::StringField("payload_id", payload::util::ToString(record.id)),
+                                   payload::observability::StringField("tier", TierName(record.tier)),
+                                   payload::observability::IntField("size_bytes", static_cast<int64_t>(record.size_bytes))});
+      // Only matters when this is not a fresh process (the caches are
+      // otherwise empty), but a lost payload must not linger in any of them.
+      if (metadata_cache_) metadata_cache_->Remove(id);
+      {
+        std::lock_guard<std::mutex> pins_lock(pins_guard_);
+        pins_.erase(record.id);
+      }
+      ClearEvictionFailure(record.id);
+    }
+    PAYLOAD_LOG_WARN("startup: removed payloads from the catalog whose RAM or GPU bytes did not survive the restart",
+                     {payload::observability::IntField("payloads", static_cast<int64_t>(lost.size())),
+                      payload::observability::IntField("ram", static_cast<int64_t>(lost_ram)),
+                      payload::observability::IntField("gpu", static_cast<int64_t>(lost.size() - lost_ram)),
+                      payload::observability::IntField("bytes", static_cast<int64_t>(bytes))});
   }
 
   using payload::manager::core::v1::EVICTION_PRIORITY_NEVER;
@@ -1428,6 +1637,7 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync, 
         std::lock_guard<std::mutex> lock(spill_targets_guard_);
         spill_targets_.erase(Key(id));
       }
+      ClearEvictionFailure(Key(id));
 
       // Not RecordSpill: nothing was moved. METRICS.md defines
       // payload.spill.bytes as bytes *moved* by spills, and counting a discard
@@ -1468,15 +1678,20 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync, 
     record->version++;
     ThrowIfDbError(repository_->UpdatePayload(*tx1, *record), "spill payload: phase 1");
     tx1->Commit();
-    {
-      auto spilling_descriptor = ToPayloadDescriptor(*record, shm_prefix_);
-      PopulateLocation(&spilling_descriptor);
-      CacheSnapshot(spilling_descriptor);
-    }
 
     // --- Copy, then commit the new tier; revert to ACTIVE/DURABLE if either fails ---
+    // Everything from here to the phase 2 commit is inside the revert's
+    // scope. Refreshing the cached descriptor used to sit just above it, and
+    // it asks the source store for the payload's size: with the bytes gone
+    // (a RAM payload after a restart) it threw, the record stayed SPILLING,
+    // and eviction picked the same payload on every tick for good.
     bool copied = false;
     try {
+      {
+        auto spilling_descriptor = ToPayloadDescriptor(*record, shm_prefix_);
+        PopulateLocation(&spilling_descriptor);
+        CacheSnapshot(spilling_descriptor);
+      }
       auto buffer = src_it->second->Read(id);
       dst_it->second->Write(id, buffer, fsync);
       copied = true;
@@ -1519,20 +1734,33 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync, 
             }
           }
           if (back.record) {
+            auto revert_rec    = *back.record;
+            revert_rec.state   = IsDurableTier(static_cast<Tier>(revert_rec.tier)) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
+            revert_rec.version = revert_rec.version + 1;
+            bool reverted      = false;
             try {
-              auto revert_rec    = *back.record;
-              revert_rec.state   = IsDurableTier(static_cast<Tier>(revert_rec.tier)) ? PAYLOAD_STATE_DURABLE : PAYLOAD_STATE_ACTIVE;
-              revert_rec.version = revert_rec.version + 1;
-              auto tx_revert     = repository_->Begin();
+              auto tx_revert = repository_->Begin();
               ThrowIfDbError(repository_->UpdatePayload(*tx_revert, revert_rec), "spill revert");
               tx_revert->Commit();
-              auto reverted_descriptor = ToPayloadDescriptor(revert_rec, shm_prefix_);
-              PopulateLocation(&reverted_descriptor);
-              CacheSnapshot(reverted_descriptor);
+              reverted = true;
             } catch (const std::exception& revert_err) {
               PAYLOAD_LOG_WARN("spill: failed to revert SPILLING state after copy failure",
                                {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
                                 payload::observability::StringField("error", revert_err.what())});
+            }
+            if (reverted) {
+              // Separately from the revert itself: a location that cannot be
+              // filled in (the source bytes are gone) is not a failed revert.
+              // Drop the cached descriptor then, so the next read rebuilds it
+              // from the record rather than serving the SPILLING one.
+              auto reverted_descriptor = ToPayloadDescriptor(revert_rec, shm_prefix_);
+              try {
+                PopulateLocation(&reverted_descriptor);
+                CacheSnapshot(reverted_descriptor);
+              } catch (const std::exception&) {
+                std::unique_lock lock(snapshot_cache_mutex_);
+                snapshot_cache_.erase(Key(id));
+              }
             }
           }
         }
@@ -1562,11 +1790,26 @@ void PayloadManager::ExecuteSpill(const PayloadID& id, Tier target, bool fsync, 
     }
   }
 
+  // The move is committed, so nothing from here may fail the call: the
+  // accounting below has to run, and the caller must not be told a spill that
+  // happened did not. A location that cannot be filled in leaves the cache
+  // without an entry, for the next read to rebuild.
   auto descriptor = ToPayloadDescriptor(*record, shm_prefix_);
-  PopulateLocation(&descriptor);
-  CacheSnapshot(descriptor);
+  bool located    = true;
+  try {
+    PopulateLocation(&descriptor);
+    CacheSnapshot(descriptor);
+  } catch (const std::exception& e) {
+    located = false;
+    PAYLOAD_LOG_WARN("spill: could not describe the payload's new location after the move; it will be rebuilt on the next read",
+                     {payload::observability::StringField("payload_id", payload::util::ToString(Key(id))),
+                      payload::observability::StringField("error", e.what())});
+    std::unique_lock lock(snapshot_cache_mutex_);
+    snapshot_cache_.erase(Key(id));
+  }
+  ClearEvictionFailure(Key(id));
   // Write sidecar after a successful spill to a durable tier.
-  if (source_tier != target && IsDurableTier(target)) {
+  if (located && source_tier != target && IsDurableTier(target)) {
     const auto dst_it = storage_.find(target);
     if (dst_it != storage_.end() && dst_it->second) {
       try {
@@ -1603,34 +1846,82 @@ Tier PayloadManager::EvictionTarget(const PayloadID& id, Tier tier) const {
   }
 }
 
-std::string_view PayloadManager::EvictionSkipReason(const PayloadID& id, Tier tier) {
+std::string_view PayloadManager::EvictionSkipReason(const PayloadID& id, Tier tier) noexcept {
+  // The tiering loop calls this for every candidate, and an exception out of
+  // that thread ends the process. One did: the metadata cache accepted a key
+  // that was not 16 bytes, and Key() threw on it here.
+  try {
+    return EvictionSkipReasonImpl(id, tier);
+  } catch (...) {
+    return "gone";
+  }
+}
+
+void PayloadManager::DropEvictionCandidate(const PayloadID& id) noexcept {
+  try {
+    if (metadata_cache_) metadata_cache_->Remove(id);
+  } catch (...) {
+    // best-effort: the candidate is skipped either way
+  }
+}
+
+std::string_view PayloadManager::EvictionSkipReasonImpl(const PayloadID& id, Tier tier) {
+  if (id.value().size() != 16) {
+    DropEvictionCandidate(id);
+    return "gone";
+  }
+  const auto key = Key(id);
   if (IsEvictionExempt(id)) return "exempt";
 
+  {
+    std::lock_guard<std::mutex> lock(eviction_backoff_guard_);
+    const auto                  it = eviction_backoff_.find(key);
+    if (it != eviction_backoff_.end() && std::chrono::steady_clock::now() < it->second.retry_at) return "backoff";
+  }
+
   PayloadDescriptor desc;
-  try {
-    desc = ResolveSnapshot(id);
-  } catch (const std::exception&) {
-    return "gone";
+  {
+    // try_lock, never lock: a spill or promote holds the payload exclusively
+    // for the whole copy, and waiting for it here stopped the loop, so for
+    // the length of one slow copy nothing else was evicted, expired or
+    // lease-swept on any tier.
+    auto                                payload_mutex = PayloadMutex(id);
+    std::shared_lock<std::shared_mutex> payload_lock(*payload_mutex, std::try_to_lock);
+    if (!payload_lock.owns_lock()) return "busy";
+    try {
+      desc = ResolveSnapshotLocked(id);
+    } catch (const payload::util::NotFound&) {
+      // Stale: the payload was deleted and something put its key back, or
+      // it never was one. Either way the walk need not meet it again.
+      DropEvictionCandidate(id);
+      return "gone";
+    } catch (const std::exception&) {
+      return "gone"; // could not be read just now; it may still exist
+    }
   }
   if (desc.tier() != tier) return "wrong_tier";
   if (desc.state() != PAYLOAD_STATE_ACTIVE && desc.state() != PAYLOAD_STATE_DURABLE) return "busy";
 
   {
     std::lock_guard<std::mutex> pins_lock(pins_guard_);
-    if (IsPinnedLocked(Key(id), payload::util::ToUnixMillis(payload::util::Now()))) return "pinned";
+    if (IsPinnedLocked(key, payload::util::ToUnixMillis(payload::util::Now()))) return "pinned";
   }
   if (lease_mgr_->HasActiveLeases(id)) return "leased";
 
   const Tier target = EvictionTarget(id, tier);
   if (target == TIER_VOID) return {};
   if (target == TIER_UNSPECIFIED || storage_.find(target) == storage_.end()) return "target_unavailable";
+  // Allocate refuses a spill target that is not below the payload's tier,
+  // but the catalog may hold one from before it did, and a GPU payload whose
+  // target is RAM has nowhere further to go once it is there.
+  if (!PlacementEngine::IsHigherTier(tier, target)) return "policy";
 
   // The eviction policy lives on the record. One read, and only for the
   // candidate that got this far, which is normally the first one.
   std::optional<db::model::PayloadRecord> record;
   try {
     auto tx = repository_->Begin();
-    record  = repository_->GetPayload(*tx, Key(id));
+    record  = repository_->GetPayload(*tx, key);
     tx->Commit();
   } catch (const std::exception&) {
     return "gone";
@@ -1647,6 +1938,66 @@ std::string_view PayloadManager::EvictionSkipReason(const PayloadID& id, Tier ti
     if (current > limit || record->size_bytes > limit - current) return "target_full";
   }
   return {};
+}
+
+void PayloadManager::RecordEvictionFailure(const PayloadID& id) {
+  if (id.value().size() != 16) return;
+  const auto                  now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(eviction_backoff_guard_);
+  auto&                       entry = eviction_backoff_[Key(id)];
+  entry.failures                    = std::min<uint32_t>(entry.failures + 1, 32);
+  // base, 2*base, 4*base ... up to max, without shifting past the width.
+  uint64_t delay_ms = eviction_backoff_base_ms_;
+  for (uint32_t i = 1; i < entry.failures && delay_ms < eviction_backoff_max_ms_; ++i) delay_ms *= 2;
+  delay_ms       = std::min(delay_ms, eviction_backoff_max_ms_);
+  entry.retry_at = now + std::chrono::milliseconds(delay_ms);
+}
+
+void PayloadManager::ClearEvictionFailure(const payload::util::UUID& key) {
+  std::lock_guard<std::mutex> lock(eviction_backoff_guard_);
+  eviction_backoff_.erase(key);
+}
+
+void PayloadManager::SweepEvictionBackoff() {
+  // An entry is renewed each time its payload is tried again and fails, and
+  // erased when a spill succeeds or the payload is deleted. One that has sat
+  // past its retry time for a whole further maximum back-off belongs to a
+  // payload nothing is trying to evict any more.
+  const auto                  now   = std::chrono::steady_clock::now();
+  const auto                  grace = std::chrono::milliseconds(eviction_backoff_max_ms_);
+  std::lock_guard<std::mutex> lock(eviction_backoff_guard_);
+  for (auto it = eviction_backoff_.begin(); it != eviction_backoff_.end();) {
+    it = (now > it->second.retry_at + grace) ? eviction_backoff_.erase(it) : std::next(it);
+  }
+}
+
+void PayloadManager::TouchRecency(const PayloadID& id) {
+  if (metadata_cache_) metadata_cache_->Touch(id);
+}
+
+bool PayloadManager::PutMetadataIfLive(const PayloadID& id, const payload::manager::v1::PayloadMetadata& metadata) {
+  if (!metadata_cache_) return false;
+  const auto key = Key(id);
+  // Shared is enough: Delete and the VOID spill remove the cache entry under
+  // the exclusive lock, so neither can run between the check and the Put.
+  auto                                payload_mutex = PayloadMutex(id);
+  std::shared_lock<std::shared_mutex> payload_lock(*payload_mutex);
+
+  bool live = false;
+  {
+    std::shared_lock cache_lock(snapshot_cache_mutex_);
+    live = snapshot_cache_.find(key) != snapshot_cache_.end();
+  }
+  if (!live) {
+    // Not every live payload has a cached descriptor (object payloads are
+    // not cached at startup), so ask the catalog.
+    auto tx = repository_->Begin();
+    live    = repository_->GetPayload(*tx, key).has_value();
+    tx->Commit();
+  }
+  if (!live) return false;
+  metadata_cache_->Put(id, metadata);
+  return true;
 }
 
 payload::lease::LeaseTable::SweepResult PayloadManager::SweepExpiredLeases() {

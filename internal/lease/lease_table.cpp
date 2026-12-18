@@ -107,7 +107,8 @@ uint32_t LeaseTable::CountActive(const payload::manager::v1::PayloadID& id) {
   return count;
 }
 
-void LeaseTable::RemoveAll(const payload::manager::v1::PayloadID& id) {
+std::vector<std::string> LeaseTable::RemoveAll(const payload::manager::v1::PayloadID& id) {
+  std::vector<std::string> newly_invalidated;
   {
     std::lock_guard lock(mutex_);
 
@@ -119,10 +120,20 @@ void LeaseTable::RemoveAll(const payload::manager::v1::PayloadID& id) {
     const auto payload_key = Key(id);
     auto       range       = by_payload_.equal_range(payload_key);
     for (auto it = range.first; it != range.second; ++it) {
-      invalidated_leases_.insert(it->second);
+      if (invalidated_leases_.insert(it->second).second) {
+        newly_invalidated.push_back(it->second);
+      }
     }
   }
   release_cv_.notify_all();
+  return newly_invalidated;
+}
+
+void LeaseTable::Restore(const std::vector<std::string>& lease_keys) {
+  std::lock_guard lock(mutex_);
+  for (const auto& key : lease_keys) {
+    invalidated_leases_.erase(key);
+  }
 }
 
 bool LeaseTable::HasActiveLocked(const std::string& payload_key, Clock::time_point now) {

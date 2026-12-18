@@ -154,3 +154,30 @@ TEST(MetadataCache, RemoveUpdatesLeastRecentlyUsed) {
   ASSERT_TRUE(lru.has_value());
   EXPECT_EQ(lru->value(), "payload-remove-lru-2");
 }
+
+// Touch is what a read does: it moves the payload to the recent end without
+// writing anything, and never adds an entry.
+TEST(MetadataCache, TouchMovesAnEntryToMostRecentlyUsed) {
+  MetadataCache cache;
+  const auto    a = MakePayloadID("touch-a");
+  const auto    b = MakePayloadID("touch-b");
+  const auto    c = MakePayloadID("touch-c");
+  for (const auto& id : {a, b, c}) cache.Put(id, PayloadMetadata{});
+
+  cache.Touch(a);
+  ASSERT_TRUE(cache.GetLeastRecentlyUsedId().has_value());
+  EXPECT_EQ(cache.GetLeastRecentlyUsedId()->value(), b.value());
+
+  cache.Touch(b);
+  EXPECT_EQ(cache.GetLeastRecentlyUsedId()->value(), c.value());
+
+  cache.Remove(c);
+  EXPECT_EQ(cache.GetLeastRecentlyUsedId()->value(), a.value()) << "the order survives a removal";
+}
+
+TEST(MetadataCache, TouchOfAnUnknownIdAddsNothing) {
+  MetadataCache cache;
+  cache.Touch(MakePayloadID("never-put"));
+  EXPECT_TRUE(cache.ListIds().empty());
+  EXPECT_FALSE(cache.GetLeastRecentlyUsedId().has_value());
+}

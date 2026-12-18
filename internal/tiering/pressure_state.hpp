@@ -12,8 +12,9 @@ namespace payload::tiering {
 
     *_limit      hard cap. Allocate refuses beyond it (ResourceExhausted).
     *_evict_pct  percentage of the hard cap at which the tiering loop starts
-                 spilling. 0 (the default) means "evict only at the hard cap",
-                 which is the original behaviour.
+                 spilling. 0 (the default here; the factory turns an unset
+                 config value into 80) and 100 mean "evict only when the tier
+                 is at its hard cap".
 
   The soft cap exists because triggering eviction only once a tier is already
   at 100% leaves no headroom: a bursty producer can exhaust the tier between two
@@ -65,17 +66,26 @@ struct PressureState {
     return EvictionThreshold(disk_cold_limit, disk_cold_evict_pct);
   }
 
+  // A tier is under pressure once it holds something and has reached its
+  // threshold. "Reached", not "passed": admission control never lets a tier
+  // go over its hard cap, so with the threshold at the cap (pct 100, or unset
+  // here) a strict comparison was never true and a full tier evicted nothing.
+  // An uncapped tier's threshold is UINT64_MAX, which is never reached.
+  static bool UnderPressure(uint64_t bytes, uint64_t threshold) {
+    return bytes > 0 && threshold != UINT64_MAX && bytes >= threshold;
+  }
+
   bool RamPressure() const {
-    return ram_bytes.load() > RamEvictThreshold();
+    return UnderPressure(ram_bytes.load(), RamEvictThreshold());
   }
   bool GpuPressure() const {
-    return gpu_bytes.load() > GpuEvictThreshold();
+    return UnderPressure(gpu_bytes.load(), GpuEvictThreshold());
   }
   bool DiskHotPressure() const {
-    return disk_hot_bytes.load() > DiskHotEvictThreshold();
+    return UnderPressure(disk_hot_bytes.load(), DiskHotEvictThreshold());
   }
   bool DiskColdPressure() const {
-    return disk_cold_bytes.load() > DiskColdEvictThreshold();
+    return UnderPressure(disk_cold_bytes.load(), DiskColdEvictThreshold());
   }
 };
 

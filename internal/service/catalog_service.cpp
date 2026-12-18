@@ -9,6 +9,7 @@
 #include <unordered_set>
 
 #include "internal/core/payload_manager.hpp"
+#include "internal/core/placement_engine.hpp"
 #include "internal/db/api/repository.hpp"
 #include "internal/db/model/lineage_record.hpp"
 #include "internal/db/model/metadata_event_record.hpp"
@@ -20,6 +21,7 @@
 #include "internal/service/label_validation.hpp"
 #include "internal/service/observe_rpc.hpp"
 #include "internal/service/page_token.hpp"
+#include "internal/service/payload_id.hpp"
 #include "internal/spill/spill_scheduler.hpp"
 #include "internal/spill/spill_task.hpp"
 #include "internal/util/errors.hpp"
@@ -128,6 +130,8 @@ SpillResponse CatalogService::Spill(const SpillRequest& req) {
       *result->mutable_id() = id;
 
       try {
+        RequirePayloadId("spill: id", id);
+
         // If requested, wait for all active read leases to expire before spilling.
         // Leases will naturally expire; we wait up to max_lease_ms rather than
         // spinning indefinitely.
@@ -138,8 +142,24 @@ SpillResponse CatalogService::Spill(const SpillRequest& req) {
           }
         }
 
-        // Resolve effective target: caller override takes precedence over per-payload default.
-        const auto effective_target = (req.target_tier() != TIER_UNSPECIFIED) ? req.target_tier() : ctx_.manager->GetSpillTarget(id);
+        // Resolve effective target: caller override takes precedence over
+        // the default for the tier the payload is on now. That default used
+        // to be the RAM-level spill target whatever the tier, so for a
+        // payload already on the hot disk it named the hot disk, and the
+        // call reported ok having moved nothing. From a disk level it is now
+        // where eviction would send the payload next. From RAM and GPU it is
+        // still the payload's spill target: a Spill asks for durability, and
+        // GPU eviction's own next stop is RAM.
+        Tier effective_target = req.target_tier();
+        if (effective_target == TIER_UNSPECIFIED) {
+          const Tier current = ctx_.manager->ResolveSnapshot(id).tier();
+          effective_target   = current == TIER_GPU ? ctx_.manager->GetSpillTarget(id) : ctx_.manager->EvictionTarget(id, current);
+          if (effective_target == TIER_UNSPECIFIED ||
+              (effective_target != TIER_VOID && !payload::core::PlacementEngine::IsHigherTier(current, effective_target))) {
+            throw payload::util::InvalidState("spill: payload is on " + Tier_Name(current) +
+                                              ", which has no tier below it to spill to by default; name a target_tier");
+          }
+        }
 
         if (best_effort) {
           // Fire-and-forget: enqueue to the background spill workers.
@@ -198,6 +218,8 @@ void CatalogService::Unpin(const UnpinRequest& req) {
 
 void CatalogService::AddLineage(const AddLineageRequest& req) {
   ObserveRpc("CatalogService.AddLineage", &req.child(), [&] {
+    RequirePayloadId("add lineage: child", req.child());
+    for (const auto& edge : req.parents()) RequirePayloadId("add lineage: parent", edge.parent());
     auto tx = ctx_.repository->Begin();
     for (const auto& edge : req.parents()) {
       payload::db::model::LineageRecord record;
@@ -215,6 +237,7 @@ void CatalogService::AddLineage(const AddLineageRequest& req) {
 
 GetLineageResponse CatalogService::GetLineage(const GetLineageRequest& req) {
   return ObserveRpc("CatalogService.GetLineage", &req.id(), [&] {
+    RequirePayloadId("get lineage: id", req.id());
     GetLineageResponse resp;
 
     auto tx = ctx_.repository->Begin();
@@ -274,6 +297,7 @@ void CatalogService::Delete(const DeleteRequest& req) {
 
 UpdatePayloadMetadataResponse CatalogService::UpdateMetadata(const UpdatePayloadMetadataRequest& req) {
   return ObserveRpc("CatalogService.UpdateMetadata", &req.id(), [&] {
+    RequirePayloadId("update metadata: id", req.id());
     UpdatePayloadMetadataResponse resp;
 
     auto tx = ctx_.repository->Begin();
@@ -302,7 +326,12 @@ UpdatePayloadMetadataResponse CatalogService::UpdateMetadata(const UpdatePayload
     stored.set_data(record.json);
     stored.set_schema(record.schema);
 
-    if (ctx_.metadata) {
+    // Through the manager, which holds the payload while it checks it still
+    // exists: put straight into the cache, this entry could land after a
+    // concurrent Delete had cleared the payload's, and then stayed for good.
+    if (ctx_.manager) {
+      ctx_.manager->PutMetadataIfLive(req.id(), stored);
+    } else if (ctx_.metadata) {
       ctx_.metadata->Put(req.id(), stored);
     }
 
@@ -315,6 +344,7 @@ UpdatePayloadMetadataResponse CatalogService::UpdateMetadata(const UpdatePayload
 
 AppendPayloadMetadataEventResponse CatalogService::AppendMetadataEvent(const AppendPayloadMetadataEventRequest& req) {
   return ObserveRpc("CatalogService.AppendMetadataEvent", &req.id(), [&] {
+    RequirePayloadId("append metadata event: id", req.id());
     const auto now = payload::util::Now();
 
     payload::db::model::MetadataEventRecord record;

@@ -15,11 +15,22 @@ std::string MetadataCache::Key(const PayloadID& id) {
 void MetadataCache::TouchLocked(const std::string& key) const {
   auto index_it = recency_index_.find(key);
   if (index_it != recency_index_.end()) {
-    recency_.erase(index_it->second);
+    // Relink the node at the back; the iterator stays valid and nothing is
+    // allocated, which matters now that every read lease comes through here.
+    recency_.splice(recency_.end(), recency_, index_it->second);
+    return;
   }
 
   recency_.push_back(key);
   recency_index_[key] = std::prev(recency_.end());
+}
+
+void MetadataCache::Touch(const PayloadID& id) {
+  std::unique_lock lock(mutex_);
+
+  const auto key = Key(id);
+  if (cache_.find(key) == cache_.end()) return;
+  TouchLocked(key);
 }
 
 // ------------------------------------------------------------

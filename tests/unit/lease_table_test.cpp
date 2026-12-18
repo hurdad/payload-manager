@@ -177,3 +177,35 @@ TEST(LeaseTable, SecondaryIndexCleanupOnInsertAndRemoveAll) {
   EXPECT_TRUE(table.HasActive(payload_a));
   EXPECT_FALSE(table.HasActive(payload_b));
 }
+
+// ---------------------------------------------------------------------------
+// Restore gives back exactly the leases a RemoveAll invalidated: for a delete
+// that invalidated a payload's leases and then failed, leaving the payload.
+// ---------------------------------------------------------------------------
+TEST(LeaseTable, RestoreMakesInvalidatedLeasesActiveAgain) {
+  LeaseTable table;
+  const auto payload = MakePayloadID("payload-restore");
+  table.Insert(MakeLease("restore-a", payload, std::chrono::system_clock::now() + std::chrono::seconds(60)));
+  table.Insert(MakeLease("restore-b", payload, std::chrono::system_clock::now() + std::chrono::seconds(60)));
+
+  const auto first = table.RemoveAll(payload);
+  EXPECT_EQ(first.size(), 2u);
+  EXPECT_FALSE(table.HasActive(payload));
+  EXPECT_TRUE(table.RemoveAll(payload).empty()) << "a second invalidation finds nothing new, so it has nothing to give back";
+
+  table.Restore(first);
+  EXPECT_TRUE(table.HasActive(payload));
+  EXPECT_EQ(table.CountActive(payload), 2u);
+}
+
+TEST(LeaseTable, RestoreIgnoresALeaseReleasedInTheMeantime) {
+  LeaseTable table;
+  const auto payload = MakePayloadID("payload-restore-released");
+  table.Insert(MakeLease("restore-gone", payload, std::chrono::system_clock::now() + std::chrono::seconds(60)));
+
+  const auto invalidated = table.RemoveAll(payload);
+  table.Remove(MakeLeaseID("restore-gone"));
+  table.Restore(invalidated);
+  EXPECT_FALSE(table.HasActive(payload));
+  EXPECT_TRUE(table.WaitUntilNoLeases(payload, std::chrono::steady_clock::now()));
+}

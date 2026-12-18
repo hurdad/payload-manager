@@ -2,6 +2,7 @@
 
 #include <condition_variable>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -24,7 +25,16 @@ class LeaseTable {
   // returns false immediately, but keep them in the table until the lease
   // holders call Remove(). This allows WaitUntilNoLeases to detect when all
   // in-flight lease holders have finished and called ReleaseLease.
-  void RemoveAll(const payload::manager::v1::PayloadID& id);
+  //
+  // Returns the leases this call invalidated (not ones already invalid), as
+  // the handle Restore takes.
+  std::vector<std::string> RemoveAll(const payload::manager::v1::PayloadID& id);
+
+  // Undo RemoveAll for the leases it returned: they count as active again.
+  // For a delete that invalidated a payload's leases and then failed, leaving
+  // the payload, and its readers, in place. A lease released or swept in the
+  // meantime is simply no longer there.
+  void Restore(const std::vector<std::string>& lease_keys);
 
   // Block until all leases (active and invalidated) for the given payload have
   // been explicitly released via Remove(), or the deadline is reached.

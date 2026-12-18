@@ -214,8 +214,11 @@ TEST(TieringPressure, UnsetHighWaterKeepsEvictAtHardCap) {
 
   state.ram_bytes.store(999);
   EXPECT_FALSE(state.RamPressure());
+  // Admission control never lets a tier pass its cap, so "at the cap" is as
+  // full as it gets and has to count; it used not to, and a full tier with
+  // the threshold at the cap evicted nothing.
   state.ram_bytes.store(1000);
-  EXPECT_FALSE(state.RamPressure()) << "at exactly the cap is not yet over it";
+  EXPECT_TRUE(state.RamPressure()) << "a tier at its hard cap is under pressure";
   state.ram_bytes.store(1001);
   EXPECT_TRUE(state.RamPressure());
 }
@@ -258,10 +261,46 @@ TEST(TieringPressure, HighWaterOf100EvictsOnlyAtHardCap) {
   state.ram_evict_pct = 100;
 
   EXPECT_EQ(state.RamEvictThreshold(), 1000u);
+  state.ram_bytes.store(999);
+  EXPECT_FALSE(state.RamPressure()) << "below the hard cap there is no pressure at 100";
+  // config.proto: "Use 100 to evict only at the hard cap". Reservations stop
+  // at the cap, so with a strict comparison 100 meant "never evict".
   state.ram_bytes.store(1000);
+  EXPECT_TRUE(state.RamPressure()) << "100 must evict once the tier is at its hard cap";
+}
+
+TEST(TieringPressure, AnEmptyTierIsNeverUnderPressure) {
+  payload::tiering::PressureState state; // every limit 0, as when unset
   EXPECT_FALSE(state.RamPressure());
-  state.ram_bytes.store(1001);
-  EXPECT_TRUE(state.RamPressure());
+  EXPECT_FALSE(state.GpuPressure());
+  EXPECT_FALSE(state.DiskHotPressure());
+  EXPECT_FALSE(state.DiskColdPressure());
+}
+
+// The whole path: a tier filled exactly to its cap, with the high-water mark
+// at 100, yields a victim.
+TEST(TieringPressure, ATierFilledToItsCapAt100PercentYieldsAVictim) {
+  Fixture f;
+  auto    cache           = std::make_shared<payload::metadata::MetadataCache>();
+  auto    pressure        = std::make_shared<payload::tiering::PressureState>();
+  pressure->ram_limit     = 256;
+  pressure->ram_evict_pct = 100;
+  f.manager->SetPressureState(pressure);
+
+  const auto first  = f.manager->Commit(f.manager->Allocate(128, TIER_RAM).payload_id()).payload_id();
+  const auto second = f.manager->Commit(f.manager->Allocate(128, TIER_RAM).payload_id()).payload_id();
+  EXPECT_THROW(f.manager->Allocate(1, TIER_RAM), payload::util::ResourceExhausted) << "the tier is full";
+  for (const auto& id : {first, second}) {
+    payload::manager::v1::PayloadMetadata meta;
+    *meta.mutable_id() = id;
+    cache->Put(id, meta);
+  }
+
+  pressure->ram_bytes.store(f.manager->GetTierBytes().at(static_cast<int>(TIER_RAM)));
+  payload::tiering::TieringPolicy policy(cache);
+  const auto                      victim = policy.ChooseRamEviction(*pressure);
+  ASSERT_TRUE(victim.has_value()) << "a full tier with eviction_high_water_pct 100 must evict";
+  EXPECT_EQ(victim->value(), first.value());
 }
 
 TEST(TieringPressure, HighWaterLeavesUncappedTiersUncapped) {

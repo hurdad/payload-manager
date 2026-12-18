@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include "internal/spill/spill_scheduler.hpp"
@@ -29,6 +30,10 @@ class TieringManager {
 
  private:
   void Loop();
+  // One pass of the loop. Nothing it does can throw out of it.
+  void Tick();
+  // Queue a spill of `victim`, if there is one, to where `tier` evicts to.
+  void EvictFrom(payload::manager::v1::Tier tier, const std::optional<payload::manager::v1::PayloadID>& victim);
 
   std::shared_ptr<TieringPolicy>                 policy_;
   std::shared_ptr<spill::SpillScheduler>         scheduler_;
