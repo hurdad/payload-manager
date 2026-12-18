@@ -30,7 +30,7 @@ template <typename Fn>
     return ::grpc::Status::OK;
   } catch (const std::exception& e) {
     metrics.RecordRequest(route, payload::util::Classify(e).code_name, seconds());
-    return ToStatus(e);
+    return ToStatusLogged(route, e); // nothing below this logs the failure
   }
 }
 

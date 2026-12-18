@@ -14,7 +14,11 @@
 
 #include <grpcpp/security/auth_metadata_processor.h>
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "internal/auth/scopes.hpp"
 #include "internal/auth/token_verifier.hpp"
@@ -25,6 +29,22 @@ struct AuthorizationPolicy {
   /// AuthConfig.require_scopes: a token with none of the payload:* scopes may
   /// call nothing (true) or everything (false, the behaviour before scopes).
   bool require_scopes = false;
+};
+
+/// At most one log line per interval, lock-free. Acquire returns how many
+/// lines were held back since the last one it let through, or nullopt when
+/// this one should be held back too.
+class LogRateLimit {
+ public:
+  explicit LogRateLimit(std::chrono::nanoseconds interval) : interval_ns_(interval.count()) {
+  }
+
+  std::optional<std::uint64_t> Acquire(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+
+ private:
+  std::int64_t               interval_ns_;
+  std::atomic<std::int64_t>  next_ns_{INT64_MIN};
+  std::atomic<std::uint64_t> suppressed_{0};
 };
 
 class AuthProcessor final : public grpc::AuthMetadataProcessor {
@@ -44,6 +64,8 @@ class AuthProcessor final : public grpc::AuthMetadataProcessor {
  private:
   std::unique_ptr<TokenVerifier> verifier_;
   AuthorizationPolicy            policy_;
+  /// The "invalid token" warning: one line every ten seconds at most.
+  LogRateLimit invalid_token_log_{std::chrono::seconds(10)};
 };
 
 } // namespace payload::auth

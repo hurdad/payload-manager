@@ -239,3 +239,73 @@ TEST(ConfigLoader, OmittedDiskColdLeavesTheTierUnconfigured) {
   EXPECT_TRUE(config.storage().disk_cold().root_path().empty());
   EXPECT_EQ(config.storage().disk_cold().capacity_bytes(), 0u);
 }
+
+// ---------------------------------------------------------------------------
+// A key with nothing under it
+//
+// `tls:` whose every line is commented out, or a template that rendered no
+// children, is a YAML null. It used to read as "no tls block", which for
+// server.tls and server.auth means off: the server started in plaintext with
+// no authentication, from a config that plainly asked for both.
+// ---------------------------------------------------------------------------
+
+TEST(ConfigLoader, ABareTlsOrAuthKeyIsAPresentBlock) {
+  const auto config = payload::config::ConfigLoader::LoadFromYamlString(R"(server:
+  bind_address: "0.0.0.0:50051"
+  tls:
+    # cert_file: /etc/payload-manager/tls/server.crt
+    # key_file: /etc/payload-manager/tls/server.key
+  auth:
+)");
+  EXPECT_TRUE(config.server().has_tls()) << "present, so on, so the start fails for its missing paths";
+  EXPECT_TRUE(config.server().has_auth());
+  EXPECT_FALSE(config.server().tls().has_enabled());
+  EXPECT_TRUE(config.server().tls().cert_file().empty());
+}
+
+TEST(ConfigLoader, ABareKeyReadsLikeAnEmptyMapping) {
+  const auto bare  = payload::config::ConfigLoader::LoadFromYamlString("server:\n  tls:\n  auth: ~\nstorage:\n  disk_cold:\n");
+  const auto empty = payload::config::ConfigLoader::LoadFromYamlString("server:\n  tls: {}\n  auth: {}\nstorage:\n  disk_cold: {}\n");
+  EXPECT_EQ(bare.SerializeAsString(), empty.SerializeAsString());
+  EXPECT_TRUE(bare.storage().has_disk_cold());
+}
+
+TEST(ConfigLoader, AnAbsentBlockIsStillAbsent) {
+  const auto config = payload::config::ConfigLoader::LoadFromYamlString("server:\n  bind_address: \"0.0.0.0:50051\"\n");
+  EXPECT_FALSE(config.server().has_tls());
+  EXPECT_FALSE(config.server().has_auth());
+}
+
+TEST(ConfigLoader, ABareScalarListOrDurationKeyKeepsItsDefault) {
+  // Only message-typed keys change meaning. A scalar, a list and a
+  // well-known type (Duration has a JSON form of its own) with nothing under
+  // them stay unset, as before.
+  const auto config = payload::config::ConfigLoader::LoadFromYamlString(R"(server:
+  bind_address:
+  extra_bind_addresses:
+storage:
+  ring:
+    rings:
+  gpu:
+    devices:
+spill_workers:
+  retry_backoff:
+)");
+  EXPECT_TRUE(config.server().bind_address().empty());
+  EXPECT_EQ(config.server().extra_bind_addresses_size(), 0);
+  EXPECT_TRUE(config.storage().has_ring());
+  EXPECT_EQ(config.storage().ring().rings_size(), 0);
+  EXPECT_EQ(config.storage().gpu().devices_size(), 0);
+  EXPECT_FALSE(config.spill_workers().has_retry_backoff());
+}
+
+TEST(ConfigLoader, ABareDatabaseBackendSelectsIt) {
+  // `memory:` has no fields at all, so this is the natural way to write it.
+  const auto config = payload::config::ConfigLoader::LoadFromYamlString("database:\n  memory:\n");
+  EXPECT_TRUE(config.database().has_memory());
+}
+
+TEST(ConfigLoader, UnknownKeysAreStillRejectedBareOrNot) {
+  EXPECT_THROW(payload::config::ConfigLoader::LoadFromYamlString("server:\n  tsl:\n"), std::runtime_error);
+  EXPECT_THROW(payload::config::ConfigLoader::LoadFromYamlString("server:\n  tls:\n    cert: x\n"), std::runtime_error);
+}

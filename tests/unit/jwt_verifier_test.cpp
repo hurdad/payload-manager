@@ -15,6 +15,7 @@
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -85,6 +86,15 @@ constexpr char kRsaPublicKey[] =
     "qjx+2Pt7CXw10lX0o+6xO2qwb7weoA8UNNIRGojsTZB4gj+jLd5mzP5feM1lnqwi\n"
     "i5eeHCRd7q+d1myoY4CXYMkvp337uUxFR0yayXu8OEPqAN56HSE/mpaHwFAhYOzx\n"
     "fQIDAQAB\n"
+    "-----END PUBLIC KEY-----\n";
+
+// A 1024-bit RSA key: a valid PEM public key, too short to trust.
+constexpr char kRsa1024PublicKey[] =
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDrOfJNwGr1n02qOB1UNZkcIXzp\n"
+    "bKZx4cYvVpCr2Cdgl3q9nCG4v42EfBQwjJ2V0TO1L2Qi33Q+yAyxszw2cQeqFeWy\n"
+    "xcg/Aan+tYYdBQgrkB5Fh3Kz3a4KHueG0mj3SI870HvVdVB4TtaPEdC+9sxdAVEH\n"
+    "WJLJZQA/XwBZJ9EcmQIDAQAB\n"
     "-----END PUBLIC KEY-----\n";
 
 // ES256 fixtures, signed by python-cryptography. A JWS ECDSA signature is the
@@ -324,13 +334,34 @@ TEST_F(JwtTest, RefusesAnHs256KeyShorterThan256Bits) {
   EXPECT_NO_THROW(MakeJwtVerifier(config));
 }
 
-TEST_F(JwtTest, ClockSkewCanAdmitARecentlyExpiredToken) {
-  // The point of skew, and the reason it should stay small: it is exactly the
-  // window in which an expired token still works.
+TEST_F(JwtTest, ClockSkewIsBoundedAtStartup) {
+  // The skew is exactly the window in which an expired token still works, so
+  // a value beyond a few minutes (a typo, or milliseconds for seconds) is
+  // refused where the message can say so. What a skew inside the limit admits
+  // is covered by ClockSkewAdmitsARecentlyExpiredToken below.
   AuthConfig config;
   config.set_jwt_hs256_key_file(hs256_key_path_);
-  config.set_clock_skew_seconds(60ULL * 60 * 24 * 365 * 100); // absurd, on purpose
-  EXPECT_TRUE(MakeJwtVerifier(config)->Verify(kExpired).ok);
+  config.set_clock_skew_seconds(300);
+  EXPECT_NO_THROW(MakeJwtVerifier(config));
+  config.set_clock_skew_seconds(301);
+  try {
+    MakeJwtVerifier(config);
+    FAIL() << "a clock skew of 301 s was accepted";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("clock_skew_seconds"), std::string::npos) << e.what();
+  }
+  config.set_clock_skew_seconds(60ULL * 60 * 24 * 365 * 100);
+  EXPECT_THROW(MakeJwtVerifier(config), std::runtime_error) << "with this, every expired token would verify";
+}
+
+TEST_F(JwtTest, AnRsaKeyUnder2048BitsIsAStartupFailure) {
+  const auto path = Write("rsa1024.pub", kRsa1024PublicKey);
+  try {
+    Asymmetric(path);
+    FAIL() << "a 1024-bit RSA key was accepted";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("1024-bit"), std::string::npos) << e.what();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -472,6 +503,29 @@ TEST_F(JwtTest, AMintedTokenVerifies) {
   ASSERT_TRUE(outcome.ok) << outcome.error;
   EXPECT_EQ(outcome.identity.subject, "minted");
   EXPECT_FALSE(outcome.identity.scopes.has_value()) << "no scope claim is not the same as an empty one";
+}
+
+TEST_F(JwtTest, ClockSkewAdmitsARecentlyExpiredToken) {
+  const auto now     = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const auto expired = MintHs256(R"({"sub":"late","exp":)" + std::to_string(now - 150) + "}");
+
+  EXPECT_EQ(Hs256()->Verify(expired).error, "expired") << "150 s past exp is outside the default 60 s";
+
+  AuthConfig config;
+  config.set_jwt_hs256_key_file(hs256_key_path_);
+  config.set_clock_skew_seconds(300);
+  EXPECT_TRUE(MakeJwtVerifier(config)->Verify(expired).ok) << "and inside a configured 300 s";
+}
+
+TEST_F(JwtTest, AnNbfThatIsNotANumberIsRejected) {
+  // Present but unusable is not the same as absent: skipping it made a token
+  // that says "not before <something>" valid immediately.
+  EXPECT_EQ(Hs256()->Verify(MintHs256(R"({"sub":"a","exp":4102444800,"nbf":"4102444800"})")).error, "malformed");
+  EXPECT_EQ(Hs256()->Verify(MintHs256(R"({"sub":"a","exp":4102444800,"nbf":{"t":1}})")).error, "malformed");
+  EXPECT_EQ(Hs256()->Verify(MintHs256(R"({"sub":"a","exp":4102444800,"nbf":null})")).error, "malformed");
+  // A numeric nbf in the past, and no nbf at all, are both fine.
+  EXPECT_TRUE(Hs256()->Verify(MintHs256(R"({"sub":"a","exp":4102444800,"nbf":1})")).ok);
+  EXPECT_TRUE(Hs256()->Verify(MintHs256(R"({"sub":"a","exp":4102444800})")).ok);
 }
 
 TEST_F(JwtTest, TheScopeClaimIsASpaceSeparatedStringOrAnArray) {

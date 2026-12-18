@@ -40,6 +40,19 @@ bool StripBearer(std::string_view value, std::string_view* token) {
 
 } // namespace
 
+std::optional<std::uint64_t> LogRateLimit::Acquire(std::chrono::steady_clock::time_point now) {
+  const std::int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+  std::int64_t       next   = next_ns_.load(std::memory_order_relaxed);
+  // Whoever moves next_ns_ forward logs; everyone else in the interval counts.
+  while (now_ns >= next) {
+    if (next_ns_.compare_exchange_weak(next, now_ns + interval_ns_, std::memory_order_relaxed)) {
+      return suppressed_.exchange(0, std::memory_order_relaxed);
+    }
+  }
+  suppressed_.fetch_add(1, std::memory_order_relaxed);
+  return std::nullopt;
+}
+
 AuthProcessor::AuthProcessor(std::unique_ptr<TokenVerifier> verifier, AuthorizationPolicy policy) : verifier_(std::move(verifier)), policy_(policy) {
 }
 
@@ -66,7 +79,15 @@ grpc::Status AuthProcessor::Process(const InputMetadata& auth_metadata, grpc::Au
     // of a guess was right, and a caller who holds a valid token does not need
     // to be told which way an invalid one failed.
     payload::observability::Metrics::Instance().RecordAuthRejection(outcome.error);
-    PAYLOAD_LOG_WARN("rejected an RPC with an invalid token", {payload::observability::StringField("reason", outcome.error)});
+    // The metric counts every one. The log line is for a person, and anyone
+    // who can reach the port can cause it, so it is limited: WARN lines are
+    // flushed as they are written, and one per bad token let an
+    // unauthenticated client fill the log and pace the server by it.
+    if (const auto suppressed = invalid_token_log_.Acquire()) {
+      PAYLOAD_LOG_WARN("rejected an RPC with an invalid token",
+                       {payload::observability::StringField("reason", outcome.error),
+                        payload::observability::IntField("suppressed_since_last", static_cast<std::int64_t>(*suppressed))});
+    }
     return grpc::Status(grpc::StatusCode::UNAUTHENTICATED, "invalid bearer token");
   }
 

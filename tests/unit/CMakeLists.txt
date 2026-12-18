@@ -93,6 +93,7 @@ payload_manager_add_unit_test(payload_manager_unit_stream_subscribe_wakeup strea
 payload_manager_add_unit_test(payload_manager_unit_logging_shutdown logging_shutdown_test.cpp "observability")
 payload_manager_add_unit_test(payload_manager_unit_ram_arrow_store_fd ram_arrow_store_fd_test.cpp "storage")
 payload_manager_add_unit_test(payload_manager_unit_error_class error_class_test.cpp "grpc;errors")
+payload_manager_add_unit_test(payload_manager_unit_util_ids_time util_ids_time_test.cpp "util;security")
 
 if(TARGET payload_manager::client)
   # Credential selection for client channels. Builds channels but connects

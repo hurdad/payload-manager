@@ -1,5 +1,6 @@
 #include "config_loader.hpp"
 
+#include <google/protobuf/descriptor.h>
 #include <google/protobuf/struct.pb.h>
 #include <google/protobuf/util/json_util.h>
 #include <yaml-cpp/yaml.h>
@@ -10,7 +11,25 @@
 
 namespace payload::config {
 
-static void YamlToProtoValue(const YAML::Node& node, google::protobuf::Value* value);
+// `type` is the message the node is being read as, when it is one: the config
+// message at the root, a sub-message under a message-typed key, an element of
+// a repeated message field. Null for scalars and for anything under an
+// unknown key (which the JSON parser rejects by name afterwards).
+static void YamlToProtoValue(const YAML::Node& node, google::protobuf::Value* value, const google::protobuf::Descriptor* type);
+
+// google.protobuf.* messages (Struct, Value, Duration, the wrappers) have JSON
+// forms of their own in which null or a scalar is meaningful; they are passed
+// through untouched.
+static bool IsWellKnown(const google::protobuf::Descriptor* type) {
+  return type->file()->package() == "google.protobuf";
+}
+
+// The field `key` names in a message of type `parent`, matched as the JSON
+// parser matches it: by proto name or by lowerCamelCase name.
+static const google::protobuf::FieldDescriptor* FindField(const google::protobuf::Descriptor* parent, const std::string& key) {
+  const auto* field = parent->FindFieldByName(key);
+  return field != nullptr ? field : parent->FindFieldByCamelcaseName(key);
+}
 
 static void SetScalarValue(const YAML::Node& node, google::protobuf::Value* value) {
   std::string scalar_value = node.Scalar();
@@ -48,7 +67,7 @@ static void SetScalarValue(const YAML::Node& node, google::protobuf::Value* valu
   value->set_string_value(scalar_value);
 }
 
-static void YamlToProtoValue(const YAML::Node& node, google::protobuf::Value* value) {
+static void YamlToProtoValue(const YAML::Node& node, google::protobuf::Value* value, const google::protobuf::Descriptor* type) {
   switch (node.Type()) {
     case YAML::NodeType::Null:
       value->set_null_value(google::protobuf::NullValue::NULL_VALUE);
@@ -61,15 +80,36 @@ static void YamlToProtoValue(const YAML::Node& node, google::protobuf::Value* va
     case YAML::NodeType::Sequence: {
       auto* list_value = value->mutable_list_value();
       for (const auto& child : node) {
-        YamlToProtoValue(child, list_value->add_values());
+        // Elements of a repeated message field have the field's type.
+        YamlToProtoValue(child, list_value->add_values(), type);
       }
       break;
     }
 
     case YAML::NodeType::Map: {
-      auto* struct_value = value->mutable_struct_value();
+      auto*      struct_value = value->mutable_struct_value();
+      const bool known        = type != nullptr && !IsWellKnown(type);
       for (auto it : node) {
-        YamlToProtoValue(it.second, &(*struct_value->mutable_fields())[it.first.Scalar()]);
+        const std::string key   = it.first.Scalar();
+        auto*             child = &(*struct_value->mutable_fields())[key];
+        const auto*       field = known ? FindField(type, key) : nullptr;
+        const bool  is_message  = field != nullptr && field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE && !field->is_map();
+        const auto* child_type  = is_message ? field->message_type() : nullptr;
+
+        // A key with nothing under it -- `tls:` with every line below
+        // commented out, or a template that rendered no children -- is a YAML
+        // null, and JSON null for a message field means "absent". For
+        // server.tls and server.auth, absent means off, so a block the
+        // operator plainly wrote started the server in plaintext with no
+        // authentication and no warning. A message-typed key that is present
+        // is a present, empty message: `tls:` reads as `tls: {}`, which is
+        // on, and fails the start for its missing certificate paths.
+        // (Repeated and map fields keep null, which reads as empty.)
+        if (it.second.IsNull() && is_message && !field->is_repeated() && !IsWellKnown(child_type)) {
+          child->mutable_struct_value();
+          continue;
+        }
+        YamlToProtoValue(it.second, child, child_type);
       }
       break;
     }
@@ -105,7 +145,7 @@ payload::runtime::config::RuntimeConfig ConfigLoader::LoadFromYamlString(const s
 
 payload::runtime::config::RuntimeConfig ConfigLoader::FromYamlNode(const YAML::Node& yaml) {
   google::protobuf::Value json_value;
-  YamlToProtoValue(yaml, &json_value);
+  YamlToProtoValue(yaml, &json_value, payload::runtime::config::RuntimeConfig::descriptor());
 
   std::string json;
   auto        to_json_status = google::protobuf::util::MessageToJsonString(json_value, &json);

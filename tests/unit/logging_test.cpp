@@ -16,6 +16,7 @@
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
 #include <sstream>
@@ -124,6 +125,72 @@ TEST_F(LoggingTest, EmptyFieldValueStillRendersTheKey) {
   CaptureWithPattern();
   LogInfo("m", {StringField("reason", "")});
   EXPECT_EQ(Captured(), "m reason=\n");
+}
+
+// ---------------------------------------------------------------------------
+// Values that are not ours
+//
+// An error text can quote a client's stream name or id; written verbatim, a
+// newline in one began a line that read as a record of its own, and a
+// multi-megabyte one was logged whole.
+// ---------------------------------------------------------------------------
+
+TEST_F(LoggingTest, AValueWithSpacesIsQuoted) {
+  CaptureWithPattern();
+  LogInfo("RPC failed", {StringField("error", "payload not found"), StringField("grpc_code", "NOT_FOUND")});
+  EXPECT_EQ(Captured(), "RPC failed error=\"payload not found\" grpc_code=NOT_FOUND\n");
+}
+
+TEST_F(LoggingTest, ANewlineInAValueCannotStartALogLine) {
+  CaptureWithPattern();
+  LogInfo("RPC failed", {StringField("stream", "ns/x\n2026-01-01T00:00:00 [error] forged line admin=true")});
+  const std::string out = Captured();
+  EXPECT_EQ(std::count(out.begin(), out.end(), '\n'), 1) << out;
+  EXPECT_EQ(out, "RPC failed stream=\"ns/x\\n2026-01-01T00:00:00 [error] forged line admin=true\"\n");
+}
+
+TEST_F(LoggingTest, QuotesBackslashesAndControlCharactersAreEscaped) {
+  CaptureWithPattern();
+  LogInfo("m", {StringField("v", std::string("a\"b\\c\td\re\x1b[31m\0z", 16))});
+  EXPECT_EQ(Captured(), "m v=\"a\\\"b\\\\c\\td\\re\\x1b[31m\\x00z\"\n");
+}
+
+TEST_F(LoggingTest, AnEqualsSignIsQuotedSoItCannotLookLikeAnotherField) {
+  CaptureWithPattern();
+  LogInfo("m", {StringField("subject", "bob admin=true"), StringField("k", "a=b")});
+  EXPECT_EQ(Captured(), "m subject=\"bob admin=true\" k=\"a=b\"\n");
+}
+
+TEST_F(LoggingTest, Utf8PassesThroughAndOtherBytesAreEscaped) {
+  CaptureWithPattern();
+  LogInfo("m", {StringField("name", "caf\xc3\xa9"), StringField("raw", std::string("\xff\xfe"
+                                                                                   "ok",
+                                                                                   4))});
+  EXPECT_EQ(Captured(), "m name=caf\xc3\xa9 raw=\"\\xff\\xfeok\"\n");
+}
+
+TEST_F(LoggingTest, ALongValueIsCutAndSaysHowLongItWas) {
+  CaptureWithPattern();
+  const std::string huge(4 * 1024 * 1024, 'A');
+  LogInfo("m", {StringField("payload_id", huge), StringField("after", "kept")});
+  const std::string out = Captured();
+  EXPECT_LT(out.size(), payload::observability::kMaxLogFieldBytes + 128) << "the line is bounded";
+  EXPECT_NE(out.find("...[truncated, 4194304 bytes]\""), std::string::npos) << out.substr(out.size() - 80);
+  EXPECT_NE(out.find(" after=kept\n"), std::string::npos) << "later fields survive";
+
+  // Exactly at the limit is not cut.
+  captured_.str("");
+  LogInfo("m", {StringField("v", std::string(payload::observability::kMaxLogFieldBytes, 'B'))});
+  EXPECT_EQ(Captured(), "m v=" + std::string(payload::observability::kMaxLogFieldBytes, 'B') + "\n");
+}
+
+TEST_F(LoggingTest, TruncationDoesNotSplitAUtf8Sequence) {
+  using payload::observability::TruncateForTelemetry;
+  EXPECT_EQ(TruncateForTelemetry("short", 16), "short");
+  EXPECT_EQ(TruncateForTelemetry("abcdefgh", 4), "abcd...[truncated, 8 bytes]");
+  // "é" is two bytes; a cut after the first would leave half a character.
+  EXPECT_EQ(TruncateForTelemetry("abc\xc3\xa9xyz", 4), "abc...[truncated, 8 bytes]");
+  EXPECT_EQ(TruncateForTelemetry("abc\xc3\xa9xyz", 5), "abc\xc3\xa9...[truncated, 8 bytes]");
 }
 
 // ---------------------------------------------------------------------------

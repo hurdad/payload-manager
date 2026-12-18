@@ -2,6 +2,7 @@
 
 #include <spdlog/common.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <span>
@@ -18,6 +19,16 @@ struct LogField {
   std::string key;
   std::string value;
 };
+
+// The most of one field's value a log line carries, and of one string
+// attribute a span carries. Longer values are cut here and say so.
+inline constexpr std::size_t kMaxLogFieldBytes = 1024;
+
+// `value`, or its first max_bytes (never splitting a UTF-8 sequence) followed
+// by "...[truncated, N bytes]" where N is the full length. For span attributes
+// and other telemetry that takes a string as it is; log fields are capped, and
+// escaped, by Log itself.
+std::string TruncateForTelemetry(std::string_view value, std::size_t max_bytes = kMaxLogFieldBytes);
 
 LogField StringField(std::string_view key, std::string_view value);
 LogField IntField(std::string_view key, std::int64_t value);
