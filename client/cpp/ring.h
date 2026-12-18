@@ -94,7 +94,8 @@ class RingConsumer {
     ///
     /// Ignored entirely — no CUDA symbol referenced, and the slot is
     /// still mapped read-only — unless the library was built with
-    /// PAYLOAD_MANAGER_CLIENT_ENABLE_CUDA=ON. A non-CUDA build has
+    /// PAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA=ON (or ..._ENABLE_CUDA=ON,
+    /// which implies it and also needs Arrow CUDA). A non-CUDA build has
     /// nothing to gain from the writable mapping and no reason to give
     /// up the kernel-enforced read-only-ness.
     bool register_for_gpu = false;
@@ -188,6 +189,9 @@ class RingConsumer {
     void*  dev_va   = nullptr; // cudaHostGetDevicePointer result
     size_t capacity = 0;       // ftruncated size; caps any read
     int    fd       = -1;
+    // cudaHostRegister succeeded on host_va. Separate from dev_va, which is
+    // still null if cudaHostGetDevicePointer then fails.
+    bool gpu_registered = false;
   };
   /// Unmapped (and CUDA-unregistered) when the last holder lets go: the
   /// consumer's cache, or a Lease still reading from it.

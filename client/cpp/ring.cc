@@ -10,7 +10,18 @@
 #include <cstring>
 #include <utility>
 
-#if PAYLOAD_CLIENT_ARROW_CUDA
+// Ring slot registration needs the CUDA runtime only, not Arrow CUDA
+// (PAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA). A build that defines only the
+// older PAYLOAD_CLIENT_ARROW_CUDA keeps getting it, as it always did.
+#ifndef PAYLOAD_CLIENT_RING_CUDA
+#ifdef PAYLOAD_CLIENT_ARROW_CUDA
+#define PAYLOAD_CLIENT_RING_CUDA PAYLOAD_CLIENT_ARROW_CUDA
+#else
+#define PAYLOAD_CLIENT_RING_CUDA 0
+#endif
+#endif
+
+#if PAYLOAD_CLIENT_RING_CUDA
 #include <cuda_runtime.h>
 #endif
 
@@ -36,11 +47,11 @@ bool SegmentUnlinked(int fd) {
 // ============================================================================
 
 RingConsumer::RingConsumer(PayloadClient* pm_client, Options opts) : pm_client_(pm_client), opts_(std::move(opts)) {
-#if !PAYLOAD_CLIENT_ARROW_CUDA
+#if !PAYLOAD_CLIENT_RING_CUDA
   if (opts_.register_for_gpu) {
     spdlog::warn(
         "{}: register_for_gpu requested but the client was built without "
-        "PAYLOAD_MANAGER_CLIENT_ENABLE_CUDA — slots will be mapped read-only and dev_va will be null",
+        "PAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA — slots will be mapped read-only and dev_va will be null",
         opts_.log_prefix);
   }
 #endif
@@ -107,9 +118,10 @@ void RingConsumer::Lease::Release() {
 
 void RingConsumer::TearDownRing_(RingMapping& r) {
   for (auto& s : r.slots) {
-#if PAYLOAD_CLIENT_ARROW_CUDA
-    // dev_va set ⇒ host_va was registered. Unregister before munmap.
-    if (s.dev_va) cudaHostUnregister(s.host_va);
+#if PAYLOAD_CLIENT_RING_CUDA
+    // Unregister before munmap. Not keyed on dev_va: a slot whose
+    // cudaHostGetDevicePointer failed is registered and has none.
+    if (s.gpu_registered) cudaHostUnregister(s.host_va);
 #endif
     if (s.host_va) munmap(s.host_va, s.capacity);
     if (s.fd >= 0) close(s.fd);
@@ -143,7 +155,7 @@ bool RingConsumer::BuildMapping_(const std::string& ring_id, RingMapping& mappin
   // A non-CUDA build has nothing to register, so it keeps the
   // kernel-enforced read-only mapping rather than opening the producer's
   // live slot for writing to no purpose.
-#if PAYLOAD_CLIENT_ARROW_CUDA
+#if PAYLOAD_CLIENT_RING_CUDA
   const bool want_gpu = opts_.register_for_gpu;
 #else
   const bool want_gpu = false;
@@ -181,7 +193,7 @@ bool RingConsumer::BuildMapping_(const std::string& ring_id, RingMapping& mappin
     slot.capacity = m.slot_capacity_bytes();
     slot.fd       = fd;
 
-#if PAYLOAD_CLIENT_ARROW_CUDA
+#if PAYLOAD_CLIENT_RING_CUDA
     // Register the slot for the GPU ONCE here. Slots are stable and
     // reused, so this is a 100%-hit cache — versus the per-capture UUID
     // path where every payload had a fresh VA and registration could
@@ -194,8 +206,9 @@ bool RingConsumer::BuildMapping_(const std::string& ring_id, RingMapping& mappin
         TearDownRing_(mapping);
         return false;
       }
-      void*       dev = nullptr;
-      cudaError_t gp  = cudaHostGetDevicePointer(&dev, va, 0);
+      slot.gpu_registered = true;
+      void*       dev     = nullptr;
+      cudaError_t gp      = cudaHostGetDevicePointer(&dev, va, 0);
       if (gp != cudaSuccess) {
         spdlog::error("{}: cudaHostGetDevicePointer(slot '{}') failed: {} — tearing down ring '{}'", opts_.log_prefix, name, cudaGetErrorString(gp),
                       ring_id);

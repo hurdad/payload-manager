@@ -15,7 +15,13 @@ cmake --build build -j
 
 Optional flags:
 
-- `-DPAYLOAD_MANAGER_CLIENT_ENABLE_CUDA=ON` enables Arrow CUDA buffer support.
+- `-DPAYLOAD_MANAGER_CLIENT_ENABLE_CUDA=ON` enables GPU-tier payloads. It needs
+  Arrow built with CUDA (`libarrow-cuda-dev`) and the CUDA toolkit, and implies
+  the next flag.
+- `-DPAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA=ON` enables GPU registration of
+  ring slots (`register_for_gpu`, below) and nothing else. It needs only the
+  CUDA toolkit (`cudart`), not Arrow CUDA: this is the one to set on a Jetson,
+  where there is no Arrow CUDA package and the GPU tier does not work.
 - `-DPAYLOAD_MANAGER_CLIENT_ENABLE_OTEL=ON` enables W3C trace-context propagation.
 
 ## Basic usage
@@ -143,7 +149,8 @@ pointer lookup. A refused lease means the producer already recycled the slot
 not an error. Every `Lease` must be destroyed before the `RingConsumer` that
 issued it.
 
-Setting `register_for_gpu` on a CUDA-enabled build (`-DPAYLOAD_MANAGER_CLIENT_ENABLE_CUDA=ON`)
+Setting `register_for_gpu` on a build with `-DPAYLOAD_MANAGER_CLIENT_ENABLE_RING_CUDA=ON`
+(or `-DPAYLOAD_MANAGER_CLIENT_ENABLE_CUDA=ON`, which implies it and also needs Arrow CUDA)
 additionally `cudaHostRegister`s each slot once at map time and populates
 `lease->dev_va` for zero-copy device reads. On a non-CUDA build the option is
 inert and slots stay mapped read-only.
