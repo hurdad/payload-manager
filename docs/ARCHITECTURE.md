@@ -101,7 +101,7 @@ speaks gRPC to the servers directly and never touches the gateway.
 - HTTP annotations (`google.api.http`) are defined inline in the proto files under `proto/payload/manager/services/v1/`.
 - Generated Go stubs live in `gateway/gen/go/`; regenerate with `make generate` (requires `buf` and local `protoc-gen-*` plugins).
 
-The gateway is stateless and can be restarted independently of the payload-manager. It requires read-only access to the disk payload storage path (`DISK_ROOT_PATH`) and the server's IPC namespace (for RAM segments under `SHM_ROOT_PATH`) to serve downloads. Request bodies are capped at `MAX_BODY_BYTES` (8 MiB by default) and must arrive within 30 s.
+The gateway is stateless and can be restarted independently of the payload-manager. It requires read-only access to the server's disk payload storage, mounted at the same path the server has it, and the server's IPC namespace (for RAM segments under `SHM_ROOT_PATH`) to serve downloads. Request bodies are capped at `MAX_BODY_BYTES` (8 MiB by default) and must arrive within 30 s.
 
 ### API and runtime boundary
 
@@ -143,7 +143,10 @@ Implementations:
 
 - `internal/db/memory`: in-process catalog, the default when no `database` is
   configured. Complete, but lost on restart; see [Design](./DESIGN.md#5-repository-and-transaction-design).
-- `internal/db/postgres`: durable catalog, shareable by several server instances.
+- `internal/db/postgres`: durable catalog, for one server instance at a time.
+  The server takes a session-level advisory lock on the database when it
+  starts and exits with an error if another instance holds it; a standby can
+  only take over once the first has gone.
 
 The Postgres schema is created and upgraded by `db::postgres::BootstrapSchema`
 (`internal/db/postgres/pg_schema.hpp`), called once at startup by
