@@ -7,13 +7,14 @@ import mmap
 import os
 import threading
 import uuid as uuidlib
+import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import grpc
 import pyarrow as pa
-from google.protobuf import empty_pb2
+from google.protobuf import empty_pb2, timestamp_pb2
 
 from payload.manager.admin.v1 import stats_pb2
 from payload.manager.catalog.v1 import catalog_pb2, lineage_pb2
@@ -174,6 +175,10 @@ class ReadablePayload:
     lease_id: bytes
     mmap_obj: mmap.mmap | None  # None for GPU-tier and object-tier payloads
     buffer: Any  # pa.Buffer for CPU tiers; cupy.ndarray for GPU tier
+    # When the service will expire the lease, as it reported; None if it gave
+    # no time. Read and Release before then: an expired lease no longer keeps
+    # the payload where the buffer points.
+    lease_expires_at: timestamp_pb2.Timestamp | None = None
 
 
 class PayloadClient:
@@ -190,7 +195,7 @@ class PayloadClient:
                 forever. ``Subscribe`` is a long-lived stream and takes its own
                 ``timeout`` instead.
             object_fs: Optional pre-configured ``pyarrow.fs.FileSystem`` for
-                object-tier uploads.  Supply this to use custom S3/GCS credentials,
+                object-tier uploads, reads and cleanup.  Supply this to use custom S3/GCS credentials,
                 endpoint overrides (e.g. MinIO), or any Arrow-supported filesystem
                 built from ``FileSystemOptions`` proto config via
                 ``pyarrow.fs.S3FileSystem``.  When ``None`` the default AWS
@@ -202,7 +207,7 @@ class PayloadClient:
         self._admin_stub = payload_admin_service_pb2_grpc.PayloadAdminServiceStub(channel)
         self._stream_stub = payload_stream_service_pb2_grpc.PayloadStreamServiceStub(channel)
         self._rpc_timeout = _deadline(rpc_timeout)
-        self._object_fs = object_fs  # Optional pyarrow.fs.FileSystem for object-tier uploads
+        self._object_fs = object_fs  # Optional pyarrow.fs.FileSystem for the object tier
         self._pending_object_uploads: dict[str, _PendingObjectUpload] = {}
         self._pending_uploads_lock = threading.Lock()
 
@@ -214,7 +219,12 @@ class PayloadClient:
         return self._catalog_stub.CommitPayload(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
     def Delete(self, request: lifecycle_pb2.DeleteRequest) -> empty_pb2.Empty:
-        return self._catalog_stub.Delete(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
+        response = self._catalog_stub.Delete(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
+        # An object-tier allocation deleted before CommitPayload: its staged
+        # upload buffer is never sent now, and was held for the client's life.
+        with self._pending_uploads_lock:
+            self._pending_object_uploads.pop(request.id.value.hex(), None)
+        return response
 
     def Promote(self, request: tiering_pb2.PromoteRequest) -> tiering_pb2.PromoteResponse:
         return self._catalog_stub.Promote(request, metadata=_trace_metadata(), timeout=self._rpc_timeout)
@@ -378,9 +388,24 @@ class PayloadClient:
                 )
             return WritablePayload(descriptor=response.payload_descriptor, mmap_obj=None, buffer=buf)
 
-        self._ValidateHasLocation(response.payload_descriptor)
-        mmap_obj, buffer = self._OpenMutableBuffer(response.payload_descriptor)
+        try:
+            self._ValidateHasLocation(response.payload_descriptor)
+            mmap_obj, buffer = self._OpenMutableBuffer(response.payload_descriptor)
+        except BaseException:
+            # The caller never learns the id, so nobody else can delete the
+            # payload: it would stay ALLOCATED and hold its space in the tier.
+            self._best_effort_delete_payload(response.payload_descriptor.payload_id)
+            raise
         return WritablePayload(descriptor=response.payload_descriptor, mmap_obj=mmap_obj, buffer=buffer)
+
+    def _best_effort_delete_payload(self, payload_id: id_pb2.PayloadID) -> None:
+        """Force-delete a payload whose allocation the caller will never see."""
+        if len(payload_id.value) != 16:
+            return
+        request = lifecycle_pb2.DeleteRequest(force=True)
+        request.id.CopyFrom(payload_id)
+        with contextlib.suppress(Exception):
+            self.Delete(request)
 
     def CommitPayload(self, payload_id: id_pb2.PayloadID) -> lifecycle_pb2.CommitPayloadResponse:
         validated_id = validate_payload_id(payload_id)
@@ -444,11 +469,13 @@ class PayloadClient:
         )
         request.id.CopyFrom(validate_payload_id(payload_id))
         response = self.AcquireReadLease(request)
-        self._ValidateHasLocation(response.payload_descriptor)
 
+        # From here the lease exists on the service, and the caller only learns
+        # its id from the return value: every failure has to release it.
         try:
+            self._ValidateHasLocation(response.payload_descriptor)
             mmap_obj, buffer = self._OpenReadableBuffer(response.payload_descriptor)
-        except Exception:
+        except BaseException:
             if response.lease_id.value:
                 with contextlib.suppress(Exception):
                     self.Release(response.lease_id.value)
@@ -458,6 +485,7 @@ class PayloadClient:
             lease_id=response.lease_id.value,
             mmap_obj=mmap_obj,
             buffer=buffer,
+            lease_expires_at=response.lease_expires_at if response.HasField("lease_expires_at") else None,
         )
 
     def Release(self, lease_id: PayloadIdLike) -> None:
@@ -472,26 +500,29 @@ class PayloadClient:
         endpoint override for MinIO or non-default S3 regions), otherwise falls
         back to ``_fs_from_uri`` which picks up the default AWS credential chain.
         """
-        if self._object_fs is not None:
-            # Strip scheme prefix to get the path component for the pre-built fs.
-            scheme_end = upload_uri.find("://")
-            path = upload_uri[scheme_end + 3 :] if scheme_end != -1 else upload_uri
-            fs = self._object_fs
-        else:
-            fs, path = _fs_from_uri(upload_uri)
-
+        fs, path = self._object_fs_and_path(upload_uri)
         with fs.open_output_stream(path) as f:
             f.write(data)
+
+    def _object_fs_and_path(self, uri: str):
+        """The filesystem for an object URI, and the URI's path within it.
+
+        One place, so uploads, reads and deletes cannot disagree about which
+        store they talk to: reads used to build a default filesystem from the
+        URI even when one was injected, so with an S3-compatible store behind
+        an endpoint override a commit succeeded and the read of the same
+        payload failed, or went to AWS.
+        """
+        if self._object_fs is not None:
+            # Strip scheme prefix to get the path component for the pre-built fs.
+            scheme_end = uri.find("://")
+            return self._object_fs, (uri[scheme_end + 3 :] if scheme_end != -1 else uri)
+        return _fs_from_uri(uri)
 
     def _best_effort_delete_object(self, upload_uri: str) -> None:
         """Best-effort delete of an already-uploaded object after a refused ImportPayload."""
         with contextlib.suppress(Exception):
-            if self._object_fs is not None:
-                scheme_end = upload_uri.find("://")
-                path = upload_uri[scheme_end + 3 :] if scheme_end != -1 else upload_uri
-                fs = self._object_fs
-            else:
-                fs, path = _fs_from_uri(upload_uri)
+            fs, path = self._object_fs_and_path(upload_uri)
             fs.delete_file(path)
 
     def _OpenMutableBuffer(self, descriptor: placement_pb2.PayloadDescriptor) -> tuple[mmap.mmap | None, Any]:
@@ -553,7 +584,8 @@ class PayloadClient:
 
         if descriptor.HasField("disk"):
             if descriptor.tier == types_pb2.TIER_OBJECT:
-                return None, _ReadObjectBuffer(descriptor)
+                fs, path_in_fs = self._object_fs_and_path(descriptor.disk.path)
+                return None, _ReadObjectBuffer(descriptor, fs, path_in_fs)
             fd = os.open(descriptor.disk.path, os.O_RDONLY)
             try:
                 mapped = mmap.mmap(
@@ -672,12 +704,14 @@ def _OpenReadableGpuBuffer(descriptor: placement_pb2.PayloadDescriptor):
     return _OpenMutableGpuBuffer(descriptor)
 
 
-def _ReadObjectBuffer(descriptor: placement_pb2.PayloadDescriptor) -> pa.Buffer:
+def _ReadObjectBuffer(descriptor: placement_pb2.PayloadDescriptor, fs=None, path_in_fs: str | None = None) -> pa.Buffer:
     """Download an object-tier payload using the pyarrow filesystem abstraction.
 
     The descriptor's ``disk.path`` is a fully-qualified URI such as
-    ``s3://bucket/prefix/<uuid>.bin``.  ``pyarrow.fs.FileSystem.from_uri``
-    resolves the appropriate backend (S3, GCS, Azure, local) automatically.
+    ``s3://bucket/prefix/<uuid>.bin``.  Given ``fs`` and ``path_in_fs`` (the
+    client's injected filesystem), the object is read through those; without
+    them ``pyarrow.fs.FileSystem.from_uri`` resolves the backend (S3, GCS,
+    Azure, local) with its defaults.
 
     Returns a ``pa.Buffer`` containing the full payload bytes.
     ``mmap_obj`` is ``None`` for callers that need to track it separately.
@@ -691,7 +725,8 @@ def _ReadObjectBuffer(descriptor: placement_pb2.PayloadDescriptor) -> pa.Buffer:
     payload's own bytes.
     """
     path = descriptor.disk.path
-    fs, path_in_fs = _fs_from_uri(path)
+    if fs is None or path_in_fs is None:
+        fs, path_in_fs = _fs_from_uri(path)
     codec = _codec_from_object_uri(path)
     if codec is not None:
         # The stream decompresses; the codec is named explicitly so it is
@@ -728,6 +763,12 @@ def _deadline(seconds: float | None) -> float | None:
     if seconds < 0:
         raise ValueError(f"rpc_timeout must be >= 0 seconds, got {seconds}")
     return float(seconds)
+
+
+def _rpc_code(error: grpc.RpcError) -> grpc.StatusCode | None:
+    """The status code of a failed call, or None if the error carries none."""
+    code = getattr(error, "code", None)
+    return code() if callable(code) else None
 
 
 def _trace_metadata() -> list[tuple[str, str]]:
@@ -883,16 +924,23 @@ class _RingMapper:
         self._maps: dict[str, list[mmap.mmap]] = {}
         # Kept open so _recreated can fstat them; see there.
         self._fds: dict[str, list[int]] = {}
+        # Mappings close() could not unmap because a view of them was still
+        # held; see close().
+        self._unclosed: list[mmap.mmap] = []
 
     def ensure_mapped(self, ring_id: str) -> bool:
-        """Map ``ring_id`` if not already mapped.  Idempotent."""
+        """Map ``ring_id`` if not already mapped.  Idempotent.
+
+        Returns ``False`` when the service answered with a ring this client
+        cannot map (no slots, or segments that cannot be opened here). A failed
+        ``MapRing`` call raises its ``grpc.RpcError``: an unknown ring
+        (NOT_FOUND), an unreachable service or a refused credential is not a
+        condition to retry quietly.
+        """
         with self._lock:
             if ring_id in self._rings:
                 return True
-        try:
-            resp = self._stub.MapRing(ring_pb2.MapRingRequest(ring_id=ring_id), metadata=_trace_metadata(), timeout=self._rpc_timeout)
-        except grpc.RpcError:
-            return False
+        resp = self._stub.MapRing(ring_pb2.MapRingRequest(ring_id=ring_id), metadata=_trace_metadata(), timeout=self._rpc_timeout)
 
         # n_slots and slot_shm_names are independent wire fields; indexing a
         # list sized by one with a bound taken from the other is how that
@@ -985,19 +1033,43 @@ class _RingMapper:
         return views[slot_idx]
 
     def close(self) -> None:
+        """Unmap every ring and close its descriptors.  Idempotent.
+
+        A mapping that something still views (``lease.buffer``, a numpy array
+        made from it) cannot be unmapped: Python refuses, with ``BufferError``.
+        That is not raised from here, where it would leave the remaining
+        mappings and every descriptor open and replace whatever exception the
+        ``with`` block was already unwinding. Such a mapping is kept, a
+        ``RuntimeWarning`` says how many there are, and another ``close()``
+        after the views are gone unmaps them (as does dropping the last view).
+        """
         with self._lock:
             rings, maps, fds = self._rings, self._maps, self._fds
             self._rings, self._maps, self._fds = {}, {}, {}
-        for views in rings.values():
-            for v in views:
-                v.release()
-        for ms in maps.values():
-            for m in ms:
-                m.close()
+            pending, self._unclosed = self._unclosed, []
         for fs in fds.values():
             for fd in fs:
                 with contextlib.suppress(OSError):
                     os.close(fd)
+        for views in rings.values():
+            for v in views:
+                with contextlib.suppress(BufferError):
+                    v.release()
+        still_open: list[mmap.mmap] = []
+        for m in [*pending, *(m for ms in maps.values() for m in ms)]:
+            try:
+                m.close()
+            except BufferError:
+                still_open.append(m)
+        if still_open:
+            with self._lock:
+                self._unclosed.extend(still_open)
+            warnings.warn(
+                f"{type(self).__name__}.close(): {len(still_open)} ring slot mapping(s) are still viewed "
+                "(a kept lease or slot buffer, or an array made from one) and stay mapped until those are dropped",
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
     def __enter__(self):
         return self
@@ -1016,9 +1088,15 @@ class RingProducer(_RingMapper):
     def acquire(self, ring_id: str) -> RingSlot | None:
         """Acquire a slot, mapping the ring on first use.
 
-        Returns ``None`` when the ring is exhausted — every slot still leased.
-        That is the documented steady state under DROP_NEW, not an error: count
-        it and drop the capture.
+        Returns ``None`` when the ring is exhausted — every slot still leased
+        (RESOURCE_EXHAUSTED). That is the documented steady state under
+        DROP_NEW, not an error: count it and drop the capture. ``None`` too
+        when the ring cannot be mapped here; see ``ensure_mapped``.
+
+        Any other failed call raises its ``grpc.RpcError``. An unreachable
+        service, a refused credential or an unknown ring used to return
+        ``None`` as well, so a producer could not tell a broken channel from a
+        full ring and dropped every capture without a word.
         """
         if not self.ensure_mapped(ring_id):
             return None
@@ -1026,10 +1104,18 @@ class RingProducer(_RingMapper):
             resp = self._stub.AcquireRingSlot(
                 ring_pb2.AcquireRingSlotRequest(ring_id=ring_id), metadata=_trace_metadata(), timeout=self._rpc_timeout
             )
-        except grpc.RpcError:
-            return None
+        except grpc.RpcError as error:
+            if _rpc_code(error) == grpc.StatusCode.RESOURCE_EXHAUSTED:
+                return None
+            raise
 
-        view = self._slot_view(ring_id, resp.slot_idx) if self._remap_if_recreated(ring_id, resp.slot_idx) else None
+        try:
+            view = self._slot_view(ring_id, resp.slot_idx) if self._remap_if_recreated(ring_id, resp.slot_idx) else None
+        except BaseException:
+            # Mapping the ring again failed with the reservation held.
+            with contextlib.suppress(Exception):
+                self._commit(ring_id, resp.slot_idx, resp.generation, 0)
+            raise
         if view is None:
             # The reservation exists server-side; hand it straight back.
             with contextlib.suppress(Exception):
@@ -1056,10 +1142,15 @@ class RingConsumer(_RingMapper):
     def lease(self, ref: ring_slot_pb2.RingSlotRef) -> RingLease | None:
         """Lease the slot named by ``ref`` and return a view of its bytes.
 
-        Returns ``None`` when the lease is refused, which is the expected
-        outcome for a stale generation — the producer recycled the slot before
-        this consumer reached it.  Treat it as "drop this capture", not an
-        error.
+        Returns ``None`` when the lease is refused (FAILED_PRECONDITION), which
+        is the expected outcome for a stale generation — the producer recycled
+        the slot before this consumer reached it.  Treat it as "drop this
+        capture", not an error. ``None`` too when the ring cannot be mapped
+        here (see ``ensure_mapped``) or ``ref`` names a slot it does not have.
+
+        Any other failed call raises its ``grpc.RpcError``: an unreachable
+        service or a refused credential used to look exactly like a stale
+        generation.
         """
         if not self.ensure_mapped(ref.ring_id):
             return None
@@ -1071,11 +1162,19 @@ class RingConsumer(_RingMapper):
                 metadata=_trace_metadata(),
                 timeout=self._rpc_timeout,
             )
-        except grpc.RpcError:
-            return None
+        except grpc.RpcError as error:
+            if _rpc_code(error) == grpc.StatusCode.FAILED_PRECONDITION:
+                return None
+            raise
         # Resolved after the lease: the server is up, so a recreated segment
         # means it restarted since this consumer mapped the ring.
-        view = self._slot_view(ref.ring_id, ref.slot_idx) if self._remap_if_recreated(ref.ring_id, ref.slot_idx) else None
+        try:
+            view = self._slot_view(ref.ring_id, ref.slot_idx) if self._remap_if_recreated(ref.ring_id, ref.slot_idx) else None
+        except BaseException:
+            # Mapping the ring again failed with the lease held.
+            with contextlib.suppress(Exception):
+                self._release(resp.lease_id)
+            raise
         if view is None:
             with contextlib.suppress(Exception):
                 self._release(resp.lease_id)
