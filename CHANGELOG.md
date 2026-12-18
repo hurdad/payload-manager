@@ -13,6 +13,12 @@
   error from `AllocateWritableBuffer`. Upgrade the service before the clients:
   with an older service, new clients fail on the disk tier.
 
+### Added
+
+- A Helm chart, `charts/payload-manager`, published to
+  `oci://ghcr.io/hurdad/charts/payload-manager` for tags `chart-v<version>`.
+  It has its own version, apart from the server's.
+
 ### Fixed
 
 - Disk payloads written by a client could be lost, and spilled ones could not

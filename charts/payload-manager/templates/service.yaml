@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pm.fullname" . }}
+  labels: {{- include "pm.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  selector: {{- include "pm.selector" . | nindent 4 }}
+  ports:
+    - {name: grpc, port: {{ .Values.service.port }}, targetPort: grpc}
+    {{- if .Values.gateway.enabled }}
+    - {name: http, port: {{ .Values.gateway.port }}, targetPort: http}
+    {{- end }}

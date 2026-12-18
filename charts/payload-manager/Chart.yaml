@@ -1,0 +1,8 @@
+apiVersion: v2
+name: payload-manager
+description: The payload-manager server, with its HTTP gateway and web UI if wanted
+type: application
+version: 0.1.0
+appVersion: "v0.3.0"
+home: https://github.com/hurdad/payload-manager
+sources: [https://github.com/hurdad/payload-manager]

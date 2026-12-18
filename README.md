@@ -217,6 +217,16 @@ docker compose -f docker/docker-compose.gpu.postgres.yml up --build
 
 The `docker/docker-compose.observability.yml` overlay adds Grafana Alloy (OTLP receiver), Prometheus, Grafana (`:3000`), and Tempo. It should only be layered on OTEL-enabled compose files.
 
+### Kubernetes
+
+There is a Helm chart in [`charts/payload-manager`](charts/payload-manager/README.md), published as an OCI chart:
+
+```bash
+helm install pm oci://ghcr.io/hurdad/charts/payload-manager --version 0.1.0
+```
+
+It runs one server, with the gateway and UI beside it if wanted; its README has the settings for PostgreSQL, the object tier and the volume.
+
 ### payloadctl
 
 `payloadctl` drives the whole payload lifecycle from the command line. The full
